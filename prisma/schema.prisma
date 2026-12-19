@@ -1134,6 +1134,11 @@ model TenantMembership {
   // Sertifika deneme döngüsü + yönetici bildirimi (mentör; createdAt = "sertifika açıldı" anı)
   certWrongTopics     String[]  @default([]) // Son denemede geçilemeyen konular — sonraki denemede ağırlıklandırılır
   certAdminNotifiedAt DateTime? // STK yöneticisine "mentör geride kaldı" bildirimi yapıldı mı (bir kez)
+  // Kayan 24 saat deneme sınırı (madde 158 · I-08 · KARAR-135): 24 saatte en fazla 2 sınav.
+  // certLastAttemptAt = son değerlendirilen deneme; certPrevAttemptAt = ondan önceki deneme.
+  // Yeni hak certPrevAttemptAt + 24 saatte açılır (certAttemptWindow.ts). null = I-08 öncesi.
+  certLastAttemptAt   DateTime?
+  certPrevAttemptAt   DateTime?
 
   // Öğrenme Yolculuğu tamamlanma anı (rol bazlı: mentör yolculuğu ≠ menti yolculuğu).
   // null = henüz tamamlanmadı. Sertifika puanından bağımsız — keşif akışıdır.

@@ -4,8 +4,8 @@
  * schema.prisma'daki TenantMembership SKALER alanlarının her biri ya dışa aktarma izin listesinde
  * (MEMBERSHIP_EXPORT_SELECT) ya da gerekçeli hariç listesinde (MEMBERSHIP_EXPORT_EXCLUDED) olmalı.
  * Şemaya yeni üyelik alanı eklenip ikisine de yazılmazsa bu test KIRMIZI olur → "verilerimi indir"
- * çıktısı sessizce eksik kalmaz (ör. açık P-08 `learningJourneyStageIds`, I-08 `certDayAttempts` /
- * `certLastAttemptAt` merge edilince burada yakalanır).
+ * çıktısı sessizce eksik kalmaz (ör. açık P-08 `learningJourneyStageIds`, I-08 `certLastAttemptAt` /
+ * `certPrevAttemptAt` merge edilince burada yakalanır).
  */
 
 import { describe, it, expect } from 'vitest';
