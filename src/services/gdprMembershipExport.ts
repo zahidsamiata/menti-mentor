@@ -34,6 +34,7 @@ export const MEMBERSHIP_EXPORT_SELECT = {
   certWrongTopics: true,
   certAdminNotifiedAt: true,
   learningJourneyCompletedAt: true,
+  learningJourneyStageIds: true,
   createdAt: true,
   updatedAt: true,
 } as const satisfies Prisma.TenantMembershipSelect;

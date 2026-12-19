@@ -124,6 +124,7 @@ export const MENTOR_FILTER_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
 
 export const EXPORT_AVAILABILITY_BLOCK_SELECT = {
   tenantId: true, weekday: true, startTime: true, endTime: true, timezone: true, isActive: true,
+  format: true, durationMin: true,
   createdAt: true, updatedAt: true,
 } as const satisfies Prisma.AvailabilityBlockSelect;
 
@@ -295,8 +296,9 @@ export const CONVERSATION_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
 };
 
 /** Kişinin GÖNDERDİĞİ mesajlar (senderUserId = kişi). Aldığı mesajlar KARAR-138 bekliyor. */
+// AN-27: zaman önerisi alanları (kind + talep edilen zaman) kişinin KENDİ girdisidir → dışa aktarılır.
 export const EXPORT_MESSAGE_SELECT = {
-  conversationId: true, content: true, createdAt: true,
+  conversationId: true, content: true, kind: true, proposedStartAt: true, createdAt: true,
 } as const satisfies Prisma.MessageSelect;
 
 export const MESSAGE_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
