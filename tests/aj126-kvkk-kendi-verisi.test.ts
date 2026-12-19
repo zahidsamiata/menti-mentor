@@ -251,7 +251,7 @@ describe('AJ-126 — dışa aktarmada kişinin kendi verisi', () => {
       ],
     });
 
-    const agreementBase = { meetingFrequency: 'WEEKLY', communicationChannel: 'ONLINE', durationWeeks: 12, targetMeetings: 6 };
+    const agreementBase = { meetingFrequency: 'WEEKLY' as const, communicationChannel: 'ONLINE' as const, durationWeeks: 12, targetMeetings: 6 };
     await testPrisma.mentorshipAgreement.createMany({
       data: [
         { ...agreementBase, tenantId: tenantA.id, mentorId: mentorA.id, mentiId: person.id, mentiGoal: OWN_A.agreementGoal, mentorConfirmedAt: new Date() },
