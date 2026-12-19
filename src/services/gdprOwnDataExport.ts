@@ -45,7 +45,7 @@ export const EXPORT_PROFILE_SELECT = {
   discAssessmentCompletedAt: true,
   volunteerHistory: true, pastProjects: true, education: true, selfProfile: true,
   bioSummary: true, expertiseDetails: true, targetAudience: true,
-  timeCommitment: true, expectationCategories: true, interactionStyle: true,
+  expectationCategories: true,
   mentiNeeds: true, mentorStrengths: true, supportApproach: true, priorityValue: true,
   rematchPriority: true, rematchCount: true, needsOrientation: true,
   approvalStatus: true, approvedAt: true, rejectedAt: true,

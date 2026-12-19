@@ -17,8 +17,6 @@ vi.mock('../src/db.js', () => ({
         sectorTags: ['teknoloji'],
         discType: 'C',
         discVector: null,
-        timeCommitment: null,
-        interactionStyle: null,
         expectationCategories: [],
       })),
       findMany: (...a: unknown[]) => userFindMany(...a),
@@ -61,8 +59,6 @@ function person(id: string, sectorTags: string[]) {
     discVector: null,
     skills: [],
     avatarUrl: null,
-    timeCommitment: null,
-    interactionStyle: null,
     expectationCategories: [],
     memberships: [], // AJ-66: sertifikalı üyelik yok (iç içe select şekli)
   };

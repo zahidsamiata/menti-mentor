@@ -2,7 +2,6 @@ import type { DiscType } from '@prisma/client';
 import { prisma } from '../db.js';
 import { computeTotalScore, isAntiMatch, computeMentorQualityMultiplier, parseDiscVector } from './scoring.js';
 import { getAlgorithmWeights } from './algorithmTuner.js';
-import { areTimeCommitmentsCompatible } from './temperamentAnalysis.js';
 import { computeProfileCompleteness } from './profile-completeness.service.js';
 import { buildListBlockedSet } from './blockList.js';
 import { isTenantSuspended, type TenantStatusFields } from '../middleware/tenantSuspension.js';
@@ -49,7 +48,7 @@ export type RankedMenti = {
   confidence: number;      // 0-1 profil bütünlüğü; UI'da gösterilebilir
   qualityMultiplier: number; // Mentorun geri bildirim katsayısı (1.0 = nötr)
   skills: string[];
-  fallbackLevel: 0 | 1 | 2 | 3;
+  fallbackLevel: 0 | 2 | 3; // 1 (zaman filtresi) PN-15 ile kaldırıldı — bkz. rankMentisForMentor
   warnings: string[];
 };
 
@@ -125,7 +124,7 @@ export async function rankMentisForMentor(args: {
   /** Çağıran tarafından açıkça verilmezse tenant'ın minMatchScoreThreshold değeri taban olur. */
   minMatchScore?: number;
   excludeDiscTypes?: Array<'D' | 'I' | 'S' | 'C'>;
-}): Promise<{ items: RankedMenti[]; fallbackLevel: 0 | 1 | 2 | 3 }> {
+}): Promise<{ items: RankedMenti[]; fallbackLevel: 0 | 2 | 3 }> {
   // Mentor profili, tenant yapılandırması ve mentor'un kişisel filtresi paralel çek
   const [mentor, tenantConfig, mentorFilter] = await Promise.all([
     // Mentor sorgusu: User.role (global) yerine TenantMembership.role (tenant-başına) kontrol eder.
@@ -144,8 +143,6 @@ export async function rankMentisForMentor(args: {
         tenantId: true,
         sectorTags: true,
         discType: true,
-        timeCommitment: true,
-        interactionStyle: true,
         expectationCategories: true,
       },
     }),
@@ -223,8 +220,6 @@ export async function rankMentisForMentor(args: {
       discVector: true,   // progressive profiling vektörü
       skills: true,
       avatarUrl: true,    // kart gösterimi — public profil görseli
-      timeCommitment: true,
-      interactionStyle: true,
       expectationCategories: true,
     },
     // Kararlı sıra (PS-01) + keyset sayfalama (AN-07): id artan, sayfa başına 500.
@@ -237,8 +232,6 @@ export async function rankMentisForMentor(args: {
   const blockedMentiIds = buildListBlockedSet(mentor.id, tenantConfig?.blockedPairs, sharedTenants, candidates);
 
   const opts = {
-    mentorTimeCommitment:   mentor.timeCommitment as string | null | undefined,
-    mentorInteractionStyle: mentor.interactionStyle as string | null | undefined,
     mentorExpectations:     mentor.expectationCategories as string[],
     mentorTenantId:         args.mentorTenantId,
     excludeDiscTypes:       effectiveExcludeDiscTypes,
@@ -262,23 +255,21 @@ export async function rankMentisForMentor(args: {
 
   const limit = args.limit ?? 50;
 
-  const scored = scoreAndFilter(candidates, mentor, { ...opts, qualityMultiplier, applyTimeFilter: true, applyAntiMatch: true, sectorOnly: false });
+  // Gevşetme kademeleri: 0 tüm filtreler · 2 anti-match kalktı · 3 yalnız sektör uyumu.
+  // Kademe 1 (zaman/görüşme sıklığı filtresi gevşedi) PN-15 ile kaldırıldı: sıklık tercihi artık
+  // toplanmıyor, filtre yok → kademe 0 ile aynı sonucu verirdi. Numaralar BİLEREK kaydırılmadı:
+  // AJ-111 sayacında (MatchingFallbackDailyStat.level) geçmiş satırlar 2 ve 3 anlamını korusun.
+  const scored = scoreAndFilter(candidates, mentor, { ...opts, qualityMultiplier, applyAntiMatch: true, sectorOnly: false });
   const filtered0 = strictFilter(scored);
   if (filtered0.length > 0) return { items: filtered0.slice(0, limit), fallbackLevel: 0 };
 
-  const fallback1 = scoreAndFilter(candidates, mentor, { ...opts, qualityMultiplier, applyTimeFilter: false, applyAntiMatch: true, sectorOnly: false });
-  const filtered1 = strictFilter(fallback1);
-  if (filtered1.length > 0) {
-    return { items: filtered1.slice(0, limit).map((m) => ({ ...m, fallbackLevel: 1 as const })), fallbackLevel: 1 };
-  }
-
-  const fallback2 = scoreAndFilter(candidates, mentor, { ...opts, qualityMultiplier, applyTimeFilter: false, applyAntiMatch: false, sectorOnly: false });
+  const fallback2 = scoreAndFilter(candidates, mentor, { ...opts, qualityMultiplier, applyAntiMatch: false, sectorOnly: false });
   const filtered2 = strictFilter(fallback2);
   if (filtered2.length > 0) {
     return { items: filtered2.slice(0, limit).map((m) => ({ ...m, fallbackLevel: 2 as const })), fallbackLevel: 2 };
   }
 
-  const fallback3 = scoreAndFilter(candidates, mentor, { ...opts, qualityMultiplier, applyTimeFilter: false, applyAntiMatch: false, sectorOnly: true });
+  const fallback3 = scoreAndFilter(candidates, mentor, { ...opts, qualityMultiplier, applyAntiMatch: false, sectorOnly: true });
   // Level 3 acil çıkış kapısıdır: yalnızca kullanıcı/mentor kaynaklı eşik (explicitMinScore)
   // uygulanır. Tenant konfigürasyon barajı (tenantConfig.minMatchScoreThreshold) atlanır —
   // aksi hâlde yüksek eşikli tenant'larda ilk eşleşme hiç oluşmaz (aktivasyon deadlock).
@@ -301,8 +292,6 @@ type Candidate = {
   discVector: unknown;          // DB'den gelen JSON — parseDiscVector ile doğrulanır (AJ-94)
   skills: string[];
   avatarUrl: string | null;
-  timeCommitment: string | null;
-  interactionStyle: string | null;
   expectationCategories: string[];
 };
 
@@ -312,10 +301,7 @@ function scoreAndFilter(
   mentor: { id: string; tenantId: string; sectorTags: string[]; discType: string | null },
   opts: {
     mentorTenantId: string;
-    mentorTimeCommitment: string | null | undefined;
-    mentorInteractionStyle: string | null | undefined;
     mentorExpectations: string[];
-    applyTimeFilter: boolean;
     applyAntiMatch: boolean;
     sectorOnly: boolean;
     qualityMultiplier?: number;
@@ -336,10 +322,6 @@ function scoreAndFilter(
       if (opts.excludeDiscTypes.includes(c.discType as 'D' | 'I' | 'S' | 'C')) continue;
     }
 
-    if (opts.applyTimeFilter && opts.mentorTimeCommitment && c.timeCommitment) {
-      if (!areTimeCommitmentsCompatible(opts.mentorTimeCommitment, c.timeCommitment)) continue;
-    }
-
     if (opts.mentorExpectations.length > 0 && c.expectationCategories.length > 0) {
       const hasCommon = c.expectationCategories.some((e) => opts.mentorExpectations.includes(e));
       if (!hasCommon) continue;
@@ -350,14 +332,6 @@ function scoreAndFilter(
     // AJ-94: kesirli vektör doğrulanarak okunur — bozuk kayıt (eksik anahtar, metin, NaN) null →
     // vektörsüz adayla aynı yol (matris). Geçerli vektörde skor birebir aynı.
     const mentiVector = opts.sectorOnly ? null : parseDiscVector(c.discVector);
-
-    const interactionBonus =
-      !opts.sectorOnly &&
-      c.interactionStyle &&
-      opts.mentorInteractionStyle &&
-      c.interactionStyle === opts.mentorInteractionStyle
-        ? 10
-        : 0;
 
     const breakdown = computeTotalScore({
       mentiTags: c.sectorTags,
@@ -370,7 +344,7 @@ function scoreAndFilter(
       discWeight: opts.discWeight,
     });
 
-    const totalScore = Math.min(100, Math.round((breakdown.totalScore + interactionBonus * (opts.qualityMultiplier ?? 1.0)) * 10) / 10);
+    const totalScore = Math.min(100, Math.round(breakdown.totalScore * 10) / 10);
 
     filtered.push({
       mentiId: c.id,

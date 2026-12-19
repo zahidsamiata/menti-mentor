@@ -2,7 +2,9 @@
  * AJ-111 (md.111 / G2-06) — eşleştirme gevşetme oranı.
  *
  * `rankMentisForMentor` (matching.ts) her istekte bir `fallbackLevel` üretir:
- *   0 tüm filtreler · 1 zaman filtresi gevşedi · 2 anti-match kalktı · 3 yalnız sektör uyumu.
+ *   0 tüm filtreler · 2 anti-match kalktı · 3 yalnız sektör uyumu.
+ *   Kademe 1 (zaman filtresi gevşedi) PN-15 ile kaldırıldı — motor artık 1 üretmez; tablodaki
+ *   geçmiş level=1 satırları gerçek gevşetilmiş isteklerdi, pencereden düşene dek sayılmaya devam eder.
  * Bu değer eskiden yalnız o isteğin yanıtında dönüyordu; kurum genelinde "kaç istek gevşetilmiş
  * kurallarla sonuçlandı" bilinmiyordu. Bu servis istek başına kurum + gün + kademe SAYACINI artırır
  * ve platform kurum analizine son 30 günün oranını verir.
