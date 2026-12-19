@@ -6,40 +6,26 @@ import type { Request, Response } from 'express';
 import { prisma } from '../db.js';
 import { logoUrlSchema } from '../services/logoUrl.js';
 import { passwordSchema } from '../services/passwordPolicy.js';
-import { signToken } from '../middleware/jwtAuth.js';
-import { authenticateTenantAdmin } from '../middleware/tenantAdminAuth.js';
+import { signToken, TOKEN_TYPES } from '../middleware/jwtAuth.js';
+import { authenticateTenantAdmin, authenticateTenantAdminForParam } from '../middleware/tenantAdminAuth.js';
+import { isTenantSuspended, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../middleware/tenantSuspension.js';
 import { invalidateTenant } from '../services/tenantCache.js';
 import { ensureMembership } from '../services/membership.js';
 import { recordSignupConsent } from '../services/consentService.js';
 import { hashRefreshToken } from '../services/refreshToken.js';
 import { config } from '../config.js';
+import { INVITATION_EXPIRES_IN, INVITATION_TTL_SECONDS, isInvitationLinkActive, isInvitationTooOld } from '../services/invitationToken.js';
 import { validateRequest } from '../middleware/validate.js';
+import { parseDiscVector, type DiscVector } from '../services/scoring.js';
 import { sendAlreadyRegisteredEmail } from '../services/emailService.js';
+import { setRefreshCookie, refreshTokenExpiresAt } from '../utils/authCookies.js';
 
 const BCRYPT_ROUNDS = 12;
-const REFRESH_TOKEN_EXPIRY_DAYS = 7;
-const REFRESH_COOKIE_NAME = 'mm_refresh';
-const isProd = process.env.NODE_ENV === 'production';
 
 // ─── Yardımcılar ──────────────────────────────────────────────────────────────
 
 function generateRefreshToken(): string {
   return crypto.randomBytes(64).toString('hex');
-}
-
-function refreshTokenExpiresAt(): Date {
-  const d = new Date();
-  d.setDate(d.getDate() + REFRESH_TOKEN_EXPIRY_DAYS);
-  return d;
-}
-
-function setRefreshCookie(res: Response, token: string): void {
-  res.cookie(REFRESH_COOKIE_NAME, token, {
-    httpOnly: true,
-    secure: isProd,
-    sameSite: 'strict',
-    maxAge: REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000,
-  });
 }
 
 const GENERIC_EMAIL_DOMAINS = new Set([
@@ -143,11 +129,11 @@ function buildNarrative(
   };
 }
 
-function getDominantDimension(discVector: Record<string, number>): string {
+function getDominantDimension(discVector: Pick<DiscVector, 'D' | 'I' | 'S' | 'C'>): string {
   const dims = ['D', 'I', 'S', 'C'] as const;
-  return dims.reduce((best, dim) => (
-    (discVector[dim] ?? 0) > (discVector[best] ?? 0) ? dim : best
-  ), 'D' as string);
+  return dims.reduce<(typeof dims)[number]>((best, dim) => (
+    discVector[dim] > discVector[best] ? dim : best
+  ), 'D');
 }
 
 function buildMockPersonas(adminDim: string) {
@@ -191,10 +177,10 @@ const SlugQuerySchema = z.object({
 });
 
 export async function checkSlugAvailability(req: Request, res: Response) {
-  const parsed = SlugQuerySchema.safeParse(req.query);
-  if (!parsed.success) {
-    return res.status(400).json({ available: false, error: 'GECERSIZ_SLUG', message: parsed.error.flatten().fieldErrors['slug']?.[0] ?? 'Geçersiz slug.' });
-  }
+  // AJ-43: ortak hata biçimi ({ error: 'VALIDATION', details }). Ön yüz (Step1Slug) başarısız yanıtın
+  // gövdesini okumaz; format regex'i istemcide zaten kontrol edilir.
+  const parsed = validateRequest(SlugQuerySchema, req.query, res);
+  if (!parsed.success) return parsed.response;
 
   const exists = await prisma.tenant.findUnique({
     where:  { slug: parsed.data.slug },
@@ -238,6 +224,7 @@ export async function selfServeRegister(req: Request, res: Response) {
       where: { slug },
       select: { id: true, verificationStatus: true },
     }),
+    // eslint-disable-next-line no-restricted-syntax -- bilinçli global e-posta araması: e-posta tüm kurumlarda tekil (kayıt tekilliği), yanıt kayıtlı/kayıtsız için aynı
     prisma.user.findUnique({ where: { email }, select: { id: true, fullName: true } }),
   ]);
 
@@ -330,20 +317,23 @@ export async function selfServeRegister(req: Request, res: Response) {
     return { tenant, user };
   });
 
-  const accessToken = signToken({
-    sub:      user.id,
-    tenantId: tenant.id,
-    role:     'ADMIN',
-    fullName: user.fullName,
-  });
-
+  // AJ-31: önce oturum kaydı, sonra id'sini `sid` olarak taşıyan anahtar (bkz. jwtAuth.ts).
   const rawRefresh = generateRefreshToken();
-  await prisma.refreshToken.create({
+  const session = await prisma.refreshToken.create({
     data: {
       token:     hashRefreshToken(rawRefresh),
       userId:    user.id,
       expiresAt: refreshTokenExpiresAt(),
     },
+    select: { id: true },
+  });
+
+  const accessToken = signToken({
+    sub:      user.id,
+    tenantId: tenant.id,
+    role:     'ADMIN',
+    fullName: user.fullName,
+    sid:      session.id,
   });
 
   setRefreshCookie(res, rawRefresh);
@@ -387,17 +377,9 @@ const UpdateOnboardingSchema = z
   .strict();
 
 export async function updateOnboarding(req: Request, res: Response) {
-  const payload = await authenticateTenantAdmin(req, res);
-  if (!payload) return;
-
-  const tenantId = req.params['id'] as string;
-
-  if (payload.tenantId !== tenantId) {
-    return res.status(403).json({
-      error:   'YETKI_YOK',
-      message: 'Başka bir kurumun onboarding adımını güncelleyemezsiniz.',
-    });
-  }
+  const ctx = await authenticateTenantAdminForParam(req, res, 'Başka bir kurumun onboarding adımını güncelleyemezsiniz.');
+  if (!ctx) return;
+  const { tenantId } = ctx;
 
   const parsed = validateRequest(UpdateOnboardingSchema, req.body, res);
   if (!parsed.success) return parsed.response;
@@ -489,6 +471,10 @@ export async function resubmitTenantApplication(req: Request, res: Response) {
 
 // ─── GET /api/tenants/:slug/preview ──────────────────────────────────────────
 
+// AJ-55: bu uç `authenticateTenantAdminForParam` KULLANMAZ — URL'de kurum kimliği değil `slug` var;
+// eşleşme ancak slug → kurum çözüldükten sonra yapılabilir (aşağıda `payload.tenantId !== tenant.id`).
+// Kimlik yine oturumdan gelir, URL yalnız eşleştirilir. Tek slug-ucu olduğu için ayrı yardımcı açılmadı;
+// ikinci bir `/:slug/...` kurum-yönetici ucu eklenirse eşleşmeyi `tenantAdminAuth.ts`'e taşı.
 export async function getTenantPreview(req: Request, res: Response) {
   const payload = await authenticateTenantAdmin(req, res);
   if (!payload) return;
@@ -511,20 +497,24 @@ export async function getTenantPreview(req: Request, res: Response) {
   }
 
   // Admin'in DISC vektörünü oku (findUnique → RLS extension filtrelemez, doğrudan güvenli)
+  // eslint-disable-next-line no-restricted-syntax -- kişinin kendi kaydı, kimlik oturumdan (doğrulanmış token payload.sub)
   const admin = await prisma.user.findUnique({
     where:  { id: payload.sub },
     select: { discVector: true, discType: true },
   });
 
-  if (!admin?.discVector) {
+  // AJ-95 (AJ-94 7b eki): vektör doğrulanarak okunur — doğrulamasız `as Record<string, number>`
+  // bozuk kayıtta (metin/NaN/eksik anahtar) baskın boyutu sessizce yanlış seçiyordu. Bozuk ya da
+  // eski (confidence'sız) vektör eşleştirmedeki gibi "vektör yok" sayılır → aynı 422 yolu.
+  const discVector = parseDiscVector(admin?.discVector ?? null);
+  if (!discVector) {
     return res.status(422).json({
       error:   'DISC_TESTI_EKSIK',
-      message: 'Önizleme için önce DISC mizaç testini tamamlamanız gerekmektedir.',
+      message: 'Önizleme için önce DISC kişilik testini tamamlamanız gerekmektedir.',
       hint:    '/api/questions endpoint\'inden sorular alınabilir.',
     });
   }
 
-  const discVector  = admin.discVector as Record<string, number>;
   const dominantDim = getDominantDimension(discVector);
   const adminArch   = DISC_ARCHETYPES[dominantDim];
   const personas    = buildMockPersonas(dominantDim);
@@ -556,8 +546,10 @@ interface InvitationTokenClaims {
   tenantId:        string;
   role:            'MENTOR' | 'MENTI';
   type:            'invitation';
+  typ?:            'invitation'; // AJ-87 — eski davetlerde yok
   invitedByName?:  string;
   invitedByTitle?: string;
+  lid?:            string; // U-12B — InvitationLink.id
   iat?:            number;
   exp?:            number;
 }
@@ -565,20 +557,27 @@ interface InvitationTokenClaims {
 function signInvitationToken(
   tenantId: string,
   role: 'MENTOR' | 'MENTI',
+  linkId: string,
   invitedByName?: string,
   invitedByTitle?: string,
 ): string {
-  const payload: Omit<InvitationTokenClaims, 'iat' | 'exp'> = { tenantId, role, type: 'invitation' };
+  // AJ-87: `typ` ortak tür alanı (erişim/state anahtarlarıyla aynı desen); `type` eski davetlerle uyum için kalır.
+  const payload: Omit<InvitationTokenClaims, 'iat' | 'exp'> = { tenantId, role, type: 'invitation', typ: TOKEN_TYPES.INVITATION, lid: linkId };
   if (invitedByName) payload.invitedByName = invitedByName;
   if (invitedByTitle) payload.invitedByTitle = invitedByTitle;
-  return jwt.sign(payload, config.jwt.secret, { expiresIn: '30d' } as jwt.SignOptions);
+  return jwt.sign(payload, config.jwt.secret, { expiresIn: INVITATION_EXPIRES_IN } as jwt.SignOptions);
 }
 
 function verifyInvitationToken(token: string): InvitationTokenClaims | null {
   try {
     const decoded = jwt.verify(token, config.jwt.secret) as InvitationTokenClaims;
-    // type guard: normal auth token'larının bu endpoint'e geçmesini engelle
-    return decoded.type === 'invitation' ? decoded : null;
+    // type guard: normal auth token'larının bu endpoint'e geçmesini engelle.
+    // AJ-87: `typ` varsa davet olmalı; yoksa (eski davet) `type` yeter —
+    // erişim/state anahtarları `type:'invitation'` taşımadığı için tür-siz eski davet ayrışır.
+    const typOk = decoded.typ === undefined || decoded.typ === TOKEN_TYPES.INVITATION;
+    if (decoded.type !== 'invitation' || !typOk) return null;
+    // U-12: 30 günlük `exp` taşıyan eski bağlantılar da 7. günde kapanır (services/invitationToken.ts).
+    return isInvitationTooOld(decoded.iat) ? null : decoded;
   } catch {
     return null;
   }
@@ -593,17 +592,9 @@ const CreateInvitationSchema = z.object({
 });
 
 export async function createInvitation(req: Request, res: Response) {
-  const payload = await authenticateTenantAdmin(req, res);
-  if (!payload) return;
-
-  const tenantId = req.params['id'] as string;
-
-  if (payload.tenantId !== tenantId) {
-    return res.status(403).json({
-      error:   'YETKI_YOK',
-      message: 'Başka bir kurumun davet linkini oluşturamazsınız.',
-    });
-  }
+  const ctx = await authenticateTenantAdminForParam(req, res, 'Başka bir kurumun davet linkini oluşturamazsınız.');
+  if (!ctx) return;
+  const { tenantId } = ctx;
 
   const parsed = validateRequest(CreateInvitationSchema, req.body, res);
   if (!parsed.success) return parsed.response;
@@ -624,13 +615,23 @@ export async function createInvitation(req: Request, res: Response) {
   }
 
   const { role, invitedByName, invitedByTitle } = parsed.data;
-  const invitationToken = signInvitationToken(tenantId, role, invitedByName, invitedByTitle);
+  // U-12B: önce kayıt (iptal edilebilsin), sonra kaydın id'sini taşıyan token.
+  const link = await prisma.invitationLink.create({
+    data: {
+      tenantId,
+      role,
+      createdById: ctx.payload.sub,
+      expiresAt:   new Date(Date.now() + INVITATION_TTL_SECONDS * 1000),
+    },
+    select: { id: true },
+  });
+  const invitationToken = signInvitationToken(tenantId, role, link.id, invitedByName, invitedByTitle);
   const invitationLink  = `${config.frontendBaseUrl}/join?token=${invitationToken}`;
 
   return res.status(201).json({
     invitationLink,
     token:     invitationToken,
-    expiresIn: '30d',
+    expiresIn: INVITATION_EXPIRES_IN,
     role,
     invitedByName:  invitedByName ?? null,
     invitedByTitle: invitedByTitle ?? null,
@@ -642,12 +643,58 @@ export async function createInvitation(req: Request, res: Response) {
   });
 }
 
+// ─── U-12B (KARAR-82 B): toplu davet bağlantıları — listele / iptal et ──────────
+
+/** Listede gösterilen geçmiş: süresi dolmuş ve iptal edilmiş bağlantılar da 30 gün görünür (iz). */
+const INVITATION_LINK_LIST_DAYS = 30;
+const INVITATION_LINK_LIST_LIMIT = 50;
+
+// GET /api/tenants/:id/invitations — kurumun bağlantıları (tokenın kendisi DÖNMEZ; yalnız kayıt bilgisi).
+export async function listInvitationLinks(req: Request, res: Response) {
+  const ctx = await authenticateTenantAdminForParam(req, res, 'Başka bir kurumun davet linklerini göremezsiniz.');
+  if (!ctx) return;
+
+  const since = new Date(Date.now() - INVITATION_LINK_LIST_DAYS * 24 * 60 * 60 * 1000);
+  const links = await prisma.invitationLink.findMany({
+    where:   { tenantId: ctx.tenantId, createdAt: { gte: since } },
+    select:  { id: true, role: true, createdAt: true, expiresAt: true, revokedAt: true },
+    orderBy: { createdAt: 'desc' },
+    take:    INVITATION_LINK_LIST_LIMIT,
+  });
+  const now = Date.now();
+  return res.json({
+    items: links.map((l) => ({
+      ...l,
+      status: l.revokedAt ? 'REVOKED' : l.expiresAt.getTime() <= now ? 'EXPIRED' : 'ACTIVE',
+    })),
+  });
+}
+
+// POST /api/tenants/:id/invitations/:linkId/revoke — bağlantıyı iptal et (geri alınmaz; yeni link üretilir).
+export async function revokeInvitationLink(req: Request, res: Response) {
+  const ctx = await authenticateTenantAdminForParam(req, res, 'Başka bir kurumun davet linkini iptal edemezsiniz.');
+  if (!ctx) return;
+
+  const linkId = req.params['linkId'] as string;
+  // Kurum filtresi sorguda: başka kurumun bağlantısı 0 satır günceller → 404 (var/yok ayrımı verilmez).
+  const result = await prisma.invitationLink.updateMany({
+    where: { id: linkId, tenantId: ctx.tenantId, revokedAt: null },
+    data:  { revokedAt: new Date(), revokedById: ctx.payload.sub },
+  });
+  if (result.count === 0) {
+    return res.status(404).json({ error: 'DAVET_BULUNAMADI', message: 'Davet linki bulunamadı ya da zaten iptal edilmiş.' });
+  }
+  return res.json({ ok: true });
+}
+
 // ─── GET /api/invitations/:token/join ────────────────────────────────────────
 
 export async function joinViaInvitation(req: Request, res: Response) {
   const rawToken = req.params['token'] as string;
 
-  const claims = verifyInvitationToken(rawToken);
+  // U-12B: iptal edilmiş bağlantı da "geçersiz" sayılır (aynı yanıt — iptal mi süre mi ayrımı verilmez).
+  const verified = verifyInvitationToken(rawToken);
+  const claims = verified && (await isInvitationLinkActive(verified)) ? verified : null;
   if (!claims) {
     return res.status(401).json({
       error:   'TOKEN_GECERSIZ',
@@ -666,6 +713,8 @@ export async function joinViaInvitation(req: Request, res: Response) {
       primaryColor:    true,
       programTemplate: true,
       plan:            true,
+      isActive:           true,
+      verificationStatus: true,
     },
   });
 
@@ -675,6 +724,12 @@ export async function joinViaInvitation(req: Request, res: Response) {
       message: 'Bu davet linki artık geçerli bir kuruma ait değil.',
       valid:   false,
     });
+  }
+
+  // Y1-B9: dondurulmuş / reddedilmiş kurumun davet linki kayda götürmez (kayıt ucu da kapalı;
+  // burada kapatmak kullanıcıyı boşuna form doldurtmaz). Token imzalı → numaralandırma yok.
+  if (isTenantSuspended(tenant)) {
+    return res.status(403).json({ ...TENANT_CLOSED_FOR_SIGNUP_BODY, valid: false });
   }
 
   return res.json({
@@ -735,13 +790,9 @@ const SaveTemplateSchema = z.object({
 
 // GET /api/tenants/:id/invitation-templates
 export async function getInvitationTemplates(req: Request, res: Response) {
-  const payload = await authenticateTenantAdmin(req, res);
-  if (!payload) return;
-
-  const tenantId = req.params['id'] as string;
-  if (payload.tenantId !== tenantId) {
-    return res.status(403).json({ error: 'YETKI_YOK' });
-  }
+  const ctx = await authenticateTenantAdminForParam(req, res, 'Başka bir kurumun davet şablonlarını göremezsiniz.');
+  if (!ctx) return;
+  const { tenantId } = ctx;
 
   const templates = await prisma.invitationTemplate.findMany({ where: { tenantId } });
   return res.json({ items: templates });
@@ -749,13 +800,9 @@ export async function getInvitationTemplates(req: Request, res: Response) {
 
 // PUT /api/tenants/:id/invitation-templates
 export async function saveInvitationTemplate(req: Request, res: Response) {
-  const payload = await authenticateTenantAdmin(req, res);
-  if (!payload) return;
-
-  const tenantId = req.params['id'] as string;
-  if (payload.tenantId !== tenantId) {
-    return res.status(403).json({ error: 'YETKI_YOK' });
-  }
+  const ctx = await authenticateTenantAdminForParam(req, res, 'Başka bir kurumun davet şablonunu kaydedemezsiniz.');
+  if (!ctx) return;
+  const { tenantId } = ctx;
 
   const parsed = validateRequest(SaveTemplateSchema, req.body, res);
   if (!parsed.success) return parsed.response;

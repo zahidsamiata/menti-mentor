@@ -23,6 +23,7 @@ import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { recalcDiscVector, invalidateDimensionalCountCache } from '../services/discVectorService.js';
 import { logger } from '../services/logger.js';
+import { validateRequest } from '../middleware/validate.js';
 import {
   buildQuestionList,
   calcAdaptiveProgress,
@@ -32,6 +33,8 @@ import {
 } from '../services/questionService.js';
 import { notifyAdminsPendingUser } from '../services/notificationService.js';
 import { sendAdminTestCompletedNotification } from '../services/emailService.js';
+import { USER_IDENTITY_SELECT } from '../utils/userSelect.js';
+import { findTenantAdminUsers } from '../services/membership.js';
 
 // ─── Validasyon şemaları ──────────────────────────────────────────────────────
 
@@ -125,14 +128,8 @@ export async function listQuestions(req: RequestWithTenant, res: Response) {
 
 /** Admin: yeni soru oluştur. tenantScoped=true → yalnızca bu tenant'a görünür. */
 export async function createQuestion(req: RequestWithTenant, res: Response) {
-  const parsed = CreateQuestionSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({
-      error: 'VALIDATION',
-      message: firstValidationMessage(parsed.error),
-      details: parsed.error.flatten(),
-    });
-  }
+  const parsed = validateRequest(CreateQuestionSchema, req.body, res, { message: firstValidationMessage });
+  if (!parsed.success) return parsed.response;
 
   // DISC soru havuzu kilidi — sadece platform seviyesinde seed script ekleyebilir
   if (parsed.data.category === 'DISC_ASSESSMENT') {
@@ -189,14 +186,8 @@ export async function updateQuestion(req: RequestWithTenant, res: Response) {
     return res.status(403).json({ error: 'YETKI_YETERSIZ' });
   }
 
-  const parsed = UpdateQuestionSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({
-      error: 'VALIDATION',
-      message: firstValidationMessage(parsed.error),
-      details: parsed.error.flatten(),
-    });
-  }
+  const parsed = validateRequest(UpdateQuestionSchema, req.body, res, { message: firstValidationMessage });
+  if (!parsed.success) return parsed.response;
 
   const updated = await prisma.question.update({
     where: { id: questionId },
@@ -258,7 +249,7 @@ export async function hideGlobalQuestion(req: RequestWithTenant, res: Response) 
   if (question.category === 'DISC_ASSESSMENT') {
     return res.status(403).json({
       error: 'DISC_SORULARI_KILITLI',
-      message: 'DISC değerlendirme soruları gizlenemez. Bu sorular eşleştirme algoritması için zorunludur.',
+      message: 'DISC değerlendirme soruları gizlenemez. Bu sorular öneri algoritması için zorunludur.',
     });
   }
 
@@ -313,14 +304,8 @@ export async function respondToQuestion(req: RequestWithTenant, res: Response) {
   }
 
   const questionId = req.params['questionId'] as string;
-  const parsed = SingleResponseSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({
-      error: 'VALIDATION',
-      message: firstValidationMessage(parsed.error),
-      details: parsed.error.flatten(),
-    });
-  }
+  const parsed = validateRequest(SingleResponseSchema, req.body, res, { message: firstValidationMessage });
+  if (!parsed.success) return parsed.response;
 
   // Soru bu tenant'a erişilebilir mi?
   const invalidIds = await validateQuestionIds([questionId], req.tenant.tenantId);
@@ -347,7 +332,12 @@ export async function respondToQuestion(req: RequestWithTenant, res: Response) {
 
   // CORE test ilk kez tamamlandığında bekleme odası bildirimi gönder
   if (progress.coreAnswered >= progress.coreThreshold) {
-    void triggerWaitingRoomNotificationIfNeeded(userId, req.tenant.tenantId);
+    // Yakalanmayan ret (ör. DB kilitlenmesi) Node'da süreci düşürür → her zaman yakala.
+    void triggerWaitingRoomNotificationIfNeeded(userId, req.tenant.tenantId).catch((err) =>
+      void logger.error('SYSTEM', 'Bekleme odası bildirimi tetiklenemedi', {
+        message: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 
   return res.json({ discVector, progress });
@@ -364,14 +354,8 @@ export async function submitResponses(req: RequestWithTenant, res: Response) {
     return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI', message: 'Giriş gerekli.' });
   }
 
-  const parsed = BatchResponseSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({
-      error: 'VALIDATION',
-      message: firstValidationMessage(parsed.error),
-      details: parsed.error.flatten(),
-    });
-  }
+  const parsed = validateRequest(BatchResponseSchema, req.body, res, { message: firstValidationMessage });
+  if (!parsed.success) return parsed.response;
 
   const { responses } = parsed.data;
   const questionIds = responses.map((r) => r.questionId);
@@ -421,6 +405,7 @@ async function triggerWaitingRoomNotificationIfNeeded(
   const { prisma } = await import('../db.js');
 
   // Zaten bildirim gönderilmişse çık (idempotency)
+  // eslint-disable-next-line no-restricted-syntax -- kişinin kendi kaydı: userId çağıran uçta oturumdan (req.auth.userId) gelir
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: {
@@ -439,10 +424,8 @@ async function triggerWaitingRoomNotificationIfNeeded(
   });
 
   // Tenant admin'lerini bul
-  const admins = await prisma.user.findMany({
-    where: { tenantId, role: 'ADMIN', isActive: true },
-    select: { id: true, fullName: true, email: true },
-  });
+  // AJ-105: alıcılar bu kurumun AKTİF ADMIN üyeleri (User.role + ana kurum değil).
+  const admins = await findTenantAdminUsers(tenantId, USER_IDENTITY_SELECT);
 
   const tenant = await prisma.tenant.findUnique({
     where: { id: tenantId },

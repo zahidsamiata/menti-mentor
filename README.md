@@ -31,11 +31,48 @@ cp .env.example .env
 # .env içinde DATABASE_URL, JWT_SECRET, OPENAI_API_KEY doldurun
 
 # 3. Veritabanı
-npm run prisma:migrate
 npm run prisma:generate
+npm run prisma:migrate:status   # Salt-okuma: uygulanmış/bekleyen migration listesi
+# ⛔ `npm run prisma:migrate` (= `prisma migrate dev`) KORUMALIDIR (AJ-57): şema sapmasında DB'yi
+# SIFIRLAMAYI önerir, sıfırlama sonrası prisma/seed.ts kendiliğinden koşar (deleteMany). CANLI =
+# LOKAL AYNI DB → yalnız MENTI_TEHLIKELI_DB_ONAY=migrate-dev verilirse VE DATABASE_URL yerel host
+# (localhost / 127.0.0.1 / ::1) ise çalışır; uzak/canlı adreste onay olsa da reddedilir (AJ-96).
+# Şema değişikliği: CLAUDE.md § Migration Kuralı — `IF NOT EXISTS` SQL + `npx prisma db execute`
+# + `npx prisma migrate resolve --applied <ad>` (KARAR "evet" + tarihli yedek sonrası).
+# Boş, izole bir DB'ye (host doğrulanmış) şema kurmak: `npx prisma migrate deploy` (sıfırlamaz,
+# seed koşmaz). `prisma migrate reset` ve `prisma db push --accept-data-loss` YASAKTIR.
 
-# 4. Mock veri (geliştirme / yük testi)
-npm run seed
+# 4. Kanonik/mock veri (geliştirme / yük testi)
+# ⚠️ npm run seed TEHLİKELİDİR — toplu deleteMany() çalıştırır (userResponse/feedback/
+# meeting/matchRequest/club/tenant/user siler). CANLI = LOKAL AYNI DB (bkz. CLAUDE.md) —
+# yanlış DB'de çalıştırırsan CANLI VERİYİ SİLER. Yalnız izole/geçici DB'de, bilerek çalıştır.
+#
+# ⚠️ Aşağıdakiler toplu SİLME yapmaz ama CANLI İÇERİĞİ GÜNCELLER/DEĞİŞTİRİR — "güvenli/serbest"
+# DEĞİL. CANLI = LOKAL AYNI DB olduğundan hepsi de ancak ilgili KARAR "evet" + tarihli yedek
+# sonrası çalıştırılır (CLAUDE.md seed kuralı, § CANLI = LOKAL AYNI DB). Tek fark, `npm run seed`
+# gibi toplu deleteMany() yapmamaları — "serbestçe koş" anlamına gelmez.
+#   npm run seed:certification      # Sertifikasyon soru bankası (KANONİK İÇERİK, mock değil).
+#                                    # upsert update kolu soru/şık metnini, puanı, aktifliği EZER;
+#                                    # ayrıca bankada olmayan aktif soruları PASİFLEŞTİRİR
+#                                    # (prisma/seed-certification.ts:307) → canlı sertifika
+#                                    # havuzunun anlamını değiştirir.
+#   npm run seed:learning-journey   # Global öğrenme aşamaları (KANONİK İÇERİK, mock değil).
+#                                    # upsert update kolu global aşama içeriğini kanonik hâle
+#                                    # geri yazar (mevcut satırı ezer).
+#   npm run seed:test-tenant        # Panel görsel testi için TEST kurumu. Varsayılan DRY-RUN;
+#                                    # yazmak için `-- --apply` gerekir. Canlıya yazmadan önce
+#                                    # DATABASE_URL'i izole/test DB'ye yönlendirin.
+#
+# ⛔ Kurulumda seed ÇALIŞTIRILMAZ — bu adım bilerek komut içermez. Geliştirme için canlı
+# DB'deki mevcut veri kullanılır. Mock veri gerekiyorsa önce DATABASE_URL'i izole/geçici bir
+# DB'ye yönlendirin (host'u doğrulayın), ancak ondan sonra yukarıdaki uyarıları okuyarak
+# ilgili komutu elle çalıştırın. Komutların tam listesi: § Geliştirme Komutları.
+# `npm run seed`, `prisma db seed` ve doğrudan `tsx prisma/seed.ts` onay değişkeni
+# (MENTI_TEHLIKELI_DB_ONAY=seed) olmadan hiçbir DB işlemi yapmadan çıkar (AJ-57,
+# scripts/db-guard.ts + prisma/seed-approval-gate.ts); seed.ts ayrıca yerel host +
+# SEED_ALLOW_DESTRUCTIVE ister (KR-01, src/seedGuard.ts).
+# (tests/readme-seed-guard.unit.test.ts bu README'de çalıştırılabilir seed / migrate dev /
+# migrate reset / db push --accept-data-loss satırı olmadığını denetler.)
 
 # 5. Geliştirme sunucusu
 npm run dev
@@ -413,9 +450,22 @@ npm start                # Production build çalıştır
 npm run lint             # ESLint
 npm run format           # Prettier
 npm run prisma:generate  # Prisma client yenile
-npm run prisma:migrate   # Migration uygula
+npm run prisma:migrate:status  # Salt-okuma: uygulanmış/bekleyen migration listesi
+# npm run prisma:migrate  # ⛔ KORUMALI (AJ-57) — `prisma migrate dev`; DB'yi sıfırlayıp seed koşturabilir.
+                         # Yalnız MENTI_TEHLIKELI_DB_ONAY=migrate-dev + yerel host DB (AJ-96). Şema değişikliği:
+                         # CLAUDE.md § Migration Kuralı (IF NOT EXISTS SQL + db execute + migrate resolve).
 npm run prisma:studio    # Prisma Studio GUI
-npm run seed             # Mock veri oluştur (3 tenant, 220 kullanıcı)
+# npm run seed           # ⛔ ÇALIŞTIRMA — toplu deleteMany() (veri SİLER); CANLI=LOKAL AYNI DB. KORUMALI (AJ-57).
+                         # Yalnız izole/geçici DB'de, host doğrulanarak, bilerek.
+npm run seed:certification    # Silme yapmaz AMA canlı içeriği günceller: sertifikasyon soru
+                               # bankası (kanonik içerik) + bankada olmayan soruları pasifleştirir.
+                               # CANLI=LOKAL AYNI DB → KARAR "evet" + yedek sonrası çalıştır.
+npm run seed:learning-journey  # Silme yapmaz AMA canlı içeriği günceller: global öğrenme
+                               # aşamalarını (kanonik içerik) kanonik hâle geri yazar.
+                               # CANLI=LOKAL AYNI DB → KARAR "evet" + yedek sonrası çalıştır.
+npm run seed:test-tenant       # Varsayılan DRY-RUN; `-- --apply` olmadan yazmaz. Apply
+                               # edilirse CANLI=LOKAL AYNI DB → izole DB'ye yönlendirmeden
+                               # canlıya yazmayın.
 npm run test:scoring     # Scoring algoritması matematiksel doğrulama
 ```
 

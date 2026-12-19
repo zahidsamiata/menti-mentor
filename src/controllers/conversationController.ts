@@ -1,12 +1,15 @@
 import { z } from 'zod';
+import { Prisma } from '@prisma/client';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
-import { canCrossTenantMatch } from '../services/tenantSharing.js';
-import { isPairBlocked } from '../services/blockList.js';
+import { resolveCrossTenantTarget } from '../services/tenantSharing.js';
+import { isPairBlockedInTenants } from '../services/pairBlockGuard.js';
 import { notifyMatchRequestReceived } from '../services/notificationService.js';
 import { sendNewChatMessageEmail } from '../services/emailService.js';
 import { validateRequest } from '../middleware/validate.js';
+import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
+import { ACTIVE_MEMBERSHIP_ROLES_SELECT, roleInTenant } from '../services/membership.js';
 
 // Chat v1 — menti↔mentör talep mesajlaşma.
 // Güvenlik sınırı KATILIMCIDIR (tenant değil): shared-pool'da taraflar farklı
@@ -102,9 +105,10 @@ async function emailRecipientIfCaughtUp(
     },
   });
   if (unreadBefore > 0) return; // zaten okunmamış var → tekrar mail atma
+  // eslint-disable-next-line no-restricted-syntax -- alıcı kimliği doğrulanmış konuşmanın tarafıdır (paylaşılan havuzda başka kurumda olabilir); yalnız iletişim alanları, e-posta bildirimi için
   const recipient = await prisma.user.findUnique({
     where: { id: recipientId },
-    select: { email: true, fullName: true },
+    select: USER_CONTACT_SELECT,
   });
   if (!recipient) return;
   void sendNewChatMessageEmail({
@@ -135,40 +139,31 @@ export async function startConversation(req: RequestWithTenant, res: Response) {
   }
 
   // Hedef mentör başka tenant'ta olabilir (shared pool). findUnique RLS'ten muaftır (bkz. db.ts);
-  // ardından canCrossTenantMatch paylaşım iznini zorlar — guard olmadan herhangi bir tenant'ın
-  // mentörüne konuşma açılabilirdi.
-  const mentor = await prisma.user.findUnique({
+  // ardından resolveCrossTenantTarget paylaşım iznini zorlar — guard olmadan herhangi bir tenant'ın
+  // mentörüne konuşma açılabilirdi. AJ-103: paylaşım kapısı rol/aktiflik kontrolünden ÖNCE ve
+  // "hedef yok" ile AYNI yanıtı verir → paylaşımı kapalı kurumdaki kişinin durumu sızmaz.
+  // eslint-disable-next-line no-restricted-syntax -- kurumlar arası erişim (paylaşılan havuz), ardından resolveCrossTenantTarget paylaşım iznini zorlar
+  const mentorRow = await prisma.user.findUnique({
     where: { id: parsed.data.mentorUserId },
-    select: { id: true, role: true, isActive: true, tenantId: true },
+    select: { id: true, isActive: true, tenantId: true, ...ACTIVE_MEMBERSHIP_ROLES_SELECT },
   });
-  if (!mentor || mentor.role !== 'MENTOR' || !mentor.isActive) {
+  const mentor = await resolveCrossTenantTarget(mentorRow, tenantId);
+  // AJ-105: "mentör mü" erişimin verildiği kurumdaki (hedefin ana kurumu) üyelikten — User.role değil.
+  if (!mentor || roleInTenant(mentor.memberships, mentor.tenantId) !== 'MENTOR' || !mentor.isActive) {
     return res.status(400).json({ error: 'TARGET', message: 'Hedef kullanıcı aktif bir mentör olmalıdır.' });
-  }
-  const crossAllowed = await canCrossTenantMatch({
-    requesterTenantId: tenantId,
-    targetTenantId: mentor.tenantId,
-  });
-  if (!crossAllowed) {
-    return res.status(403).json({
-      error: 'SHARED_POOL_KAPALI',
-      message: 'Bu mentörün tenant havuzu kapalı olduğu için konuşma başlatılamaz.',
-    });
   }
 
   // KR-19: idari blok kontrolü — taraflardan HERHANGİ BİRİNİN tenant'ında (menti veya
   // mentörün home tenant'ı) bu çift bloklanmışsa konuşma başlatılamaz. Cross-tenant
   // (shared pool) senaryosunda blok hangi tarafın admin'i koyduysa o tarafta durabilir,
-  // bu yüzden İKİ tenant da kontrol edilir (rankMentisForMentor/rankMentorsForMenti'nin
-  // aksine — oradaki "yalnız kendi tenant'ı" kısayolu liste sıralaması için yeterliyken,
-  // burada tek bir eylemi (konuşma açma) engellemek için her iki taraf da kontrol edilir).
+  // bu yüzden İKİ tenant da kontrol edilir. Aynı kural eşleşme isteği (requestController),
+  // randevu talebi (meetingController.bookMeeting, AJ-54) ve liste sıralaması
+  // (matching.ts buildListBlockedSet — havuz kurumlarının blokları dahil) için de geçerlidir.
   // Varlık ifşası YOK: blok bilgisi kullanıcıya sızdırılmaz, jenerik hata döner.
-  const blockTenantIds = Array.from(new Set([tenantId, mentor.tenantId]));
-  const blockTenants = await prisma.tenant.findMany({
-    where: { id: { in: blockTenantIds } },
-    select: { blockedPairs: true },
-  });
-  const isBlocked = blockTenants.some((t) => isPairBlocked(t.blockedPairs, mentiId, mentor.id));
-  if (isBlocked) {
+  // Varsayım (AJ-100): istek kurumu = mentinin ana kurumu. Neden güvenli: menti yukarıda
+  // `tenantId: istek kurumu` ile bulundu (yalnız üye olan menti 404 alır), ana kurumu ayrıca
+  // okunmaz. Randevu talebi (bookMeeting) bunu sorguyla zorlamadığı için orada ayrıca okunur.
+  if (await isPairBlockedInTenants([tenantId, mentor.tenantId], mentiId, mentor.id)) {
     return res.status(403).json({
       error: 'ISLEM_YAPILAMIYOR',
       message: 'Bu işlem şu anda gerçekleştirilemiyor.',
@@ -230,6 +225,29 @@ export async function sendMessage(req: RequestWithTenant, res: Response) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Konuşma bulunamadı.' });
   }
 
+  // KR-19b: idari blok, blok KONMADAN ÖNCE açılmış konuşmada da mesajlaşmayı durdurur
+  // (önceden yalnız startConversation kontrol ediyordu — K5-Y2 denetimi). startConversation ile
+  // AYNI kural: konuşmanın tenant'ı + iki tarafın home tenant'ı; blok yön bağımsız. Taraflık
+  // yukarıda doğrulandığı için 403 varlık ifşa etmez; jenerik metin, blok bilgisi sızmaz.
+  // Okuma (getMessages/listConversations) bilinçli olarak açık bırakıldı — ürün kararı.
+  const [mentorUser, mentiUser] = await Promise.all([
+    // eslint-disable-next-line no-restricted-syntax -- taraflığı doğrulanmış konuşmanın mentörünün ana kurumu (başka kurumda olabilir); yalnız tenantId seçilir, idari blok kontrolü için
+    prisma.user.findUnique({ where: { id: convo.mentorUserId }, select: { tenantId: true } }),
+    // eslint-disable-next-line no-restricted-syntax -- taraflığı doğrulanmış konuşmanın mentisinin ana kurumu (başka kurumda olabilir); yalnız tenantId seçilir, idari blok kontrolü için
+    prisma.user.findUnique({ where: { id: convo.mentiUserId }, select: { tenantId: true } }),
+  ]);
+  const blocked = await isPairBlockedInTenants(
+    [convo.tenantId, mentorUser?.tenantId, mentiUser?.tenantId],
+    convo.mentorUserId,
+    convo.mentiUserId,
+  );
+  if (blocked) {
+    return res.status(403).json({
+      error: 'ISLEM_YAPILAMIYOR',
+      message: 'Bu işlem şu anda gerçekleştirilemiyor.',
+    });
+  }
+
   // Okundu-bazlı e-posta (mesaj oluşmadan ÖNCE): alıcı güncelse ilk okunmamışta mail.
   await emailRecipientIfCaughtUp(convo, otherSide(side), req.auth.fullName);
 
@@ -265,39 +283,75 @@ export async function listConversations(req: RequestWithTenant, res: Response) {
     prisma.conversation.count({ where }),
     prisma.conversation.findMany({
       where,
-      orderBy: { lastMessageAt: 'desc' },
+      // AJ-107: `lastMessageAt` benzersiz değil (aynı anda gelen iki mesaj) — ikincil anahtar
+      // `id` olmadan eşit damgalı satırların sırası sorgudan sorguya değişebilir ve offset
+      // sayfalamasında sayfa sınırında bir konuşma iki kez gelir, bir diğeri hiç gelmez.
+      orderBy: [{ lastMessageAt: 'desc' }, { id: 'desc' }],
       include: { mentor: { select: counterpartSelect }, menti: { select: counterpartSelect } },
       take: limit,
       skip: offset,
     }),
   ]);
 
-  const items = await Promise.all(
-    convos.map(async (c) => {
-      const side = sideOf(c, me)!;
-      const lastRead = lastReadForSide(c, side);
-      const unread = await prisma.message.count({
+  // AJ-06: eskiden sayfadaki HER konuşma için ayrı unread-count + son-mesaj sorgusu vardı
+  // (sayfa boyutuyla orantılı N+1). Şimdi sayfa başına sabit 2 sorgu:
+  //  1) unread — her konuşmanın KENDİ eşiğine (lastReadForSide) göre OR koşuluyla groupBy;
+  //     eşik konuşmadan konuşmaya FARKLI olduğu için tek WHERE'le sayılamaz, bu yüzden her
+  //     konuşma kendi koşuluyla OR'a eklenir; count tek groupBy sorgusunda toplanır.
+  //  2) son mesaj — ham SQL `DISTINCT ON` (Postgres). ⚠️ Prisma'nın `findMany({ distinct })`
+  //     API'si `nativeDistinct` preview flag'i AÇIK OLMADAN (bu şemada kapalı — previewFeatures
+  //     yok, schema.prisma'ya DOKUNULMADI) SQL'e `DISTINCT ON` olarak inmez; eşleşen TÜM satırları
+  //     (mesaj içerikleriyle) belleğe çekip uygulama katmanında filtreler — uzun sohbetlerde eski
+  //     N+1'den daha kötü sonuç verir (bağımsız inceleme, PR #174 yorumu). Bu yüzden burada
+  //     Prisma.sql + Prisma.join ile parametreli ham SQL kullanılır (string birleştirme YOK →
+  //     enjeksiyon riski yok); Postgres DISTINCT ON'u index'le (`@@index([conversationId, createdAt])`)
+  //     sunucu tarafında, satır satır belleğe çekmeden uygular.
+  // Sayfa boş ise hiç sorgu atılmaz.
+  const convoIds = convos.map((c) => c.id);
+
+  const unreadGroups = convoIds.length === 0
+    ? []
+    : await prisma.message.groupBy({
+        by: ['conversationId'],
         where: {
-          conversationId: c.id,
-          senderUserId: { not: me },
-          ...(lastRead ? { createdAt: { gt: lastRead } } : {}),
+          OR: convos.map((c) => {
+            const side = sideOf(c, me)!;
+            const lastRead = lastReadForSide(c, side);
+            return {
+              conversationId: c.id,
+              senderUserId: { not: me },
+              ...(lastRead ? { createdAt: { gt: lastRead } } : {}),
+            };
+          }),
         },
+        _count: { _all: true },
       });
-      const last = await prisma.message.findFirst({
-        where: { conversationId: c.id },
-        orderBy: { createdAt: 'desc' },
-        select: { content: true, createdAt: true, senderUserId: true },
-      });
-      const counterpart = side === 'mentor' ? c.menti : c.mentor;
-      return {
-        id: c.id,
-        counterpart,
-        lastMessagePreview: last ? preview(last.content) : null,
-        lastMessageAt: c.lastMessageAt,
-        unread,
-      };
-    }),
-  );
+  const unreadByConvo = new Map(unreadGroups.map((g) => [g.conversationId, g._count._all]));
+
+  const lastMessages = convoIds.length === 0
+    ? []
+    : await prisma.$queryRaw<Array<{ conversationId: string; content: string }>>(
+        Prisma.sql`
+          SELECT DISTINCT ON ("conversationId") "conversationId", "content"
+          FROM "Message"
+          WHERE "conversationId" IN (${Prisma.join(convoIds)})
+          ORDER BY "conversationId", "createdAt" DESC
+        `,
+      );
+  const lastByConvo = new Map(lastMessages.map((m) => [m.conversationId, m]));
+
+  const items = convos.map((c) => {
+    const side = sideOf(c, me)!;
+    const last = lastByConvo.get(c.id) ?? null;
+    const counterpart = side === 'mentor' ? c.menti : c.mentor;
+    return {
+      id: c.id,
+      counterpart,
+      lastMessagePreview: last ? preview(last.content) : null,
+      lastMessageAt: c.lastMessageAt,
+      unread: unreadByConvo.get(c.id) ?? 0,
+    };
+  });
 
   return res.json({ items, total, limit, offset });
 }

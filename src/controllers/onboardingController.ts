@@ -4,6 +4,11 @@ import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { socialUrlSchema } from '../services/socialUrl.js';
 import { validateRequest } from '../middleware/validate.js';
+import {
+  DiscResultCardWriteSchema,
+  DiscVectorWriteSchema,
+  toValidatedJson,
+} from '../services/jsonFieldSchemas.js';
 
 // ─── Sektor Tag Sanitizasyonu (userController.ts ile aynı kural seti) ─────────
 const SECTOR_TAG_SCHEMA = z
@@ -308,6 +313,7 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
     goals, schools, companies, communities,
   } = parsed.data;
 
+  // eslint-disable-next-line no-restricted-syntax -- kişinin kendi kaydı, kimlik oturumdan (req.auth.userId)
   const user = await prisma.user.findUnique({
     where:  { id: req.auth.userId },
     select: { id: true, sectorTags: true, selfProfile: true },
@@ -479,12 +485,12 @@ export async function submitDiscTest(req: RequestWithTenant, res: Response) {
   // eşleştirmede sessizce atlanıyordu. Persist edilen vektöre gerçek confidence dahil edilir.
   const persistedDiscVector = { ...result.vector, confidence: result.confidence };
 
-  // discResultCard: "Aha Anı" kartı + ham skorlar (debug ve analytics için)
+  // discResultCard: "Aha Anı" kartı — DB'ye YALNIZ kart alanlarıyla yazılır (AJ-21).
+  // Kart peer bakışında (GET /api/users/:id) döndüğü için ham vektör/puan buraya gömülmez;
+  // ham vektörün tek kaynağı User.discVector'dır (yalnız self/admin seçiminde döner).
   const discResultCard = {
     ...resultCard,
     dominant:    result.dominant,
-    discVector:  persistedDiscVector,
-    rawScores:   result.scores,
     completedAt: new Date().toISOString(),
   };
 
@@ -492,8 +498,10 @@ export async function submitDiscTest(req: RequestWithTenant, res: Response) {
     where: { id: req.auth.userId },
     data: {
       discType:       result.dominant,
-      discVector:     persistedDiscVector,
-      discResultCard,
+      // AJ-95a: iki psikometrik Json alanı yazımdan ÖNCE doğrulanır (strict: karta ham vektör
+      // gömülemez — AJ-21). Geçersizse fırlatır → global hata işleyici günlükler, yazım yapılmaz.
+      discVector:     toValidatedJson('discVector', DiscVectorWriteSchema, persistedDiscVector),
+      discResultCard: toValidatedJson('discResultCard', DiscResultCardWriteSchema, discResultCard),
     },
     select: {
       id:            true,
@@ -506,8 +514,10 @@ export async function submitDiscTest(req: RequestWithTenant, res: Response) {
   });
 
   return res.json({
-    message: `Mizaç profilin hazır! Sen bir ${resultCard!.archetype}sın ${resultCard!.icon}`,
-    resultCard: discResultCard,
+    message: `Kişilik profilin hazır! Sen bir ${resultCard!.archetype}sın ${resultCard!.icon}`,
+    // Kişinin KENDİ sonuç ekranı "Uyum %" için vektörü kullanır (ResultStep) — yanıt şekli korunur,
+    // ham alanlar yalnız bu self yanıtında taşınır, DB'deki karta yazılmaz.
+    resultCard: { ...discResultCard, discVector: persistedDiscVector, rawScores: result.scores },
     user: {
       id:         updated.id,
       fullName:   updated.fullName,

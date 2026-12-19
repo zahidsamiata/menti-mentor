@@ -2,26 +2,36 @@ import { z } from 'zod';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
+import type { UserRole } from '@prisma/client';
 import { prisma } from '../db.js';
-import { signToken } from '../middleware/jwtAuth.js';
+import { signToken, verifyToken, extractBearerToken } from '../middleware/jwtAuth.js';
+import { revokeAccessToken } from '../services/accessTokenRevocation.js';
 import type { RequestWithTenant } from '../types.js';
 import { sendAdminNewUserNotification, sendPasswordResetEmail, sendAlreadyRegisteredEmail } from '../services/emailService.js';
+import { hashResetToken, issuePasswordResetToken } from '../services/passwordReset.js';
 import { notifyAdminsPendingUser } from '../services/notificationService.js';
 import { GoogleOAuthProvider, OAuthProviderError } from '../services/oauth/googleProvider.js';
 import { LinkedInOAuthProvider } from '../services/oauth/linkedinProvider.js';
 import { createOAuthState, verifyOAuthState } from '../services/oauth/oauthStateService.js';
 import { handleOAuthCallback, OAuthConflictError } from '../services/oauth/oauthService.js';
 import { ensureUserProfile } from '../services/userProfile.service.js';
-import { ensureMembershipSafe } from '../services/membership.js';
+import { ensureMembershipSafe, findTenantAdminUsers, getActiveMembershipRole } from '../services/membership.js';
 import { recordSignupConsent, hasCurrentSignupConsent } from '../services/consentService.js';
 import { recordUserActivity } from '../services/activityService.js';
 import { discLettersFromVector } from '../services/discLetters.js';
 import { hashRefreshToken, refreshTokenLookupKeys, refreshTokenWhere } from '../services/refreshToken.js';
-import { verifyInvitationToken } from '../services/invitationToken.js';
+import { verifyActiveInvitationToken } from '../services/invitationToken.js';
 import { config } from '../config.js';
 import { validateRequest } from '../middleware/validate.js';
+import { isTenantSuspended, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../middleware/tenantSuspension.js';
 import { passwordSchema } from '../services/passwordPolicy.js';
-
+import {
+  setRefreshCookie,
+  clearRefreshCookie,
+  getRefreshTokenFromCookie,
+  refreshTokenExpiresAt,
+} from '../utils/authCookies.js';
+import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 
 // ─── Validation şemaları ──────────────────────────────────────────────────────
 
@@ -64,40 +74,7 @@ const ChangePasswordSchema = z.object({
 
 // ─── Yardımcılar ─────────────────────────────────────────────────────────────
 
-const REFRESH_TOKEN_EXPIRY_DAYS = 7;
-const RESET_TOKEN_EXPIRY_MINUTES = 60;
 const BCRYPT_ROUNDS = 12;
-const REFRESH_COOKIE_NAME = 'mm_refresh';
-
-const isProd = process.env.NODE_ENV === 'production';
-
-function setRefreshCookie(res: Response, token: string): void {
-  res.cookie(REFRESH_COOKIE_NAME, token, {
-    httpOnly: true,
-    secure: isProd,
-    sameSite: 'strict',
-    maxAge: REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000,
-  });
-}
-
-// Oturum çerezini temizleyen tek yol: seçenekler set ile birebir aynı olmalı, yoksa tarayıcı
-// çerezi silmeyebilir (GV-23 — hesap kapatma da bunu kullanır).
-export function clearRefreshCookie(res: Response): void {
-  res.clearCookie(REFRESH_COOKIE_NAME, { httpOnly: true, secure: isProd, sameSite: 'strict' });
-}
-
-function getRefreshTokenFromCookie(req: Request): string | undefined {
-  const cookieHeader = req.headers['cookie'];
-  if (!cookieHeader) return undefined;
-  for (const part of cookieHeader.split(';')) {
-    const eqIdx = part.indexOf('=');
-    if (eqIdx === -1) continue;
-    const key = part.slice(0, eqIdx).trim();
-    const val = part.slice(eqIdx + 1).trim();
-    if (key === REFRESH_COOKIE_NAME) return decodeURIComponent(val);
-  }
-  return undefined;
-}
 
 /**
  * Token güvenlik modeli:
@@ -111,21 +88,7 @@ function generateRefreshToken(): string {
   return crypto.randomBytes(64).toString('hex');
 }
 
-function refreshTokenExpiresAt(): Date {
-  const d = new Date();
-  d.setDate(d.getDate() + REFRESH_TOKEN_EXPIRY_DAYS);
-  return d;
-}
-
-function resetTokenExpiresAt(): Date {
-  const d = new Date();
-  d.setMinutes(d.getMinutes() + RESET_TOKEN_EXPIRY_MINUTES);
-  return d;
-}
-
-function hashToken(raw: string): string {
-  return crypto.createHash('sha256').update(raw).digest('hex');
-}
+// resetToken üretimi/özeti: services/passwordReset.ts (U-15 — e-posta ve platform yöneticisi aynı tokenı kullanır).
 
 // ─── Kayıt akışı kullanıcı mesajları ─────────────────────────────────────────
 // Tek yerde tutulur (dedupe + tutarlılık + çeviri kolaylığı). Enumeration-safe:
@@ -140,6 +103,12 @@ const REGISTER_MESSAGES = {
     'Kaydınız alındı. Kurum yöneticiniz onayladıktan sonra giriş yapabilirsiniz.',
 } as const;
 
+// AJ-112: kayıt başarı yanıtının TEK gövdesi — kayıtlı ve kayıtsız e-posta dalı bu nesneyi AYNEN
+// döner. Eskiden kayıtsız dal oluşturulan kullanıcıyı, kayıtlı dal `user: null` döndürüyordu; kod ve
+// mesaj aynı olsa da gövde farkı hesabın var olup olmadığını gösteriyordu. Bu uç oturum açmaz; ön yüz
+// yalnız başarı/hata durumuna bakıp ayrıca /login çağırır → kullanıcı nesnesi gereksiz. Kişiye özgü veri eklenmez.
+const REGISTER_SUCCESS_BODY = { message: REGISTER_MESSAGES.SUCCESS_PENDING_APPROVAL } as const;
+
 // ─── POST /api/auth/register ──────────────────────────────────────────────────
 export async function register(req: Request, res: Response) {
   const parsed = validateRequest(RegisterSchema, req.body, res);
@@ -149,10 +118,16 @@ export async function register(req: Request, res: Response) {
 
   const tenant = await prisma.tenant.findUnique({
     where: { slug: tenantSlug },
-    select: { id: true, name: true, displayName: true, verificationStatus: true },
+    select: { id: true, name: true, displayName: true, verificationStatus: true, isActive: true },
   });
   if (!tenant) {
     return res.status(400).json({ error: 'TENANT_BULUNAMADI', message: REGISTER_MESSAGES.TENANT_NOT_FOUND });
+  }
+
+  // Y1-B9: dondurulmuş / reddedilmiş kuruma yeni üye alınmaz (komşu kapı TENANT_ONAY_BEKLENIYOR ile
+  // aynı düzey: e-posta kontrolünden ÖNCE → e-posta numaralandırması açılmaz).
+  if (isTenantSuspended(tenant)) {
+    return res.status(403).json(TENANT_CLOSED_FOR_SIGNUP_BODY);
   }
 
   if (tenant.verificationStatus === 'PENDING_REVIEW') {
@@ -172,26 +147,28 @@ export async function register(req: Request, res: Response) {
   // aynı kuralı uygular (`oauthService.handleNewUser`).
   let approvalStatus: 'PENDING' | 'APPROVED' = 'PENDING';
   if (inviteToken) {
-    const claims = verifyInvitationToken(inviteToken);
+    // U-12B: iptal edilmiş bağlantı otomatik onay vermez (kayıt yine PENDING olarak açılır).
+    const claims = await verifyActiveInvitationToken(inviteToken);
     if (claims && claims.tenantId === tenant.id && claims.role === role) {
       approvalStatus = 'APPROVED';
     }
   }
 
+  // eslint-disable-next-line no-restricted-syntax -- bilinçli global e-posta araması: e-posta tüm kurumlarda tekil (kayıt tekilliği), yanıt kayıtlı/kayıtsız için aynı
   const existing = await prisma.user.findUnique({
     where: { email },
     select: { id: true, fullName: true },
   });
+  // AJ-104: bcrypt, kayıtlı e-posta dalından ÖNCE hesaplanır (komşu uç selfServeController.register
+  // ile aynı desen): kayıtlı dal hash'i atlarsa yanıt süresi belirgin kısalır ve "bu e-posta kayıtlı"
+  // bilgisi zamanlamadan okunabilir. Böylece iki dal da aynı maliyetli yolu izler.
+  const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
+
   if (existing) {
     // E-posta numaralandırmasını önle: kayıtlı ve kayıtsız e-posta için aynı yanıt
     void sendAlreadyRegisteredEmail({ toEmail: email, userName: existing.fullName });
-    return res.status(201).json({
-      message: REGISTER_MESSAGES.SUCCESS_PENDING_APPROVAL,
-      user: null,
-    });
+    return res.status(201).json(REGISTER_SUCCESS_BODY);
   }
-
-  const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
 
   // KVKK: rızasız kayıt olmamalı → user.create + tipli rıza (AYDINLATMA + ACIK_RIZA) AYNI
   // transaction'da atomik. kvkkConsentAt legacy ispat olarak dual-write edilir (G1-07).
@@ -207,14 +184,8 @@ export async function register(req: Request, res: Response) {
         approvalStatus, // davet geçerliyse APPROVED, aksi halde PENDING (yukarıda hesaplandı)
         kvkkConsentAt:  new Date(), // KVKK Md.5: onay anını kaydet (legacy, dual-write)
       },
-      select: {
-        id: true,
-        email: true,
-        fullName: true,
-        role: true,
-        tenantId: true,
-        approvalStatus: true,
-      },
+      // Yalnız sonraki iç adımların (profil + üyelik) ihtiyacı; yanıtta kullanıcı dönmez (AJ-112).
+      select: { id: true, role: true, tenantId: true },
     });
     await recordSignupConsent({ userId: created.id }, 'FORM', { db: tx });
     return created;
@@ -232,10 +203,8 @@ export async function register(req: Request, res: Response) {
   // ise onaylanacak bir şey yoktur → admin'e "onaya bak" bildirimi gönderilmez (yanıltıcı olurdu).
   if (approvalStatus === 'PENDING') {
     // Sprint 8 admin bildirim servisi — tenant adminlerine e-posta + push
-    const tenantAdmins = await prisma.user.findMany({
-      where: { tenantId: tenant.id, role: 'ADMIN', isActive: true },
-      select: { email: true, fullName: true },
-    });
+    // AJ-105: alıcılar bu kurumun AKTİF ADMIN üyeleri (User.role + ana kurum değil).
+    const tenantAdmins = await findTenantAdminUsers(tenant.id, USER_CONTACT_SELECT);
 
     for (const admin of tenantAdmins) {
       void sendAdminNewUserNotification({
@@ -254,10 +223,7 @@ export async function register(req: Request, res: Response) {
     });
   }
 
-  return res.status(201).json({
-    message: REGISTER_MESSAGES.SUCCESS_PENDING_APPROVAL,
-    user,
-  });
+  return res.status(201).json(REGISTER_SUCCESS_BODY);
 }
 
 // ─── POST /api/auth/login ─────────────────────────────────────────────────────
@@ -276,6 +242,29 @@ interface SessionUserSource {
   discVector: unknown;
   needsOrientation: boolean;
   needsReconsent: boolean;
+  rejectionReason?: string | null;
+}
+
+/**
+ * AJ-115: oturum yanıtındaki (login/refresh gövdesi) rol = oturum kurumundaki AKTİF üyelik rolü.
+ * Neden: ön yüz ekran seçimini (yönetici paneli / mentör / menti) bu alandan yapıyor; arka uç ise
+ * yetki kararını kurum-içi rolle veriyor (`requireTenant` her istekte üyelikten düzeltir). `User.role`
+ * kişi-genel tek alandır — üyelik rolü farklıysa yanlış panel açılıyordu (CLAUDE.md "Veri Modeli").
+ * Aktif üyelik yoksa `User.role` döner: yanıt şekli bozulmaz; o oturum zaten `requireTenant`'ta
+ * UYELIK_BULUNAMADI ile durur. Yalnız OKUMA — kişi-genel rol yazımı (KARAR-133) buraya girmez.
+ */
+async function sessionRoleFor(
+  user: { id: string; tenantId: string; role: UserRole },
+): Promise<UserRole> {
+  return (await getActiveMembershipRole(user.id, user.tenantId)) ?? user.role;
+}
+
+/**
+ * IC-08 / Y1-B8: onay bekleyen kişiye yöneticinin "düzeltme iste" notu (`rejectionReason`).
+ * Onaylı kişide eski not kalmış olabilir → döndürülmez.
+ */
+function correctionNoteFor(user: { approvalStatus: string; rejectionReason?: string | null }): string | null {
+  return user.approvalStatus === 'PENDING' ? (user.rejectionReason ?? null) : null;
 }
 
 function toSessionUser(user: SessionUserSource) {
@@ -292,6 +281,8 @@ function toSessionUser(user: SessionUserSource) {
     // GV-18: rıza metni sürümü güncellenip kullanıcının aktif rızası eskide kalırsa true.
     // Bugün CONSENT_VERSION yer tutucu olduğundan hiçbir aktif kullanıcı için tetiklenmez.
     needsReconsent: user.needsReconsent,
+    // IC-08 / Y1-B8: onay bekleyenin bekleme ekranı yöneticinin notunu gösterir — e-posta kapalıysa tek kanal.
+    correctionNote: correctionNoteFor(user),
   };
 }
 
@@ -317,6 +308,7 @@ export async function login(req: Request, res: Response) {
 
   const { email, password } = parsed.data;
 
+  // eslint-disable-next-line no-restricted-syntax -- giriş e-postayla global yapılır (e-posta tüm kurumlarda tekil); kurum oturuma kullanıcının kendi tenantId'sinden gelir
   const user = await prisma.user.findUnique({
     where: { email },
     select: {
@@ -376,30 +368,29 @@ export async function login(req: Request, res: Response) {
     });
   }
 
-  // Onay bekleyen hesap — bekleme ekranına yönlendirilir (FE: /pending-approval).
-  if (user.approvalStatus === 'PENDING') {
-    return res.status(403).json({
-      error: 'HESAP_ONAY_BEKLENIYOR',
-      message: 'Hesabınız henüz yönetici tarafından onaylanmamıştır. Onay sonrası giriş yapabilirsiniz.',
-    });
-  }
+  // Onay bekleyen hesap GİRİŞ YAPAR (Y1-B8, KARAR-101 B genişletilmiş): kayıt sürecini tamamlar,
+  // soruları çözer, mentörleri yalnız isimsiz özet olarak görür. Kapalı uçlar `requireTenant` 4c'de
+  // (pendingApprovalGate.ts) — Google/LinkedIn girişiyle aynı davranış. Önceden burada 403 dönüyordu.
 
   const tenant = await loadSessionTenant(user.tenantId);
+
+  // AJ-31: önce oturum (RefreshToken) kaydı, sonra o kaydın id'sini `sid` olarak taşıyan anahtar.
+  const refreshTokenValue = generateRefreshToken();
+  const session = await prisma.refreshToken.create({
+    data: {
+      token: hashRefreshToken(refreshTokenValue),
+      userId: user.id,
+      expiresAt: refreshTokenExpiresAt(),
+    },
+    select: { id: true },
+  });
 
   const accessToken = signToken({
     sub: user.id,
     tenantId: user.tenantId,
     role: user.role,
     fullName: user.fullName,
-  });
-
-  const refreshTokenValue = generateRefreshToken();
-  await prisma.refreshToken.create({
-    data: {
-      token: hashRefreshToken(refreshTokenValue),
-      userId: user.id,
-      expiresAt: refreshTokenExpiresAt(),
-    },
+    sid: session.id,
   });
 
   setRefreshCookie(res, refreshTokenValue);
@@ -412,7 +403,7 @@ export async function login(req: Request, res: Response) {
   return res.json({
     accessToken,
     expiresIn: 3600,
-    user: toSessionUser({ ...user, needsReconsent }),
+    user: toSessionUser({ ...user, role: await sessionRoleFor(user), needsReconsent }),
     tenant,
   });
 }
@@ -424,6 +415,7 @@ export async function login(req: Request, res: Response) {
  *  - Kimlik doğrulama e-posta+ŞİFRE ile (enumeration-safe: yanlış şifre → generic 401).
  *  - IDOR: yalnızca kimliği doğrulanan KENDİ hesabını etkiler (param yok, token yok).
  *  - Yalnızca REJECTED → PENDING geçişine izin verir; başka durum → 409.
+ *  - Kurum askıdaysa (Y1-B9b) → 403 KURUM_KAYDA_KAPALI (kayıt kapısıyla aynı; şifre doğrulamasından sonra).
  *  - Geçmiş KORUNUR: rejectionReason/rejectedBy/rejectedAt SİLİNMEZ (çok-yönetici: yeni bakan
  *    yönetici en son red gerekçesini görebilmeli). Test/DISC/profil verisine DOKUNULMAZ.
  */
@@ -432,9 +424,13 @@ export async function reapply(req: Request, res: Response) {
   if (!parsed.success) return parsed.response;
   const { email, password } = parsed.data;
 
+  // eslint-disable-next-line no-restricted-syntax -- e-posta+şifre ile kimlik doğrulama, e-posta global tekil; yalnız doğrulanan kişinin kendi hesabı etkilenir
   const user = await prisma.user.findUnique({
     where: { email },
-    select: { id: true, password: true, authProvider: true, approvalStatus: true, fullName: true },
+    select: {
+      id: true, password: true, authProvider: true, approvalStatus: true, fullName: true,
+      tenant: { select: { isActive: true, verificationStatus: true } },
+    },
   });
 
   // Enumeration koruması: kullanıcı yok / OAuth / şifre yanlış → hepsi aynı generic 401.
@@ -444,6 +440,12 @@ export async function reapply(req: Request, res: Response) {
   const passwordMatch = await bcrypt.compare(password, user.password);
   if (!passwordMatch) {
     return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI', message: 'E-posta veya şifre hatalı.' });
+  }
+
+  // Y1-B9b: askıdaki (dondurulmuş / reddedilmiş) kuruma yeniden başvuru = yeni üye kaydı → kayıttaki
+  // KURUM_KAYDA_KAPALI kapısıyla AYNI yanıt. Şifre doğrulandıktan SONRA → e-posta numaralandırması açılmaz.
+  if (isTenantSuspended(user.tenant)) {
+    return res.status(403).json(TENANT_CLOSED_FOR_SIGNUP_BODY);
   }
 
   // Yalnızca reddedilmiş başvuru tekrar gönderilebilir (şifre doğrulandı → durum açıklanabilir).
@@ -492,6 +494,7 @@ export async function refresh(req: Request, res: Response) {
           discType: true,
           discVector: true, // yalnız discLetters türetimi için; ham vektör yanıta KONMAZ
           needsOrientation: true,
+          rejectionReason: true, // yalnız onay bekleyenin correctionNote'u için (toSessionUser)
         },
       },
     },
@@ -511,24 +514,33 @@ export async function refresh(req: Request, res: Response) {
     return res.status(401).json({ error: 'HESAP_PASIF', message: 'Hesabınız aktif değil.' });
   }
 
-  // Token rotasyonu: eski token silinir, yeni token verilir (replay attack önlemi).
+  // Token rotasyonu: eski token değeri geçersiz olur, yeni değer verilir (replay attack önlemi).
   // Eski kayıt açık metinse bu adım onu özetli kayda dönüştürmüş olur (GV-13 geçişi).
-  await prisma.refreshToken.delete({ where: { id: stored.id } });
-
+  // AJ-31: kayıt silinip yeniden yaratılmaz, YERİNDE güncellenir — id (= oturum kimliği, anahtarın
+  // `sid`'i) sabit kalır; böylece bu oturumun önceki erişim anahtarları yenilemeden sonra da oturum
+  // kaydına bağlı kalır ve çıkışta hep birlikte düşer. `token` koşulu iyimser kilittir: aynı eski
+  // değerle eşzamanlı ikinci yenileme 0 satır günceller ve (eski silme davranışı gibi) reddedilir.
   const newRefreshTokenValue = generateRefreshToken();
-  await prisma.refreshToken.create({
+  const rotated = await prisma.refreshToken.updateMany({
+    where: { id: stored.id, token: stored.token },
     data: {
       token: hashRefreshToken(newRefreshTokenValue),
-      userId: stored.user.id,
       expiresAt: refreshTokenExpiresAt(),
     },
   });
+  if (rotated.count !== 1) {
+    return res.status(401).json({
+      error: 'REFRESH_TOKEN_GECERSIZ',
+      message: 'Oturum süresi doldu. Lütfen tekrar giriş yapın.',
+    });
+  }
 
   const accessToken = signToken({
     sub: stored.user.id,
     tenantId: stored.user.tenantId,
     role: stored.user.role,
     fullName: stored.user.fullName,
+    sid: stored.id,
   });
 
   // Retention: token yenileme de aktif oturum sinyalidir → son aktiviteyi tazele.
@@ -541,7 +553,7 @@ export async function refresh(req: Request, res: Response) {
   return res.json({
     accessToken,
     expiresIn: 3600,
-    user: toSessionUser({ ...stored.user, needsReconsent }),
+    user: toSessionUser({ ...stored.user, role: await sessionRoleFor(stored.user), needsReconsent }),
     tenant: await loadSessionTenant(stored.user.tenantId),
   });
 }
@@ -552,6 +564,21 @@ export async function logout(req: Request, res: Response) {
 
   if (refreshToken) {
     await prisma.refreshToken.deleteMany({ where: refreshTokenWhere(refreshToken) });
+  }
+
+  // AJ-03: yalnız refresh token'ı silmek erişim (access) anahtarını ömrü dolana kadar geçerli
+  // bırakıyordu. FE zaten Authorization header'ında erişim anahtarını gönderiyor (bkz.
+  // frontend lib/api/auth.ts logout) — anahtar burada verifyToken ile çözülüp (imza + iptal
+  // kontrolüyle) jti'si bellek-içi listeye yazılır. bkz. services/accessTokenRevocation.ts.
+  const bearerToken = extractBearerToken(req.header('Authorization'));
+  const payload = bearerToken ? verifyToken(bearerToken) : null;
+  if (payload?.jti && payload.exp) {
+    revokeAccessToken(payload.jti, payload.exp);
+  }
+  // AJ-31: bellek-içi liste yeniden başlatmada sıfırlanır → kalıcı iptal, anahtarın oturum
+  // kaydını (sid) silmektir (çerez gelmediyse bile). Sahiplik: yalnız anahtar sahibinin kaydı.
+  if (payload?.sid) {
+    await prisma.refreshToken.deleteMany({ where: { id: payload.sid, userId: payload.sub } });
   }
 
   clearRefreshCookie(res);
@@ -565,6 +592,7 @@ export async function forgotPassword(req: Request, res: Response) {
 
   const GENERIC_SUCCESS_MESSAGE = 'E-posta adresiniz kayıtlıysa şifre sıfırlama bağlantısı gönderildi.';
 
+  // eslint-disable-next-line no-restricted-syntax -- şifre sıfırlama e-postayla global arar (e-posta tüm kurumlarda tekil); yanıt her durumda aynı, bağlantı yalnız hesabın kendi e-postasına gider
   const user = await prisma.user.findUnique({
     where: { email: parsed.data.email },
     select: { id: true, fullName: true, email: true, authProvider: true, isActive: true },
@@ -573,16 +601,7 @@ export async function forgotPassword(req: Request, res: Response) {
   // Token DB'ye yazılmadan response gönderilmez — kullanıcı tespiti yine de engellenir
   // (aynı mesaj döner, ancak artık tüm DB işlemleri tamamlandıktan sonra).
   if (user && user.isActive && user.authProvider === 'LOCAL') {
-    await prisma.passwordResetToken.deleteMany({ where: { userId: user.id } });
-
-    const rawToken = crypto.randomBytes(32).toString('hex');
-    await prisma.passwordResetToken.create({
-      data: {
-        tokenHash: hashToken(rawToken),
-        userId: user.id,
-        expiresAt: resetTokenExpiresAt(),
-      },
-    });
+    const rawToken = await issuePasswordResetToken(user.id);
 
     void sendPasswordResetEmail({
       toEmail: user.email,
@@ -600,7 +619,7 @@ export async function resetPassword(req: Request, res: Response) {
   if (!parsed.success) return parsed.response;
 
   const { token, password } = parsed.data;
-  const tokenHash = hashToken(token);
+  const tokenHash = hashResetToken(token);
 
   const stored = await prisma.passwordResetToken.findUnique({
     where: { tokenHash },
@@ -767,12 +786,14 @@ export async function oauthRedirect(req: Request, res: Response) {
 /**
  * GET /api/auth/:provider/callback — Provider'dan dönen authorization code'u işler.
  *
- * Başarı: frontend'e accessToken + refreshToken + isNewUser query parametreleriyle yönlendir.
+ * Başarı: yenileme anahtarı HttpOnly çereze yazılır, frontend'e yalnız gizli olmayan
+ * `isNewUser` bayrağıyla yönlendirilir. Frontend erişim anahtarını, sayfa yenilemesindeki
+ * sessiz girişle AYNI yoldan (`POST /api/auth/refresh`, çerezle) alır.
  * Hata: frontend'e error kodu ile yönlendir.
  *
- * Neden redirect? OAuth callback browser tablosunda gerçekleşir; SPA'ya mesaj
- * iletmenin standart yolu URL parametresidir. Frontend'in bu değerleri
- * LocalStorage'a taşıması ve URL'i temizlemesi gerekir.
+ * Neden erişim anahtarı adreste YOK? (AJ-73) Adresteki anahtar tarayıcı geçmişine, sunucu
+ * erişim günlüklerine ve Referer başlığına düşer. E-posta/şifre `login` ucu da anahtarı
+ * yanıt gövdesinde döndürür, adreste değil — iki giriş yolu aynı ilkeye bağlandı.
  */
 export async function oauthCallback(req: Request, res: Response) {
   const providerKey = req.params['provider'];
@@ -803,10 +824,7 @@ export async function oauthCallback(req: Request, res: Response) {
     const result = await handleOAuthCallback(profile, statePayload);
 
     setRefreshCookie(res, result.refreshToken);
-    const params = new URLSearchParams({
-      accessToken: result.accessToken,
-      isNewUser: String(result.isNewUser),
-    });
+    const params = new URLSearchParams({ isNewUser: String(result.isNewUser) });
     return res.redirect(`${config.oauth.frontendCallbackUrl}?${params.toString()}`);
   } catch (err) {
     if (err instanceof OAuthConflictError) {
@@ -836,7 +854,6 @@ export async function getMe(req: RequestWithTenant, res: Response) {
     where: { id: req.auth.userId, tenantId: req.tenant.tenantId, isActive: true },
     select: {
       id: true,
-      role: true,
       fullName: true,
       email: true,
       discType: true,
@@ -847,12 +864,14 @@ export async function getMe(req: RequestWithTenant, res: Response) {
       discVector: true,
       approvalStatus: true,
       authProvider: true,
+      rejectionReason: true,
     },
   });
 
   if (!user) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bulunamadı.' });
   }
+  const { rejectionReason, ...ownProfile } = user;
 
   // #37: kurum başvuru durumu — kurum yöneticisi "düzeltme istendi" bilgisini burada görür.
   // Tenant-scoped (req.tenant.tenantId) → IDOR yok. correctionNote YALNIZ ADMIN'e (kurumun
@@ -861,7 +880,7 @@ export async function getMe(req: RequestWithTenant, res: Response) {
     where: { id: req.tenant.tenantId },
     select: {
       id: true, name: true, displayName: true, slug: true, logoUrl: true, primaryColor: true,
-      verificationStatus: true, correctionNote: true,
+      verificationStatus: true, correctionNote: true, isActive: true,
     },
   });
 
@@ -870,7 +889,12 @@ export async function getMe(req: RequestWithTenant, res: Response) {
 
   // #12: kendi profili — DISC çoklu-harf türetilir (vektör kendi verisi, zaten dönüyor).
   return res.json({
-    ...user,
+    ...ownProfile,
+    // Y1-B8: onay bekleyenin bekleme ekranı yöneticinin notunu buradan gösterir (OAuth girişi dahil).
+    correctionNote: correctionNoteFor({ approvalStatus: user.approvalStatus, rejectionReason }),
+    // AJ-115: kurum-içi rol (üyelikten; requireTenant her istekte düzeltir) — User.role değil.
+    // Ön yüz ekran seçimini bu alandan yapar; yetki kararıyla aynı kaynak olmalı.
+    role: req.auth.role,
     tenantId: req.tenant.tenantId, // KR-03: istemci kurum markasını bu kimlikle eşler (oturumdan)
     discLetters: discLettersFromVector(user.discVector),
     needsReconsent,
@@ -882,7 +906,10 @@ export async function getMe(req: RequestWithTenant, res: Response) {
           logoUrl: tenant.logoUrl,
           primaryColor: tenant.primaryColor,
           verificationStatus: tenant.verificationStatus,
-          correctionNote: user.role === 'ADMIN' ? (tenant.correctionNote ?? null) : null,
+          // Y1-B9: kurum askıda mı (dondurma/ret) — istemci askı bilgisini gösterebilsin.
+          isSuspended: isTenantSuspended(tenant),
+          // AJ-105: kurum-içi rol (üyelikten, requireTenant her istekte düzeltir) — User.role değil.
+          correctionNote: req.auth.role === 'ADMIN' ? (tenant.correctionNote ?? null) : null,
         }
       : null,
   });

@@ -2,6 +2,8 @@ import nodemailer from 'nodemailer';
 import { config } from '../config.js';
 import { logger } from './logger.js';
 import { escapeHtml, sanitizeHeaderText } from './htmlEscape.js';
+import { formatNpsSample, type NpsSample } from './mask.js';
+import { buildPasswordResetUrl } from './passwordReset.js';
 
 // Generic SMTP relay (Resend/Brevo vb.). service:'gmail' KALDIRILDI: Gmail App
 // Password kırılgan (Google periyodik iptal ediyor) ve gmail.com'dan sunucu gönderimi
@@ -127,6 +129,25 @@ export async function sendMeetingApprovalEmail(args: {
   );
 }
 
+// P-05 / KARAR-22 (B): mentör görüşme talebini reddettiğinde mentiye nazik, jenerik bilgi.
+// Mentörün yazdığı ret gerekçesi (Meeting.notes) BİLİNÇLİ olarak parametre bile değildir —
+// menti "hayır"ı "ben yetersizim" diye okumasın; alternatif mentör önerisi de yoktur (KARAR-22 B).
+export async function sendMeetingRejectedEmail(args: {
+  toEmail: string;
+  mentiName: string;
+  scheduledAt: Date;
+}): Promise<boolean> {
+  const tarih = escapeHtml(args.scheduledAt.toLocaleString('tr-TR'));
+  return send(
+    args.toEmail,
+    'Görüşme Talebiniz Hakkında',
+    `<p>Merhaba ${escapeHtml(args.mentiName)},</p>
+     <p><strong>${tarih}</strong> tarihli görüşme talebiniz bu sefer gerçekleşemiyor: mentörünüz şu an yeni görüşme alamıyor.</p>
+     <p>Bu durum sizinle ya da profilinizle ilgili bir değerlendirme değildir.</p>
+     <p>Gelişim yolculuğunuza devam etmek için dilediğiniz zaman sisteme giriş yapabilirsiniz.</p>`,
+  );
+}
+
 export async function sendNewChatMessageEmail(args: {
   toEmail: string;
   recipientName: string;
@@ -193,7 +214,7 @@ export async function sendPasswordResetEmail(args: {
   userName: string;
   rawToken: string;
 }): Promise<void> {
-  const resetUrl = `${process.env.FRONTEND_URL ?? 'http://localhost:3001'}/reset-password?token=${encodeURIComponent(args.rawToken)}`;
+  const resetUrl = buildPasswordResetUrl(args.rawToken);
   await send(
     args.toEmail,
     'Şifre Sıfırlama Talebi',
@@ -216,7 +237,7 @@ export async function sendAdminTestCompletedNotification(args: {
     args.toEmail,
     `[${args.tenantName}] Kullanıcı DISC Testini Tamamladı — Onay Bekliyor`,
     `<p>Merhaba ${escapeHtml(args.adminName)},</p>
-     <p><strong>${escapeHtml(args.userName)}</strong> (${escapeHtml(roleLabel(args.userRole))}) DISC karakter analizini tamamladı.</p>
+     <p><strong>${escapeHtml(args.userName)}</strong> (${escapeHtml(roleLabel(args.userRole))}) DISC kişilik analizini tamamladı.</p>
      <p>Kullanıcı eşleşme havuzuna dahil edilebilmesi için onayınızı bekliyor.</p>
      <p>Lütfen admin panelinizden inceleyip onaylayın veya reddedin.</p>`,
   );
@@ -228,8 +249,9 @@ export async function sendAlgorithmAdjustmentProposal(args: {
   tenantName: string;
   tenantId: string;
   reason: string;
-  phase1Nps: number | null;
-  phase3Nps: number | null;
+  /** AJ-69: istatistik nesnesi — e-posta kendisi de maskeler (eşik altında ortalama yazılmaz). */
+  phase1Nps: NpsSample;
+  phase3Nps: NpsSample;
   prevSector: number; prevDisc: number;
   newSector: number;  newDisc: number;
 }): Promise<void> {
@@ -241,14 +263,14 @@ export async function sendAlgorithmAdjustmentProposal(args: {
     args.toEmail,
     `[${args.tenantName}] Algoritma Kalibrasyon Önerisi — Onayınız Bekleniyor`,
     `<p>Merhaba ${escapeHtml(args.adminName)},</p>
-     <p>Bu hafta eşleştirme algoritmanız analiz edildi. Aşağıdaki kalibrasyon önerilmektedir:</p>
+     <p>Bu hafta öneri algoritmanız analiz edildi. Aşağıdaki kalibrasyon önerilmektedir:</p>
      <table style="border-collapse:collapse;width:100%">
        <tr><th style="text-align:left;padding:8px;background:#f3f4f6">Kriter</th><th style="padding:8px;background:#f3f4f6">Önceki</th><th style="padding:8px;background:#f3f4f6">Önerilen</th></tr>
        <tr><td style="padding:8px">Sektör Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevSector)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newSector)}</strong></td></tr>
-       <tr><td style="padding:8px">Karakter/DISC Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevDisc)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newDisc)}</strong></td></tr>
+       <tr><td style="padding:8px">Kişilik/DISC Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevDisc)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newDisc)}</strong></td></tr>
      </table>
      <p><strong>Neden bu öneri?</strong><br>${escapeHtml(args.reason)}</p>
-     <p>NPS Verileri: 1. ay = ${escapeHtml(args.phase1Nps ?? 'Yetersiz veri')} | 3. ay = ${escapeHtml(args.phase3Nps ?? 'Yetersiz veri')}</p>
+     <p>NPS Verileri: 1. ay = ${escapeHtml(formatNpsSample(args.phase1Nps))} | 3. ay = ${escapeHtml(formatNpsSample(args.phase3Nps))}</p>
      <p>Bu değişiklik küçük (±%5) ve geri alınabilir. Son karar sizindir.</p>
      <p>
        <a href="${escapeHtml(approveUrl)}" style="background:#6366f1;color:#fff;padding:10px 20px;text-decoration:none;border-radius:6px;margin-right:8px">✅ Onayla</a>

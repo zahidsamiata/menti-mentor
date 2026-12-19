@@ -15,11 +15,13 @@ import type { Checkpoint } from '@prisma/client';
 import { prisma } from '../db.js';
 import { tuneScoringWeights } from './algorithmTuner.js';
 import { findMatchesDueForCheckpoint } from './feedback.service.js';
-import { purgeExpiredData } from './gdprService.js';
+import { purgeExpiredData, type PurgeResult } from './gdprService.js';
 import { sendDraftTenantReminderEmail, sendFeedbackReminderEmail } from './emailService.js';
 import { notifyAdminsMentorCertLapsed } from './notificationService.js';
 import { CERT_CONFIG } from './certification.service.js';
 import { logger } from './logger.js';
+import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
+import { findTenantAdminUsers } from './membership.js';
 
 /**
  * Cron etkinleştirme koşulları (AND mantığı):
@@ -51,20 +53,26 @@ export function shouldRunTuningThisWeek(reportingFrequency: string | null | unde
   }
 }
 
-/** Her tenant'ın reportingFrequency ayarına göre yalnız sırası gelenler için tuning çalıştırır. */
-async function runWeeklyTuning(): Promise<void> {
-  void logger.info('SYSTEM', 'Cron: Algoritma ağırlık ayarlaması başladı');
+/**
+ * Her tenant'ın reportingFrequency ayarına göre yalnız sırası gelenler için tuning çalıştırır.
+ *
+ * AJ-17: `opts.tenantId` verilirse yalnız o kurum işlenir (elle tetikleme — kurum yöneticisi
+ * başka kurumun ağırlıklarını etkilemesin). Argümansız çağrı (otomatik haftalık cron) davranışı
+ * DEĞİŞMEDİ — tüm aktif kurumlar için döngü aynen çalışmaya devam eder.
+ */
+async function runWeeklyTuning(opts?: { tenantId?: string }): Promise<{ processed: number; skipped: number }> {
+  const tenantId = opts?.tenantId;
+  void logger.info('SYSTEM', 'Cron: Algoritma ağırlık ayarlaması başladı', tenantId ? { tenantId } : undefined);
+  let processed = 0;
+  let skipped = 0;
   try {
     const now = new Date();
 
     // KR-21: reportingFrequency önceden SEÇİLMİYORDU (tip dönüşümüyle gizleniyordu) → her kurum haftalık çalışıyordu.
     const tenants = await prisma.tenant.findMany({
-      where: { isActive: true },
+      where: { isActive: true, ...(tenantId ? { id: tenantId } : {}) },
       select: { id: true, name: true, reportingFrequency: true },
     });
-
-    let processed = 0;
-    let skipped = 0;
 
     for (const tenant of tenants) {
       if (!shouldRunTuningThisWeek(tenant.reportingFrequency, now)) { skipped++; continue; }
@@ -81,20 +89,28 @@ async function runWeeklyTuning(): Promise<void> {
   } catch (err) {
     void logger.error('SYSTEM', 'Cron: Ağırlık ayarlaması başarısız', { error: String(err) });
   }
+  return { processed, skipped };
 }
 
 // ─── Görev: Süresi Dolan Veri Temizliği ──────────────────────────────────────
 
-async function runWeeklyPurge(): Promise<void> {
-  void logger.info('SYSTEM', 'Cron: KVKK veri temizliği başladı');
+/**
+ * AJ-17: `opts.tenantId` verilirse yalnız o kurumun süresi dolmuş verisi temizlenir (elle
+ * tetikleme). Argümansız çağrı (otomatik haftalık cron) davranışı DEĞİŞMEDİ.
+ */
+async function runWeeklyPurge(opts?: { tenantId?: string }): Promise<PurgeResult | undefined> {
+  const tenantId = opts?.tenantId;
+  void logger.info('SYSTEM', 'Cron: KVKK veri temizliği başladı', tenantId ? { tenantId } : undefined);
   try {
-    const result = await purgeExpiredData();
+    const result = await purgeExpiredData(opts);
     void logger.info('SYSTEM', `Cron: KVKK temizliği tamamlandı`, {
       systemLogsDeleted: result.systemLogsDeleted,
       feedbackLogsDeleted: result.feedbackLogsDeleted,
     });
+    return result;
   } catch (err) {
     void logger.error('SYSTEM', 'Cron: KVKK veri temizliği başarısız', { error: String(err) });
+    return undefined;
   }
 }
 
@@ -133,10 +149,8 @@ async function runDraftTenantReminder(): Promise<void> {
     // Admin e-postalarını ayrı çek (Prisma select ile nested relation include karışık değil)
     const draftsWithAdmins = await Promise.all(
       drafts.map(async (t) => {
-        const admin = await prisma.user.findFirst({
-          where:  { tenantId: t.id, role: 'ADMIN', isActive: true },
-          select: { email: true, fullName: true },
-        });
+        // AJ-105: kurucu yönetici = bu kurumun en eski AKTİF ADMIN üyesi (User.role değil).
+        const [admin = null] = await findTenantAdminUsers(t.id, USER_CONTACT_SELECT);
         return { ...t, admin };
       }),
     );
@@ -246,15 +260,23 @@ export async function runFeedbackReminderCron(): Promise<{ sent: number }> {
         endsAt: { lt: minAgo, gt: maxAgo },
       },
       include: {
-        mentor: { select: { fullName: true, email: true } },
-        menti:  { select: { fullName: true, email: true } },
+        mentor: { select: USER_CONTACT_SELECT },
+        menti:  { select: USER_CONTACT_SELECT },
       },
     });
 
     let sent = 0;
     for (const m of pendingMeetings) {
-      await sendFeedbackReminderEmail({ toEmail: m.mentor.email, recipientName: m.mentor.fullName, meetingId: m.id, scheduledAt: m.startsAt }).catch(() => null);
-      await sendFeedbackReminderEmail({ toEmail: m.menti.email,  recipientName: m.menti.fullName,  meetingId: m.id, scheduledAt: m.startsAt }).catch(() => null);
+      const mentorOk = await sendFeedbackReminderEmail({ toEmail: m.mentor.email, recipientName: m.mentor.fullName, meetingId: m.id, scheduledAt: m.startsAt }).catch(() => false);
+      const mentiOk  = await sendFeedbackReminderEmail({ toEmail: m.menti.email,  recipientName: m.menti.fullName,  meetingId: m.id, scheduledAt: m.startsAt }).catch(() => false);
+      // AJ-58 (U-16 deseni, taslak kurum cron'u ile aynı): iki taraftan hiçbirine mail GERÇEKTEN
+      // gitmediyse feedbackPrompted YAZILMAZ ve sayılmaz — hatırlatma boşa yakılmasın.
+      // Yeniden deneme sınırlıdır: cron günde bir koşar ve sorgu yalnız son
+      // FEEDBACK_REMINDER_DAYS_MAX gün içinde biten toplantıları alır → en fazla ~7 deneme.
+      if (!mentorOk && !mentiOk) {
+        void logger.warn('EMAIL', `Geri bildirim hatırlatması hiçbir tarafa gönderilemedi — işaretlenmedi: ${m.id}`);
+        continue;
+      }
       await prisma.meeting.update({ where: { id: m.id }, data: { feedbackPrompted: true } });
       sent++;
     }
@@ -311,8 +333,8 @@ export async function runAgreementRenewalCron(): Promise<{ prompted: number }> {
         expiresAt: { not: null, lte: warnThreshold },
       },
       include: {
-        mentor: { select: { email: true, fullName: true } },
-        menti:  { select: { email: true, fullName: true } },
+        mentor: { select: USER_CONTACT_SELECT },
+        menti:  { select: USER_CONTACT_SELECT },
       },
     });
 

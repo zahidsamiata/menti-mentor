@@ -4,10 +4,13 @@ import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { isHttpUrl } from '../services/safeUrl.js';
 import { UserRole, MeetingFormat, MeetingStatus, Weekday } from '@prisma/client';
-import { sendMeetingRequestEmail, sendMeetingApprovalEmail } from '../services/emailService.js';
+import { sendMeetingRequestEmail, sendMeetingApprovalEmail, sendMeetingRejectedEmail } from '../services/emailService.js';
 import { logger } from '../services/logger.js';
-import { validateRequest } from '../middleware/validate.js';
+import { validateRequest, sendValidationError } from '../middleware/validate.js';
 import { isPairBlocked } from '../services/blockList.js';
+import { isPairBlockedInTenants } from '../services/pairBlockGuard.js';
+import { USER_CONTACT_SELECT, USER_IDENTITY_SELECT } from '../utils/userSelect.js';
+import { activeMemberRoleWhere } from '../services/membership.js';
 
 // ─── Yardımcılar ─────────────────────────────────────────────────────────────
 
@@ -69,10 +72,31 @@ function getCtx(req: RequestWithTenant): { userId: string; tenantId: string } | 
   return { userId, tenantId };
 }
 
+// AJ-113: randevu anında mentörün hâlâ randevu alabilir olduğunu doğrular — hesabı aktif
+// (User.isActive) ve istek kurumunda AKTİF MENTOR üyeliği var (TenantMembership.role, User.role
+// DEĞİL — bir kullanıcı farklı kurumlarda farklı rolde olabilir). Neden gerekli: müsaitlik blokları
+// mentör pasifleşince ya da kurumdan çıkarılınca pasifleşmiyor; yalnız bloklara bakan randevu ucu
+// bu mentöre eski bloklarla talep açtırıyordu. Üyelik kuralı komşu saveAvailability ile aynıdır
+// (müsaitliği yalnız istek kurumunda MENTOR üyeliği olan tanımlayabilir); burada ek olarak üyelik
+// ve hesap aktifliği de aranır. Aynı kurum sorgusu (userId_tenantId) — kurum dışı veri okunmaz.
+async function isBookableMentorInTenant(tenantId: string, mentorUserId: string): Promise<boolean> {
+  const membership = await prisma.tenantMembership.findUnique({
+    where:  { userId_tenantId: { userId: mentorUserId, tenantId } },
+    select: { role: true, isActive: true, user: { select: { isActive: true } } },
+  });
+  return !!membership
+    && membership.role === UserRole.MENTOR
+    && membership.isActive
+    && membership.user.isActive;
+}
+
 // KR-19: idari blok kontrolü — randevu oluşturma yolları (createMeeting/bookMeeting) hiçbir
 // zaman blockedPairs'ı okumuyordu, yönetici tarafından engellenmiş çift randevu alabiliyordu
-// (kod-inceleme-2026-09-24.md D4). Bu iki yol cross-tenant DESTEKLEMEZ (mentör her zaman
-// istek tenant'ında aranır) — tek tenant'ın blockedPairs'ı yeterli, ekstra sorgu gerekmez.
+// (kod-inceleme-2026-09-24.md D4). Bu tek-kurum yardımcısını YALNIZ createMeeting kullanır:
+// orada mentör `findFirst({ tenantId: istek kurumu })` ile aranır, yani mentörün ana kurumu
+// istek kurumuyla aynıdır — tek kurumun blockedPairs'ı yeterli.
+// bookMeeting'de mentör istek kurumunda yalnız ÜYE olabilir (ana kurumu başka) → orada
+// konuşma/istek uçlarıyla aynı iki-kurum kuralı uygulanır (AJ-54, isPairBlockedInTenants).
 async function isAdminBlockedPair(tenantId: string, userIdA: string, userIdB: string): Promise<boolean> {
   const tenant = await prisma.tenant.findUnique({
     where:  { id: tenantId },
@@ -171,12 +195,11 @@ const CreateMeetingSchema = z.object({
   endsAt:      z.string().datetime({ offset: true }).optional(),
 });
 
-async function checkOrientationLock(mentiId: string, res: Response): Promise<boolean> {
-  const menti = await prisma.user.findUnique({
-    where:  { id: mentiId },
-    select: { needsOrientation: true },
-  });
-  if (menti?.needsOrientation) {
+// AJ-74: kilit, kurum-kapsamlı sorguyla BULUNMUŞ menti kaydından okunur (kendi sorgusu yok).
+// Eskiden kimlikle kurum filtresiz ayrı sorgu atılıyor ve 404 kontrolünden ÖNCE koşuyordu →
+// başka kurumdaki kaydın kilit durumu 403/404 farkından çıkarılabiliyordu.
+function rejectIfOrientationLocked(menti: { needsOrientation: boolean }, res: Response): boolean {
+  if (menti.needsOrientation) {
     res.status(403).json({
       error:   'ORYANTASYON_KILIDI',
       message: 'Bu menti oryantasyon kilidi nedeniyle yeni görüşme oluşturamaz.',
@@ -199,21 +222,22 @@ export async function createMeeting(req: RequestWithTenant, res: Response) {
     return res.status(403).json({ error: 'YETKI_YETERSIZ', message: 'Yalnızca kendi adınıza görüşme talebi oluşturabilirsiniz.' });
   }
 
-  if (await checkOrientationLock(mentiId, res)) return;
-
   const [mentor, menti] = await Promise.all([
     prisma.user.findFirst({
-      where:  { id: mentorId, tenantId: req.tenant.tenantId, role: 'MENTOR', isActive: true },
-      select: { id: true, fullName: true, email: true },
+      // AJ-105: rol bu kurumdaki üyelikten (User.role kişi-genel; başka kurumdaki rolü olabilir).
+      where:  { id: mentorId, tenantId: req.tenant.tenantId, isActive: true, ...activeMemberRoleWhere(req.tenant.tenantId, 'MENTOR') },
+      select: USER_IDENTITY_SELECT,
     }),
     prisma.user.findFirst({
-      where:  { id: mentiId, tenantId: req.tenant.tenantId, role: 'MENTI', isActive: true },
-      select: { id: true, fullName: true, email: true },
+      where:  { id: mentiId, tenantId: req.tenant.tenantId, isActive: true, ...activeMemberRoleWhere(req.tenant.tenantId, 'MENTI') },
+      select: { ...USER_IDENTITY_SELECT, needsOrientation: true },
     }),
   ]);
 
   if (!mentor) return res.status(404).json({ error: 'NOT_FOUND', message: 'Mentor bulunamadı.' });
   if (!menti)  return res.status(404).json({ error: 'NOT_FOUND', message: 'Menti bulunamadı.' });
+
+  if (rejectIfOrientationLocked(menti, res)) return;
 
   // KR-19: idari blok — varlık ifşası yok, jenerik hata.
   if (await isAdminBlockedPair(req.tenant.tenantId, mentor.id, menti.id)) {
@@ -292,7 +316,13 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
     },
   });
 
-  return res.json({ items: meetings, total: meetings.length });
+  // P-05 / KARAR-22 (B): `notes` mentörün iç notudur (ret gerekçesi, "gerçekleşmedi" nedeni) —
+  // menti bu gerekçeyi ASLA görmez. Yalnız görüşmenin mentörü ve ADMIN görür.
+  const items = meetings.map((m) =>
+    isAdmin || m.mentorUserId === meId ? m : { ...m, notes: null },
+  );
+
+  return res.json({ items, total: items.length });
 }
 
 const UpdateMeetingSchema = z.object({
@@ -307,7 +337,7 @@ export async function updateMeetingStatus(req: RequestWithTenant, res: Response)
   const existing = await prisma.meeting.findFirst({
     where:   { id: meetingId, tenantId: req.tenant.tenantId },
     include: {
-      mentor: { select: { fullName: true, email: true } },
+      mentor: { select: USER_CONTACT_SELECT },
       menti:  { select: { fullName: true, email: true, needsOrientation: true } },
     },
   });
@@ -355,20 +385,20 @@ export async function saveAvailability(req: RequestWithTenant, res: Response) {
   };
 
   if (!Array.isArray(blocks)) {
-    return res.status(400).json({ error: 'blocks bir dizi olmalı.' });
+    return sendValidationError(res, 'blocks bir dizi olmalı.');
   }
 
   for (const b of blocks) {
     if (!VALID_WEEKDAYS.includes(b.weekday)) {
-      return res.status(400).json({ error: `Geçersiz gün: ${b.weekday}` });
+      return sendValidationError(res, `Geçersiz gün: ${b.weekday}`);
     }
     const s = timeToMinutes(b.startTime);
     const e = timeToMinutes(b.endTime);
     if (s === null || e === null) {
-      return res.status(400).json({ error: 'Saatler HH:MM formatında olmalı.' });
+      return sendValidationError(res, 'Saatler HH:MM formatında olmalı.');
     }
     if (s >= e) {
-      return res.status(400).json({ error: 'Başlangıç saati bitişten önce olmalı.' });
+      return sendValidationError(res, 'Başlangıç saati bitişten önce olmalı.');
     }
   }
 
@@ -417,7 +447,7 @@ export async function getAvailability(req: RequestWithTenant, res: Response) {
 
   const mentorUserId = req.query['mentorUserId'] as string | undefined;
   if (!mentorUserId) {
-    return res.status(400).json({ error: 'mentorUserId query parametresi gerekli.' });
+    return sendValidationError(res, 'mentorUserId query parametresi gerekli.');
   }
 
   const mentorMembership = await prisma.tenantMembership.findUnique({
@@ -468,24 +498,19 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
   } = parsed.data;
 
   if (!VALID_FORMATS.includes(format as MeetingFormat)) {
-    return res.status(400).json({ error: `Geçersiz format: ${format}` });
+    return sendValidationError(res, `Geçersiz format: ${format}`);
   }
 
   const start = new Date(startsAtRaw);
   const end   = new Date(endsAtRaw);
   if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-    return res.status(400).json({ error: 'startsAt/endsAt geçerli ISO tarih olmalı.' });
+    return sendValidationError(res, 'startsAt/endsAt geçerli ISO tarih olmalı.');
   }
   if (start >= end) {
-    return res.status(400).json({ error: 'Başlangıç bitişten önce olmalı.' });
+    return sendValidationError(res, 'Başlangıç bitişten önce olmalı.');
   }
   if (start.getTime() < Date.now()) {
-    return res.status(400).json({ error: 'Geçmiş bir zamana görüşme oluşturulamaz.' });
-  }
-
-  // KR-19: idari blok — varlık ifşası yok, jenerik hata.
-  if (await isAdminBlockedPair(tenantId, mentorUserId, userId)) {
-    return res.status(403).json({ error: 'ISLEM_YAPILAMIYOR', message: 'Bu işlem şu anda gerçekleştirilemiyor.' });
+    return sendValidationError(res, 'Geçmiş bir zamana görüşme oluşturulamaz.');
   }
 
   // matchId varsa eşleşme doğrulaması
@@ -499,7 +524,7 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
       return res.status(403).json({ error: 'Bu eşleşme için görüşme oluşturma yetkiniz yok.' });
     }
     if (match.mentor.userId !== mentorUserId) {
-      return res.status(400).json({ error: 'mentorUserId bu eşleşmenin mentörüyle uyuşmuyor.' });
+      return sendValidationError(res, 'mentorUserId bu eşleşmenin mentörüyle uyuşmuyor.');
     }
   }
 
@@ -507,11 +532,17 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
   // startsAt/endsAt DB'de mutlak UTC anı olarak saklanır (doğru); yalnızca pencere
   // karşılaştırması blok saat dilimine çevrilir. Gün filtresini UTC'de yapmak da yanlış
   // olurdu (gece yarısı gün kayması) → tüm aktif bloklar çekilir, gün+saat blok diliminde eşlenir.
-  const availability = await prisma.availabilityBlock.findMany({
-    where: { tenantId, userId: mentorUserId, isActive: true },
-  });
+  // AJ-113: mentör pasif ya da istek kurumunda aktif MENTOR üyeliği yoksa eski blokları yok
+  // sayılır ve talep müsaitlik yanıtıyla AYNI 409'la durur — engel/üyelik/hesap durumu bu
+  // yanıttan ayırt edilemez (AJ-100 sırası: engel ancak talep gerçekten oluşacakken bakılır).
+  const [availability, mentorBookable] = await Promise.all([
+    prisma.availabilityBlock.findMany({
+      where: { tenantId, userId: mentorUserId, isActive: true },
+    }),
+    isBookableMentorInTenant(tenantId, mentorUserId),
+  ]);
 
-  const fitsAvailability = availability.some((blk) => {
+  const fitsAvailability = mentorBookable && availability.some((blk) => {
     const tz = blk.timezone || 'Europe/Istanbul';
     const s = zonedWeekdayAndMinutes(start, tz);
     const e = zonedWeekdayAndMinutes(end, tz);
@@ -551,6 +582,35 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
     return res.status(409).json({ error: WEEKLY_LIMIT_MESSAGE });
   }
 
+  // KR-19 / AJ-54: idari blok — startConversation ve POST /api/requests ile AYNI kural:
+  // istek kurumu + mentörün ANA kurumu (yön bağımsız). Mentör istek kurumunda yalnız üye
+  // olabilir (ana kurumu başka); ana kurumun yöneticisinin koyduğu engel de randevuyu durdurur.
+  // AJ-100: engel, talep GERÇEKTEN oluşacakken (müsaitlik/çakışma/limit geçtikten sonra,
+  // create'ten hemen önce) bakılır. Önceden en başta bakılıyordu → havuzu kapalı / müsaitliği
+  // olmayan mentör için engelli çift 403, engelsiz çift 409 alıyor ve menti, başka kurumdaki
+  // engelin varlığını bu farktan öğrenebiliyordu (konuşma/istek uçları bu durumda engeli
+  // "hedef yok" yanıtının arkasına saklıyor — AJ-103). Bu uçta paylaşım kapısının karşılığı
+  // müsaitlik kontrolüdür: bloklar istek kurumunda aranır, mentör bu kurumda müsaitlik
+  // girmemişse (havuz kapalı/üye değil) talep 409 ile durur — engelli ve engelsiz çift aynı yanıtı alır.
+  // resolveCrossTenantTarget burada BİLİNÇLİ kullanılmaz: mentör istek kurumunun üyesi olup ana
+  // kurumunun havuzu kapalı olabilir (AJ-54 senaryosu) — o kapı bu meşru randevuyu kırardı.
+  // Varsayım "istek kurumu = mentinin ana kurumu" bu uçta SORGUYLA sabit değil: requireTenant
+  // yalnız istek kurumunda aktif ÜYELİK arar, mentinin ana kurumu başka olabilir. Konuşma/istek
+  // uçları menti'yi `tenantId: istek kurumu` ile bulduğu için orada varsayım zaten zorlanır; burada
+  // mentinin ana kurumu da okunur → engel, sendMessage gibi üç kurumda (istek + iki ana kurum) aranır.
+  // Ana kurum okumaları kurum filtresinin (db.ts RLS eklentisi) BİLİNÇLİ dışında: findUnique
+  // filtrelenmez ve amaç tam olarak istek kurumu DIŞINDAKİ kurumları bulmaktır. Yalnız tenantId
+  // seçilir — başka alan dönmez/sızmaz. Varlık ifşası yok, jenerik hata.
+  const [mentorHome, mentiHome] = await Promise.all([
+    // eslint-disable-next-line no-restricted-syntax -- mentörün ana kurumu bilinçli olarak istek kurumu dışında aranır (AJ-54 idari blok); yalnız tenantId seçilir
+    prisma.user.findUnique({ where: { id: mentorUserId }, select: { tenantId: true } }),
+    // eslint-disable-next-line no-restricted-syntax -- mentinin ana kurumu istek kurumundan farklı olabilir (AJ-100 idari blok); yalnız tenantId seçilir
+    prisma.user.findUnique({ where: { id: userId }, select: { tenantId: true } }),
+  ]);
+  if (await isPairBlockedInTenants([tenantId, mentorHome?.tenantId, mentiHome?.tenantId], userId, mentorUserId)) {
+    return res.status(403).json({ error: 'ISLEM_YAPILAMIYOR', message: 'Bu işlem şu anda gerçekleştirilemiyor.' });
+  }
+
   // Toplantı PENDING oluşturulur — mentor onayı beklenir
   const meeting = await prisma.meeting.create({
     data: {
@@ -581,7 +641,7 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
   const [mentorUser, mentiUser] = await Promise.all([
     prisma.user.findFirst({
       where:  { id: mentorUserId, tenantId },
-      select: { email: true, fullName: true },
+      select: USER_CONTACT_SELECT,
     }),
     prisma.user.findFirst({
       where:  { id: userId, tenantId },
@@ -675,7 +735,7 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
     return res.status(404).json({ error: 'Bekleyen görüşme bulunamadı veya yetkiniz yok.' });
   }
   if (outcome.kind === 'missing_link') {
-    return res.status(400).json({ error: 'Online görüşmeyi onaylamak için görüşme bağlantısı girmelisiniz.' });
+    return sendValidationError(res, 'Online görüşmeyi onaylamak için görüşme bağlantısı girmelisiniz.');
   }
   if (outcome.kind === 'conflict') {
     return res.status(409).json({ error: 'Bu saatte sizin ya da mentinin onaylanmış başka bir görüşmesi var.' });
@@ -690,6 +750,16 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   return res.json({ meeting: updated });
 }
 
+// AJ-12: mentörün ret gerekçesi — approveMeetingByMentor (:626 ApproveMeetingSchema) ile aynı
+// desen. Gövdesiz istekte (req.body undefined — Content-Type eksik/boş POST) eski kod
+// `req.body as { reason?: string }` ile doğrudan destructure ediyordu → TypeError → 500.
+// `validateRequest(RejectMeetingSchema, req.body ?? {}, res)` komşu uçla simetrik: 500 yerine
+// ya 400 (reason 500 karakteri aşarsa) ya da başarılı ret (reason yoksa, MarkNotHappenedSchema'daki
+// gibi opsiyonel).
+const RejectMeetingSchema = z.object({
+  reason: z.string().max(500).optional(),
+});
+
 // 4-b) rejectMeetingByMentor — Mentor görüşme talebini reddeder
 export async function rejectMeetingByMentor(req: RequestWithTenant, res: Response) {
   const ctx = getCtx(req);
@@ -697,11 +767,17 @@ export async function rejectMeetingByMentor(req: RequestWithTenant, res: Respons
   const { userId, tenantId } = ctx;
 
   const meetingId = req.params['meetingId'] as string;
-  const { reason } = req.body as { reason?: string };
+
+  const parsedBody = validateRequest(RejectMeetingSchema, req.body ?? {}, res);
+  if (!parsedBody.success) return parsedBody.response;
+  const { reason } = parsedBody.data;
 
   const meeting = await prisma.meeting.findFirst({
     where: { id: meetingId, tenantId, mentorUserId: userId, status: MeetingStatus.PENDING },
-    select: { id: true },
+    select: {
+      id: true, mentiUserId: true, startsAt: true,
+      menti: { select: USER_CONTACT_SELECT },
+    },
   });
   if (!meeting) {
     return res.status(404).json({ error: 'Bekleyen görüşme bulunamadı veya yetkiniz yok.' });
@@ -711,6 +787,21 @@ export async function rejectMeetingByMentor(req: RequestWithTenant, res: Respons
     where: { id: meetingId },
     data:  { status: MeetingStatus.CANCELLED, notes: reason ?? null },
   });
+
+  // P-05 / KARAR-22 (B): onay yoluyla simetri — reddedilen menti sessiz kalmasın.
+  // Jenerik nazik metin; mentörün gerekçesi (reason) e-postaya/bildirime KONMAZ.
+  // Yanıtı bekletmez, başarısızlık reddi bozmaz; log PII'siz.
+  const { notifyMeetingRequestDeclined } = await import('../services/notificationService.js');
+  void notifyMeetingRequestDeclined(meeting.mentiUserId, tenantId);
+  void sendMeetingRejectedEmail({
+    toEmail:     meeting.menti.email,
+    mentiName:   meeting.menti.fullName,
+    scheduledAt: meeting.startsAt,
+  }).catch((err: unknown) =>
+    logger.warn('EMAIL', 'Ret bildirimi gönderilemedi', {
+      message: err instanceof Error ? err.message : String(err),
+    })
+  );
 
   return res.json({ meeting: updated });
 }
@@ -735,10 +826,8 @@ export async function markMeetingNotHappened(req: RequestWithTenant, res: Respon
   const { userId, tenantId } = ctx;
 
   const meetingId = req.params['meetingId'] as string;
-  const parsed = MarkNotHappenedSchema.safeParse(req.body ?? {});
-  if (!parsed.success) {
-    return res.status(400).json({ error: 'VALIDATION', details: parsed.error.flatten() });
-  }
+  const parsed = validateRequest(MarkNotHappenedSchema, req.body ?? {}, res);
+  if (!parsed.success) return parsed.response;
 
   const meeting = await prisma.meeting.findFirst({
     where:  { id: meetingId, tenantId, mentorUserId: userId, status: MeetingStatus.COMPLETED },
@@ -809,7 +898,7 @@ export async function markFeedbackPrompted(req: RequestWithTenant, res: Response
   const { userId, tenantId } = ctx;
 
   const meetingId = req.params['meetingId'] as string;
-  if (!meetingId) return res.status(400).json({ error: 'meetingId gerekli.' });
+  if (!meetingId) return sendValidationError(res, 'meetingId gerekli.');
 
   const meeting = await prisma.meeting.findFirst({
     where: {

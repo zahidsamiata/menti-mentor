@@ -10,10 +10,13 @@ import { z } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
-import { applyKAnonymity } from '../services/mask.js';
+import { computeKpiStats, buildKpiReportRows, kpiReportFileName } from '../services/kpiReport.service.js';
+import { computeMentiNeedsDistribution } from '../services/mentiNeedsDistribution.service.js';
+import { toCsv } from '../services/csv.js';
 import { runWeeklyTuning, runWeeklyPurge } from '../services/cronScheduler.js';
 import { logger } from '../services/logger.js';
-import { ensureMembershipSafe } from '../services/membership.js';
+import { ensureMembershipSafe, getActiveMembershipRole } from '../services/membership.js';
+import { recordRoleChange, ROLE_HISTORY_LIMIT } from '../services/roleHistory.js';
 import { notifyRematchRequested } from '../services/notificationService.js';
 import { sendUserApprovalNotification } from '../services/emailService.js';
 import { generateSuggestions } from '../services/coachingSuggestions.js';
@@ -29,9 +32,11 @@ import {
   WEIGHT_CHANGE_AUDIT_MESSAGE,
 } from '../services/algorithmTuner.js';
 import { computeHealthMetrics } from '../services/retentionMetrics.service.js';
+import { findTenantMember } from '../services/tenantMember.js';
 import { discLettersFromVector } from '../services/discLetters.js';
 import { wasRecentlyNudged, sendNudge, NUDGE_COOLDOWN_HOURS } from '../services/nudgeService.js';
 import { validateRequest } from '../middleware/validate.js';
+import { USER_APPROVAL_SELECT } from '../utils/userSelect.js';
 
 // ─── KPI Dashboard ────────────────────────────────────────────────────────────
 
@@ -41,96 +46,63 @@ import { validateRequest } from '../middleware/validate.js';
  */
 export async function getKpiDashboard(req: RequestWithTenant, res: Response) {
   const tenantId = req.tenant.tenantId;
-
-  const [
-    totalUsers,
-    usersByRole,
-    activeMatches,
-    pendingOptIns,
-    totalFeedbackLogs,
-    avgNpsByPhase,
-    rematchUsers,
-    activeJobListings,
-  ] = await Promise.all([
-    // Toplam kullanıcı
-    prisma.user.count({ where: { tenantId, isActive: true } }),
-
-    // Rol bazında dağılım (Analytical)
-    prisma.user.groupBy({
-      by: ['role'],
-      where: { tenantId, isActive: true },
-      _count: { id: true },
-    }),
-
-    // Aktif eşleşmeler (APPROVED opt-in sayısı)
-    prisma.visibilityOptIn.count({
-      where: { tenantId, status: 'APPROVED' },
-    }),
-
-    // Bekleyen talep kuyruğu
-    prisma.visibilityOptIn.count({
-      where: { tenantId, status: 'PENDING' },
-    }),
-
-    // Toplam geri bildirim
-    prisma.feedbackLog.count({ where: { tenantId } }),
-
-    // Faz bazında ortalama NPS (Analytical)
-    prisma.feedbackLog.groupBy({
-      by: ['phase'],
-      where: { tenantId, npsScore: { not: null } },
-      _avg: { npsScore: true },
-      _count: { id: true },
-    }),
-
-    // Rematch öncelikli kullanıcı sayısı
-    prisma.user.count({ where: { tenantId, rematchPriority: true, isActive: true } }),
-
-    // Aktif iş ilanları
-    prisma.jobListing.count({ where: { tenantId, isActive: true } }),
+  // F-18: hesap tek kaynakta (kpiReport.service) — CSV dışa aktarımı aynı sayıları üretir.
+  // AJ-89: mentilerin S1 ihtiyaç dağılımı — yalnız toplu, k-anonim (§10.3); kurum yalnız req.tenant'tan.
+  const [stats, mentiNeeds] = await Promise.all([
+    computeKpiStats(tenantId),
+    computeMentiNeedsDistribution(tenantId),
   ]);
-
-  // V-05 k-anonimlik: eşiğin altındaki yanıta dayanan ortalama gösterilmez (küçük kurumda
-  // tek kişinin puanı ortalamadan okunmasın); örnek sayısı da eşik altında 0'a indirgenir.
-  const safeNpsByPhase = avgNpsByPhase.map((p) => {
-    const sample = applyKAnonymity(p._count.id);
-    return {
-      phase: p.phase,
-      avgNps: !sample.suppressed && p._avg.npsScore !== null ? Math.round(p._avg.npsScore) : null,
-      sampleSize: sample.count,
-    };
-  });
-
-  // ⚠️ KR-07: adı "successRate" olsa da bu bir ORAN DEĞİL — 3. ay ortalama NPS'idir (0-10 ölçeği,
-  // yukarıdaki avgNps ile aynı değer). Eski yorum "NPS ≥ 70 olan eşleşmeler / toplam" diyordu; ne
-  // öyle hesaplanıyor ne de 0-10 puanda 70 eşiği anlamlı. Alan adı frontend sözleşmesi
-  // (admin/kpi/page.tsx) olduğundan burada değiştirilmedi; değer davranışı aynen korunuyor.
-  const successRate = safeNpsByPhase.find((p) => p.phase === 3)?.avgNps ?? null;
 
   return res.json({
     tenantId,
     generatedAt: new Date().toISOString(),
     compliance: 'aggregate-only — no PII',
     stats: {
-      totalActiveUsers: totalUsers,
-      usersByRole: Object.fromEntries(
-        usersByRole.map((r) => [r.role, r._count.id]),
-      ),
-      matching: {
-        activeMatches,
-        pendingOptIns,
-        rematchPriorityUsers: rematchUsers,
-      },
+      totalActiveUsers: stats.totalActiveUsers,
+      usersByRole: stats.usersByRole,
+      matching: stats.matching,
       feedback: {
-        totalFeedbackLogs,
+        totalFeedbackLogs: stats.feedback.totalFeedbackLogs,
         avgNpsByPhase: Object.fromEntries(
-          safeNpsByPhase.map((p) => [`phase${p.phase}`, { avgNps: p.avgNps, sampleSize: p.sampleSize }]),
+          stats.feedback.npsByPhase.map((p) => [`phase${p.phase}`, { avgNps: p.avgNps, sampleSize: p.sampleSize }]),
         ),
-        successRate,
+        successRate: stats.feedback.successRate,
       },
-      activeJobListings,
+      activeJobListings: stats.activeJobListings,
+      // AJ-78: kayıt/DISC tamamlama oranları (pay VE payda k-anonim) + tamamlanan görüşme.
+      completion: stats.completion,
+      mentiNeeds,
     },
   });
+}
+
+/**
+ * GET /api/admin/kpi/export — KPI raporu CSV (F-18, G4-30).
+ * Panelle AYNI toplu metrikler (computeKpiStats, k-anonimlik dahil); kişi düzeyinde satır yok.
+ * Tenant yalnız `req.tenant`'tan (istemci parametresinden değil). Denetim izi bırakır (PII yok).
+ */
+export async function exportKpiReport(req: RequestWithTenant, res: Response) {
+  const tenantId = req.tenant.tenantId;
+  const now = new Date();
+
+  const [stats, tenant] = await Promise.all([
+    computeKpiStats(tenantId),
+    prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true, displayName: true, name: true } }),
+  ]);
+  if (!tenant) return res.status(404).json({ error: 'KURUM_BULUNAMADI', message: 'Kurum bulunamadı.' });
+
+  const csv = toCsv(buildKpiReportRows(stats, { tenantName: tenant.displayName || tenant.name, generatedAt: now }));
+
+  // await: denetim kaydı dosya teslim edilmeden yazılsın (logger hata fırlatmaz, akışı kesmez).
+  await logger.info('AUDIT', 'KPI raporu dışa aktarıldı', {
+    actorId: req.auth?.userId,
+    tenantId,
+  });
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${kpiReportFileName(tenant.slug, now)}"`);
+  res.setHeader('Cache-Control', 'no-store');
+  return res.send(csv);
 }
 
 // ─── Sağlık / Retention Metrikleri (S2: "kimse kaynıyor mu") ──────────────────
@@ -184,18 +156,18 @@ export async function nudgeUser(req: RequestWithTenant, res: Response) {
   const targetId = req.params['id'] as string;
   const tenantId = req.tenant.tenantId;
 
-  // Tenant izolasyonu: hedef bu tenant'ın üyesi olmalı.
-  const target = await prisma.user.findFirst({
-    where: { id: targetId, tenantId },
-    select: { id: true, email: true, fullName: true, role: true, isActive: true },
-  });
-  if (!target || !target.isActive) {
+  // Tenant izolasyonu: hedef bu kurumda AKTİF üyeliği olan kişi olmalı. AJ-56: üyelikten aranır —
+  // ev-sahibi kurumu başka olan (misafir) üye de bu kurumun üyesidir; hatırlatma bu kuruma özgü bir
+  // işlemdir (kişi-genel alan yazmaz). Rol kontrolü bu kurumdaki üyelik rolüyle yapılır.
+  const member = await findTenantMember(tenantId, targetId, { id: true, email: true, fullName: true, isActive: true });
+  const target = member?.user;
+  if (!member || !target || !target.isActive) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Üye bulunamadı.' });
   }
   if (target.id === req.auth.userId) {
     return res.status(400).json({ error: 'GECERSIZ_HEDEF', message: 'Kendinize hatırlatma gönderemezsiniz.' });
   }
-  if (target.role === 'ADMIN') {
+  if (member.memberRole === 'ADMIN') {
     return res.status(400).json({ error: 'GECERSIZ_HEDEF', message: 'Yalnızca mentör/menti üyelere hatırlatma gönderilebilir.' });
   }
 
@@ -233,7 +205,16 @@ const AdminUserListSchema = z.object({
   approvalStatus: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
   pageSize: z.coerce.number().int().min(1).max(100).optional().default(50),
+  // AJ-106: ada göre arama — seçim listeleri (ör. Çifti Engelle paneli) yalnız ilk sayfayı değil
+  // kurumdaki TÜM eşleşen üyeleri bulabilsin. Yalnız fullName üzerinde (e-posta aranmaz).
+  search: z.string().trim().min(1).max(100).optional(),
 });
+
+/** AJ-40: konuk üyede (ev-sahibi kurumu başka) gizlenen, başka kurum yöneticisinin kararı olan alanlar. */
+const FOREIGN_MEMBER_DECISION_MASK = {
+  approvedBy: null, approvedAt: null, rejectedBy: null, rejectedAt: null, rejectionReason: null,
+  rematchPriority: false, rematchCount: 0,
+} as const;
 
 /**
  * GET /api/admin/users
@@ -243,47 +224,71 @@ export async function adminListUsers(req: RequestWithTenant, res: Response) {
   const parsed = validateRequest(AdminUserListSchema, req.query, res);
   if (!parsed.success) return parsed.response;
 
-  const { role, isActive, rematchOnly, approvalStatus, page, pageSize } = parsed.data;
+  const { role, isActive, rematchOnly, approvalStatus, page, pageSize, search } = parsed.data;
   const skip = (page - 1) * pageSize;
 
+  // AJ-40: liste/filtre/toplam BU kurumun üyeliğinden (TenantMembership.role, CLAUDE.md "Veri
+  // Modeli") — User.role/home tenant değil. Sorgu üyelik tablosundan başlar: prisma RLS eklentisi
+  // (db.ts) üst-düzey `user` okumalarına User.tenantId (home tenant) enjekte eder, bu yüzden başka
+  // kurumda home'u olan üye `prisma.user` ile hiç bulunamaz. Rol filtresi ve gösterilen rol bu
+  // kurumdaki üyelik rolüdür. Üyelik isActive şartı konmaz: yönetici pasife aldığında User.isActive
+  // düşer (üyelik aktif kalır) — "Pasif" filtresi User.isActive ile çalışır.
   const where = {
     tenantId: req.tenant.tenantId,
     ...(role !== undefined && { role }),
-    ...(isActive !== undefined && { isActive }),
-    ...(rematchOnly && { rematchPriority: true }),
-    ...(approvalStatus !== undefined && { approvalStatus }),
+    user: {
+      ...(isActive !== undefined && { isActive }),
+      // Rematch önceliği ev-sahibi kurum yöneticisinin kararıdır (User düzeyi) — konuk üye bu
+      // filtreye girmez; aksi hâlde başka kurumun kararı filtre üzerinden sızar (aşağıda maskelenir).
+      ...(rematchOnly && { rematchPriority: true, tenantId: req.tenant.tenantId }),
+      ...(approvalStatus !== undefined && { approvalStatus }),
+      ...(search !== undefined && { fullName: { contains: search, mode: 'insensitive' as const } }),
+    },
   };
 
-  const [rows, total] = await Promise.all([
-    prisma.user.findMany({
+  const [membershipRows, total] = await Promise.all([
+    prisma.tenantMembership.findMany({
       where,
       select: {
-        id: true, role: true, email: true, fullName: true, isActive: true,
-        sectorTags: true, discType: true, skills: true,
-        // #12: DISC çoklu-harf gösterimi (KARAR 1) — vektör yalnız harfi TÜRETMEK için çekilir,
-        // ham vektör response'a KONMAZ (aşağıda base map'te çıkarılır). Admin havuz kartı harfi gösterir.
-        discVector: true,
-        rematchPriority: true, rematchCount: true,
-        needsOrientation: true, approvalStatus: true, createdAt: true,
-        avatarUrl: true, // Kart/havuz gösterimi — public profil görseli (PII değil)
-        // İş 2/3: onay/red denetim izi + gerekçe (yalnız admin listesi; audit — meşru yönetim verisi).
-        approvedBy: true, approvedAt: true, rejectedBy: true, rejectedAt: true, rejectionReason: true,
-        // Sertifika rozeti (KARAR 4, kişi-geneli — PO kararı). Sertifika kişi bazında geneldir:
-        // kişi HERHANGİ bir kurumda sertifikalıysa sertifikalı sayılır (kurum farkı gözetilmez).
-        // isCertified yalnız TenantMembership'te tutulur (UserProfile.isCertified bakımsız), bu
-        // yüzden tüm üyelikler üzerinden türetilir. Kalite/güven göstergesi — Analytical, PII değil.
-        memberships: {
-          where: { isCertified: true },
-          select: { id: true },
-          take: 1,
+        role: true,
+        user: {
+          select: {
+            id: true, tenantId: true, email: true, fullName: true, isActive: true,
+            sectorTags: true, discType: true, skills: true,
+            // #12: DISC çoklu-harf gösterimi (KARAR 1) — vektör yalnız harfi TÜRETMEK için çekilir,
+            // ham vektör response'a KONMAZ (aşağıda base map'te çıkarılır). Admin havuz kartı harfi gösterir.
+            discVector: true,
+            rematchPriority: true, rematchCount: true,
+            needsOrientation: true, approvalStatus: true, createdAt: true,
+            avatarUrl: true, // Kart/havuz gösterimi — public profil görseli (PII değil)
+            // İş 2/3: onay/red denetim izi + gerekçe (yalnız admin listesi; audit — meşru yönetim verisi).
+            approvedBy: true, approvedAt: true, rejectedBy: true, rejectedAt: true, rejectionReason: true,
+            // Sertifika rozeti (KARAR 4, kişi-geneli — PO kararı). Sertifika kişi bazında geneldir:
+            // kişi HERHANGİ bir kurumda sertifikalıysa sertifikalı sayılır (kurum farkı gözetilmez).
+            // isCertified yalnız TenantMembership'te tutulur (UserProfile.isCertified bakımsız), bu
+            // yüzden tüm üyelikler üzerinden türetilir. Kalite/güven göstergesi — Analytical, PII değil.
+            memberships: {
+              where: { isCertified: true },
+              select: { id: true },
+              take: 1,
+            },
+          },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { user: { createdAt: 'desc' } },
       take: pageSize,
       skip,
     }),
-    prisma.user.count({ where }),
+    prisma.tenantMembership.count({ where }),
   ]);
+  // Ev-sahibi kurumu başka olan (konuk) üyede User düzeyindeki yönetici-kararı alanları o kurumun
+  // yöneticisine aittir → bu kurumun yöneticisine DÖNMEZ (kurum izolasyonu). approvalStatus kalır:
+  // hesabın her kurumdaki erişimini belirleyen etkin durumdur (membershipAccess.ts), karar izi değildir.
+  const rows = membershipRows.map(({ role: memberRole, user: { tenantId: homeTenantId, ...user } }) => ({
+    ...user,
+    role: memberRole,
+    ...(homeTenantId !== req.tenant.tenantId && FOREIGN_MEMBER_DECISION_MASK),
+  }));
 
   // Kişi-geneli sertifika: herhangi bir kurumda sertifikalıysa true (üyelik dizisi response'a sızmaz).
   // #12: discVector'dan DISC harf dizgesi türetilir; ham vektör response'tan ÇIKARILIR (destructure ile
@@ -301,11 +306,13 @@ export async function adminListUsers(req: RequestWithTenant, res: Response) {
   ];
   const nameById = new Map<string, string>();
   if (adminIds.length > 0) {
-    const admins = await prisma.user.findMany({
-      where: { id: { in: adminIds }, tenantId: req.tenant.tenantId },
-      select: { id: true, fullName: true },
+    // AJ-56: üyelikten — ev-sahibi kurumu başka olan (misafir) yöneticinin adı da çözülür; kurum
+    // filtresi üyelik satırında (yalnız bu kurumun üyeleri → çapraz-kurum isim sızmaz).
+    const admins = await prisma.tenantMembership.findMany({
+      where: { tenantId: req.tenant.tenantId, userId: { in: adminIds } },
+      select: { user: { select: { id: true, fullName: true } } },
     });
-    for (const a of admins) nameById.set(a.id, a.fullName);
+    for (const { user: a } of admins) nameById.set(a.id, a.fullName);
   }
 
   // #7 Aşama 1: Kişi-bazlı KALİTE PUANI (qualityMultiplier) — YALNIZ yönetici görür (KVKK, §5:
@@ -513,7 +520,7 @@ export async function triggerRematch(req: RequestWithTenant, res: Response) {
 
   const user = await prisma.user.findFirst({
     where: { id: userId, tenantId: req.tenant.tenantId, isActive: true },
-    select: { id: true, role: true, tenantId: true },
+    select: { id: true },
   });
   if (!user) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bulunamadı.' });
@@ -538,7 +545,7 @@ export async function triggerRematch(req: RequestWithTenant, res: Response) {
         rematchPriority: true,
         rematchCount: { increment: 1 },
       },
-      select: { id: true, rematchCount: true, role: true },
+      select: { id: true, rematchCount: true },
     });
 
     return { updated, resetOptIns: resetCount.count };
@@ -602,21 +609,33 @@ export async function confirmDoubleOptIn(req: RequestWithTenant, res: Response) 
 /**
  * POST /api/admin/cron/run-tuning
  * Algoritma ağırlık ayarlamasını manuel çalıştırır.
+ * AJ-17: kurum yöneticisi yalnız KENDİ kurumunu tetikleyebilir — başka kurumun ağırlıkları
+ * etkilenmez (otomatik haftalık cron platform genelinde çalışmaya devam eder, davranışı DEĞİŞMEDİ).
  */
-export async function manualRunTuning(_req: RequestWithTenant, res: Response) {
-  void logger.info('SYSTEM', 'Admin: Manuel ağırlık ayarlaması tetiklendi');
-  const results = await runWeeklyTuning();
-  return res.json({ message: 'Ağırlık ayarlaması tamamlandı.', results });
+export async function manualRunTuning(req: RequestWithTenant, res: Response) {
+  const tenantId = req.tenant.tenantId;
+  void logger.info('SYSTEM', 'Admin: Manuel ağırlık ayarlaması tetiklendi', { tenantId });
+  const results = await runWeeklyTuning({ tenantId });
+  return res.json({ message: 'Ağırlık ayarlaması tamamlandı (yalnız bu kurum).', results });
 }
 
 /**
  * POST /api/admin/cron/run-purge
  * KVKK veri temizliğini manuel çalıştırır.
+ * AJ-17: kurum yöneticisi yalnız KENDİ kurumunun süresi dolmuş verisini temizleyebilir
+ * (otomatik haftalık cron platform genelinde çalışmaya devam eder, davranışı DEĞİŞMEDİ).
+ * SystemLog platform-geneli bir tablodur (tenantId kolonu yok) — bu yüzden kurum-kapsamlı
+ * bu çağrıda SystemLog temizliği ATLANIR (bkz. gdprService.purgeExpiredData).
  */
-export async function manualRunPurge(_req: RequestWithTenant, res: Response) {
-  void logger.info('SYSTEM', 'Admin: Manuel KVKK temizliği tetiklendi');
-  const result = await runWeeklyPurge();
-  return res.json({ message: 'KVKK veri temizliği tamamlandı.', result });
+export async function manualRunPurge(req: RequestWithTenant, res: Response) {
+  const tenantId = req.tenant.tenantId;
+  void logger.info('SYSTEM', 'Admin: Manuel KVKK temizliği tetiklendi', { tenantId });
+  const result = await runWeeklyPurge({ tenantId });
+  return res.json({
+    message:
+      'KVKK veri temizliği tamamlandı (yalnız bu kurum). Sistem günlüğü (SystemLog) platform geneli olduğu için bu işlemin kapsamı dışında bırakıldı.',
+    result,
+  });
 }
 
 // ─── Kullanıcı Onay / Red ─────────────────────────────────────────────────────
@@ -634,7 +653,7 @@ export async function approveUser(req: RequestWithTenant, res: Response) {
 
   const user = await prisma.user.findFirst({
     where: { id: userId, tenantId: req.tenant.tenantId },
-    select: { id: true, email: true, fullName: true, approvalStatus: true },
+    select: USER_APPROVAL_SELECT,
   });
   if (!user) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bulunamadı.' });
@@ -682,7 +701,7 @@ export async function requestCorrection(req: RequestWithTenant, res: Response) {
 
   const user = await prisma.user.findFirst({
     where: { id: userId, tenantId: req.tenant.tenantId },
-    select: { id: true, email: true, fullName: true, approvalStatus: true },
+    select: USER_APPROVAL_SELECT,
   });
 
   if (!user) return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bulunamadı.' });
@@ -737,7 +756,7 @@ export async function rejectUser(req: RequestWithTenant, res: Response) {
 
   const user = await prisma.user.findFirst({
     where: { id: userId, tenantId: req.tenant.tenantId },
-    select: { id: true, email: true, fullName: true, approvalStatus: true },
+    select: USER_APPROVAL_SELECT,
   });
   if (!user) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bulunamadı.' });
@@ -786,11 +805,10 @@ export async function rejectUser(req: RequestWithTenant, res: Response) {
 export async function getCoachingSuggestions(req: RequestWithTenant, res: Response) {
   const userId = req.params['id'] as string;
 
-  const user = await prisma.user.findFirst({
-    where: { id: userId, tenantId: req.tenant.tenantId },
-    select: { id: true, fullName: true },
-  });
-  if (!user) {
+  // AJ-56: üyelikten — misafir üye (ev-sahibi kurumu başka) için de bu kurumdaki koçluk önerisi
+  // okunur (salt okuma, kişi-genel alan yazmaz). Bu kurumda üyeliği olmayan → 404.
+  const member = await findTenantMember(req.tenant.tenantId, userId, { id: true });
+  if (!member) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bulunamadı.' });
   }
 
@@ -821,13 +839,23 @@ export async function getPendingTuning(req: RequestWithTenant, res: Response) {
  *
  * `lastChange` (95): son manuel değişikliğin izi — kim (ad) / ne zaman / eski→yeni. Yoksa null.
  * Tenant-scoped (yalnız kendi kurumunun izi); e-posta DÖNMEZ (PII minimizasyonu).
+ *
+ * `reportingFrequency` (AJ-48): kurumun kayıtlı kalibrasyon sıklığı (WEEKLY/BIWEEKLY/MONTHLY).
  */
 export async function getAlgorithmWeightsHandler(req: RequestWithTenant, res: Response) {
-  const [weights, lastChange] = await Promise.all([
-    getAlgorithmWeights(req.tenant.tenantId),
-    getLastWeightChange(req.tenant.tenantId),
+  const tenantId = req.tenant.tenantId;
+  const [weights, lastChange, tenantSettings] = await Promise.all([
+    getAlgorithmWeights(tenantId),
+    getLastWeightChange(tenantId),
+    // AJ-48: ayar ekranı kayıtlı rapor sıklığını gösterebilsin diye (yazma PATCH /tenants/:id/settings).
+    // Kurum kimliği OTURUMDAN (req.tenant) — explicit select, yalnız bu alan.
+    prisma.tenant.findUnique({ where: { id: tenantId }, select: { reportingFrequency: true } }),
   ]);
-  return res.json({ weights, lastChange });
+  return res.json({
+    weights,
+    lastChange,
+    reportingFrequency: tenantSettings?.reportingFrequency ?? 'WEEKLY',
+  });
 }
 
 /**
@@ -876,7 +904,7 @@ export async function setAlgorithmWeightsHandler(req: RequestWithTenant, res: Re
     });
 
   return res.json({
-    message: 'Eşleştirme ağırlıkları güncellendi.',
+    message: 'Öneri ağırlıkları güncellendi.',
     weights: result.newWeights,
     pendingCleared: result.pendingCleared,
   });
@@ -901,11 +929,17 @@ export async function rejectPendingTuning(req: RequestWithTenant, res: Response)
 
 /** GET /api/admin/managers — kurumun tüm adminlerini listele */
 export async function listAdmins(req: RequestWithTenant, res: Response) {
-  const admins = await prisma.user.findMany({
-    where: { tenantId: req.tenant.tenantId, role: 'ADMIN', isActive: true },
-    select: { id: true, fullName: true, email: true, createdAt: true },
-    orderBy: { createdAt: 'asc' },
+  // AJ-01: kurum-içi sayım/liste TenantMembership.role üzerinden (CLAUDE.md "Veri Modeli") —
+  // User.role değil. Bir kullanıcının bu kurumdaki (üyelik) rolü, home tenant'taki User.role'ünden
+  // farklı olabilir; bu kurumda aktif ADMIN üyeliği olan, kendisi de aktif kişiler listelenir.
+  // approvalStatus REJECTED dışlanır — erişim kapısıyla (membershipAccess.ts decideMembershipAccess)
+  // hizalı: reddedilen kişi zaten panele giremiyor, sayıma/listeye de girmemeli.
+  const adminMemberships = await prisma.tenantMembership.findMany({
+    where: { tenantId: req.tenant.tenantId, role: 'ADMIN', isActive: true, user: { isActive: true, approvalStatus: { not: 'REJECTED' } } },
+    select: { user: { select: { id: true, fullName: true, email: true, createdAt: true } } },
+    orderBy: { user: { createdAt: 'asc' } },
   });
+  const admins = adminMemberships.map((m) => m.user);
 
   return res.json({ items: admins, total: admins.length });
 }
@@ -921,8 +955,10 @@ export async function promoteToAdmin(req: RequestWithTenant, res: Response) {
   if (!target) return res.status(404).json({ error: 'KULLANICI_BULUNAMADI' });
   if (target.role === 'ADMIN') return res.status(400).json({ error: 'ZATEN_ADMIN' });
 
-  const adminCount = await prisma.user.count({
-    where: { tenantId: req.tenant.tenantId, role: 'ADMIN', isActive: true },
+  // AJ-01: limit sayımı TenantMembership.role üzerinden — User.role değil (CLAUDE.md "Veri Modeli").
+  // approvalStatus REJECTED dışlanır (membershipAccess.ts erişim kapısıyla hizalı).
+  const adminCount = await prisma.tenantMembership.count({
+    where: { tenantId: req.tenant.tenantId, role: 'ADMIN', isActive: true, user: { isActive: true, approvalStatus: { not: 'REJECTED' } } },
   });
   if (adminCount >= MAX_ADMINS_PER_TENANT) {
     return res.status(403).json({
@@ -931,9 +967,11 @@ export async function promoteToAdmin(req: RequestWithTenant, res: Response) {
     });
   }
 
+  const previousRole = (await getActiveMembershipRole(target.id, req.tenant.tenantId)) ?? target.role;
   await prisma.user.update({ where: { id: target.id }, data: { role: 'ADMIN' } });
   // b3: rol değişince TenantMembership.role senkronla (yoksa panel yanlış sayar). Non-fatal.
   await ensureMembershipSafe(prisma, target.id, req.tenant.tenantId, 'ADMIN');
+  await recordRoleChange({ tenantId: req.tenant.tenantId, userId: target.id, previousRole, newRole: 'ADMIN', changedById: actorId });
   void logger.info('AUTH', 'Admin yetkisi verildi', {
     actorId,
     targetId: target.id,
@@ -942,8 +980,28 @@ export async function promoteToAdmin(req: RequestWithTenant, res: Response) {
   return res.json({ ok: true });
 }
 
-/** POST /api/admin/users/:id/demote-admin — kullanıcıyı ADMIN'den düşür */
+/**
+ * U-13 (KARAR-83 A): yöneticinin değiştirebileceği kurum-içi roller. ADMIN'e geçiş/çıkış ayrı uçlarda
+ * (promote-admin / demote-admin) — yönetici sayısı kuralları orada.
+ */
+const MEMBER_ROLES = ['MENTOR', 'MENTI'] as const;
+
+const DemoteFromAdminSchema = z.object({
+  // U-13: düşürülen yöneticinin yeni rolü AÇIKÇA seçilir. Eskiden her zaman MENTOR yazılıyordu →
+  // menti olan yönetici sessizce mentöre dönüşüyordu.
+  targetRole: z.enum(MEMBER_ROLES),
+}).strict();
+
+const ChangeMemberRoleSchema = z.object({
+  role: z.enum(MEMBER_ROLES),
+}).strict();
+
+/** POST /api/admin/users/:id/demote-admin — kullanıcıyı ADMIN'den düşür (body: { targetRole }) */
 export async function demoteFromAdmin(req: RequestWithTenant, res: Response) {
+  const parsed = validateRequest(DemoteFromAdminSchema, req.body, res);
+  if (!parsed.success) return parsed.response;
+  const { targetRole } = parsed.data;
+
   const actorId = req.auth?.userId;
   const target = await prisma.user.findFirst({
     where: { id: req.params['id'] as string, tenantId: req.tenant.tenantId },
@@ -952,8 +1010,10 @@ export async function demoteFromAdmin(req: RequestWithTenant, res: Response) {
   if (target.role !== 'ADMIN') return res.status(400).json({ error: 'KULLANICI_ADMIN_DEGIL' });
 
   // Son admin koruma: en az 1 admin kalmalı
-  const adminCount = await prisma.user.count({
-    where: { tenantId: req.tenant.tenantId, role: 'ADMIN', isActive: true },
+  // AJ-01: sayım TenantMembership.role üzerinden — User.role değil (CLAUDE.md "Veri Modeli").
+  // approvalStatus REJECTED dışlanır (membershipAccess.ts erişim kapısıyla hizalı).
+  const adminCount = await prisma.tenantMembership.count({
+    where: { tenantId: req.tenant.tenantId, role: 'ADMIN', isActive: true, user: { isActive: true, approvalStatus: { not: 'REJECTED' } } },
   });
   if (adminCount <= 1) {
     return res.status(400).json({
@@ -962,9 +1022,10 @@ export async function demoteFromAdmin(req: RequestWithTenant, res: Response) {
     });
   }
 
-  await prisma.user.update({ where: { id: target.id }, data: { role: 'MENTOR' } });
+  await prisma.user.update({ where: { id: target.id }, data: { role: targetRole } });
   // b3: rol değişince TenantMembership.role senkronla. Non-fatal.
-  await ensureMembershipSafe(prisma, target.id, req.tenant.tenantId, 'MENTOR');
+  await ensureMembershipSafe(prisma, target.id, req.tenant.tenantId, targetRole);
+  await recordRoleChange({ tenantId: req.tenant.tenantId, userId: target.id, previousRole: 'ADMIN', newRole: targetRole, changedById: actorId });
   // GV-10: düşürülen yöneticinin oturumu yenilenemez → yeniden girişte token güncel rolle üretilir.
   // Elindeki access token'ı requireTenant zaten üyelik rolüyle (MENTOR) değerlendirir.
   await prisma.refreshToken.deleteMany({ where: { userId: target.id } });
@@ -972,6 +1033,87 @@ export async function demoteFromAdmin(req: RequestWithTenant, res: Response) {
     actorId,
     targetId: target.id,
     tenantId: req.tenant.tenantId,
+    newRole: targetRole,
   });
-  return res.json({ ok: true });
+  return res.json({ ok: true, role: targetRole });
 }
+
+/**
+ * POST /api/admin/users/:id/role — U-13 (KARAR-83 A): kurum yöneticisi üyenin rolünü MENTOR↔MENTI değiştirir.
+ *
+ * - Hedef ev-sahibi kurum sorgusuyla bulunur (misafir üye → 404): rol kişi-genel alandır, misafirin rolünü
+ *   başka kurumun yöneticisinin değiştirip değiştiremeyeceği KARAR-133'te açık (bkz. services/tenantMember.ts).
+ * - `User.role` + `TenantMembership.role` birlikte (CLAUDE.md "Veri Modeli"); yetki kararı her istekte
+ *   üyelikten okunduğu için (requireTenant) hedefin elindeki oturum bir sonraki istekte yeni rolle değerlendirilir.
+ * - Aktif eşleşmeler, görüşmeler, mesajlar OLDUĞU GİBİ sürer (PO kararı) — bu uç onlara dokunmaz.
+ * - Yöneticinin rolü burada değişmez: yönetici sayısı kuralı demote-admin'de.
+ */
+export async function changeMemberRole(req: RequestWithTenant, res: Response) {
+  const parsed = validateRequest(ChangeMemberRoleSchema, req.body, res);
+  if (!parsed.success) return parsed.response;
+  const { role: newRole } = parsed.data;
+
+  const actorId = req.auth?.userId;
+  const target = await prisma.user.findFirst({
+    where:  { id: req.params['id'] as string, tenantId: req.tenant.tenantId },
+    select: { id: true },
+  });
+  if (!target) return res.status(404).json({ error: 'KULLANICI_BULUNAMADI' });
+
+  const currentRole = await getActiveMembershipRole(target.id, req.tenant.tenantId);
+  if (!currentRole) return res.status(404).json({ error: 'KULLANICI_BULUNAMADI' });
+  if (currentRole === 'ADMIN') {
+    return res.status(400).json({
+      error:   'YONETICI_ROLU',
+      message: 'Yöneticinin rolü buradan değiştirilemez. Önce yöneticilikten çıkarın.',
+    });
+  }
+  if (currentRole === newRole) {
+    return res.status(400).json({ error: 'ROL_AYNI', message: 'Kullanıcı zaten bu rolde.' });
+  }
+
+  await prisma.user.update({ where: { id: target.id }, data: { role: newRole } });
+  await ensureMembershipSafe(prisma, target.id, req.tenant.tenantId, newRole);
+  await recordRoleChange({ tenantId: req.tenant.tenantId, userId: target.id, previousRole: currentRole, newRole, changedById: actorId });
+  void logger.info('AUTH', 'Üye rolü değiştirildi', {
+    actorId,
+    targetId: target.id,
+    tenantId: req.tenant.tenantId,
+    previousRole: currentRole,
+    newRole,
+  });
+  return res.json({ ok: true, role: newRole });
+}
+
+/**
+ * GET /api/admin/users/:id/role-history — U-13C (KARAR-83 C): üyenin rol tarihçesi (yeniden eskiye).
+ * Kurum filtresi sorguda (tenantId) → başka kurumun kişisi için boş liste değil 404 (kişi bu kurumun üyesi değil).
+ * Değiştiren yöneticinin yalnız adı döner (aynı kurumun yöneticileri birbirini zaten görür — listAdmins).
+ */
+export async function getRoleHistory(req: RequestWithTenant, res: Response) {
+  const userId = req.params['id'] as string;
+  const member = await findTenantMember(req.tenant.tenantId, userId, { id: true });
+  if (!member) return res.status(404).json({ error: 'KULLANICI_BULUNAMADI' });
+
+  const rows = await prisma.roleChange.findMany({
+    where:   { tenantId: req.tenant.tenantId, userId },
+    select:  { id: true, previousRole: true, newRole: true, createdAt: true, changedById: true },
+    orderBy: { createdAt: 'desc' },
+    take:    ROLE_HISTORY_LIMIT,
+  });
+  const changerIds = [...new Set(rows.map((r) => r.changedById).filter((v): v is string => !!v))];
+  const changers = changerIds.length
+    ? await prisma.tenantMembership.findMany({
+        where:  { tenantId: req.tenant.tenantId, userId: { in: changerIds } },
+        select: { userId: true, user: { select: { fullName: true } } },
+      })
+    : [];
+  const nameById = new Map(changers.map((c) => [c.userId, c.user.fullName]));
+  return res.json({
+    items: rows.map(({ changedById, ...r }) => ({
+      ...r,
+      changedByName: changedById ? (nameById.get(changedById) ?? null) : null,
+    })),
+  });
+}
+

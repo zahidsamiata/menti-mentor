@@ -45,33 +45,47 @@ export async function computeHealthMetrics(
   const staleCutoff = daysAgo(staleMatchDays);
 
   // ── Arz-talep dengesi (rol dağılımı) ──────────────────────────────────────
-  const roleCounts = await prisma.user.groupBy({
+  // AJ-01: kurum-içi rol sayımı TenantMembership.role üzerinden (CLAUDE.md "Veri Modeli") —
+  // User.role değil. Bir kullanıcı bu kurumda farklı, başka kurumda farklı rolde olabilir.
+  const roleCounts = await prisma.tenantMembership.groupBy({
     by: ['role'],
-    where: { tenantId, isActive: true, approvalStatus: 'APPROVED' },
+    where: { tenantId, isActive: true, user: { isActive: true, approvalStatus: 'APPROVED' } },
     _count: { id: true },
   });
   const mentors = roleCounts.find((r) => r.role === 'MENTOR')?._count.id ?? 0;
   const mentis = roleCounts.find((r) => r.role === 'MENTI')?._count.id ?? 0;
 
   // ── Mentörsüz menti: onaylı aktif menti, APPROVED opt-in'i olmayan ─────────
+  // AJ-40: "menti" = BU kurumda aktif MENTI üyeliği olan kişi (TenantMembership.role, CLAUDE.md
+  // "Veri Modeli") — User.role/home tenant değil. Sorgu üyelik tablosundan başlar: prisma RLS
+  // eklentisi (db.ts) üst-düzey `user` okumalarına User.tenantId (home tenant) enjekte eder.
+  // Opt-in de BU kuruma scoped: başka kurumdaki mentörü, bu kurumda mentörü olduğu anlamına gelmez.
   const mentorlessWhere = {
     tenantId,
     role: 'MENTI' as const,
     isActive: true,
-    approvalStatus: 'APPROVED' as const,
-    mentiOptIns: { none: { status: 'APPROVED' as const } },
+    user: {
+      isActive: true,
+      approvalStatus: 'APPROVED' as const,
+      mentiOptIns: { none: { tenantId, status: 'APPROVED' as const } },
+    },
   };
 
   // ── Pasif üye: onaylı aktif, X gündür giriş yok. Hiç giriş yapmamış (null) ise
   //    yalnızca kayıt tarihi de eşiği geçtiyse say (yeni üyeye ödemesiz süre tanı). ──
+  // AJ-56: mentorlessWhere gibi ÜYELİKTEN başlar — ev-sahibi kurumu başka olan (misafir) aktif üye de
+  // bu kurumun pasif üyesi sayılır; gösterilen rol bu kurumdaki üyelik rolüdür.
   const passiveWhere = {
     tenantId,
     isActive: true,
-    approvalStatus: 'APPROVED' as const,
-    OR: [
-      { lastLoginAt: { lt: passiveCutoff } },
-      { lastLoginAt: null, createdAt: { lt: passiveCutoff } },
-    ],
+    user: {
+      isActive: true,
+      approvalStatus: 'APPROVED' as const,
+      OR: [
+        { lastLoginAt: { lt: passiveCutoff } },
+        { lastLoginAt: null, createdAt: { lt: passiveCutoff } },
+      ],
+    },
   };
 
   const [
@@ -82,18 +96,18 @@ export async function computeHealthMetrics(
     approvedOptIns,
     meetingPairs,
   ] = await Promise.all([
-    prisma.user.count({ where: mentorlessWhere }),
-    prisma.user.findMany({
+    prisma.tenantMembership.count({ where: mentorlessWhere }),
+    prisma.tenantMembership.findMany({
       where: mentorlessWhere,
-      select: { id: true, fullName: true, avatarUrl: true, createdAt: true },
-      orderBy: { createdAt: 'asc' }, // en uzun bekleyen üstte
+      select: { user: { select: { id: true, fullName: true, avatarUrl: true, createdAt: true } } },
+      orderBy: { user: { createdAt: 'asc' } }, // en uzun bekleyen üstte
       take: DRILLDOWN_CAP,
     }),
-    prisma.user.count({ where: passiveWhere }),
-    prisma.user.findMany({
+    prisma.tenantMembership.count({ where: passiveWhere }),
+    prisma.tenantMembership.findMany({
       where: passiveWhere,
-      select: { id: true, fullName: true, role: true, lastLoginAt: true, createdAt: true },
-      orderBy: { lastLoginAt: { sort: 'asc', nulls: 'first' } }, // en pasif üstte
+      select: { role: true, user: { select: { id: true, fullName: true, lastLoginAt: true, createdAt: true } } },
+      orderBy: { user: { lastLoginAt: { sort: 'asc', nulls: 'first' } } }, // en pasif üstte
       take: DRILLDOWN_CAP,
     }),
     // Ölü eşleşme adayları: X gün+ önce onaylanmış opt-in'ler
@@ -133,8 +147,11 @@ export async function computeHealthMetrics(
       mentis,
       ratio: mentis > 0 ? Math.round((mentors / mentis) * 100) / 100 : null,
     },
-    mentorlessMenti: { count: mentorlessCount, items: mentorlessItems },
+    mentorlessMenti: { count: mentorlessCount, items: mentorlessItems.map((m) => m.user) },
     deadMatches: { count: deadAll.length, items: deadItems },
-    passiveMembers: { count: passiveCount, items: passiveItems },
+    passiveMembers: {
+      count: passiveCount,
+      items: passiveItems.map(({ role, user }) => ({ ...user, role })),
+    },
   };
 }

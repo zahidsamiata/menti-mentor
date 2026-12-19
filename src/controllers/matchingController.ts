@@ -2,9 +2,12 @@ import { z } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
-import { rankMentisForMentor, rankMentorsForMenti, type RankedMenti, type RankedMentor } from '../services/matching.js';
-import { canCrossTenantMatch } from '../services/tenantSharing.js';
+import { rankMentisForMentor, rankMentorsForMenti, MAX_MATCH_CANDIDATES, type RankedMenti, type RankedMentor } from '../services/matching.js';
+import { resolveCrossTenantTarget } from '../services/tenantSharing.js';
 import { validateRequest } from '../middleware/validate.js';
+import { rejectIfCallerNotApproved } from '../middleware/approvalGate.js';
+import { activeMemberRoleWhere, ACTIVE_MEMBERSHIP_ROLES_SELECT, roleInTenant } from '../services/membership.js';
+import { trackMatchingFallback } from '../services/matchingFallbackStats.js';
 
 // KARAR 3: qualityMultiplier kullanıcıya gösterilmez (gizli yorumları dolaylı sızdırır).
 // DISC tipi açıklanmaz; bunun yerine nitel uyum gerekçesi üretilir.
@@ -16,24 +19,7 @@ function buildPublicItem(item: RankedMenti) {
   return { ...rest, compatibilityReason: reasons.join(' · ') || 'Genel profil uyumu' };
 }
 
-/**
- * U-08: onay kapısı — yöneticisi olmayan çağıran APPROVED değilse eşleşme verisi dönmez.
- * Komşu uç userController.listUsers ile aynı kural ve aynı yanıt (403 ONAY_BEKLENIYOR).
- * true dönerse yanıt yazılmıştır, çağıran return etmeli.
- */
-async function rejectIfCallerNotApproved(req: RequestWithTenant, res: Response): Promise<boolean> {
-  if (!req.auth || req.auth.role === 'ADMIN') return false;
-  const caller = await prisma.user.findFirst({
-    where:  { id: req.auth.userId, tenantId: req.tenant.tenantId },
-    select: { approvalStatus: true },
-  });
-  if (caller?.approvalStatus === 'APPROVED') return false;
-  res.status(403).json({
-    error: 'ONAY_BEKLENIYOR',
-    message: 'Eşleşme önerilerini görmek için yönetici onayı gerekli.',
-  });
-  return true;
-}
+// U-08: onay kapısı ortak yardımcıda (middleware/approvalGate.ts) — rank-mentors ile aynı kural.
 
 const DISC_VALUES = ['D', 'I', 'S', 'C'] as const;
 
@@ -84,6 +70,11 @@ export async function getRankedMentisForMentor(req: RequestWithTenant, res: Resp
     excludeDiscTypes: parsed.data.excludeDiscTypes,
   });
 
+  // AJ-111: kurum + gün + kademe sayacı (kişi kaydı yok). Boş sonuç sayılmaz — mentör bulunamadı,
+  // havuz boş ya da açık eşik herkesi eledi: bu "gevşetme" değil aday yokluğudur.
+  // Yangın-ve-unut: yanıtı bekletmez, yazım hatası yanıtı değiştirmez.
+  if (result.items.length > 0) trackMatchingFallback(req.tenant.tenantId, result.fallbackLevel);
+
   return res.json({
     items: result.items.map(buildPublicItem),
     fallbackLevel: result.fallbackLevel,
@@ -111,11 +102,15 @@ function buildMentiFacingMentorItem(m: RankedMentor) {
     // detayı (isVisibilityFaded/isProfileFaded) menti'ye sızmaz, yalnız nihai iki bayrak döner.
     isFaded:    m.isFaded,
     isBookable: m.isBookable,
+    // AJ-66 · KARAR 4: sertifika mahrem değil, herkes görür; ön yüz yalnız true'da rozet gösterir.
+    isCertified: m.isCertified,
   };
 }
 
 const MentorMatchQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional(),
+  // AJ-90: sayfalama — kaçıncı mentörden başlanacağı. Tavan: skorlanabilen aday tavanı.
+  offset: z.coerce.number().int().min(0).max(MAX_MATCH_CANDIDATES).optional(),
 });
 
 // GET /mentis/:mentiId/mentor-matches — menti, kendisine uygun mentörleri uyum skoruyla görür.
@@ -133,10 +128,17 @@ export async function getRankedMentorsForMenti(req: RequestWithTenant, res: Resp
     mentiId,
     mentiTenantId: req.tenant.tenantId,
     limit: parsed.data.limit,
+    offset: parsed.data.offset,
   });
 
   // GÜVENLİK: iç RankedMentor (discScore taşır) DOĞRUDAN dönmez — menti-safe DTO'ya map edilir.
-  return res.json({ items: result.items.map(buildMentiFacingMentorItem) });
+  // AJ-90: total/limit/offset EK alanlardır — yalnız `items` okuyan eski çağıranlar kırılmaz.
+  return res.json({
+    items:  result.items.map(buildMentiFacingMentorItem),
+    total:  result.total,
+    limit:  result.limit,
+    offset: result.offset,
+  });
 }
 
 const OptInSchema = z.object({
@@ -152,7 +154,8 @@ export async function setVisibilityOptIn(req: RequestWithTenant, res: Response) 
   if (!parsed.success) return parsed.response;
 
   const mentor = await prisma.user.findFirst({
-    where: { id: mentorId, tenantId: req.tenant.tenantId, role: 'MENTOR', isActive: true },
+    // AJ-105: rol bu kurumdaki üyelikten (User.role değil).
+    where: { id: mentorId, tenantId: req.tenant.tenantId, isActive: true, ...activeMemberRoleWhere(req.tenant.tenantId, 'MENTOR') },
     select: { id: true },
   });
   if (!mentor) {
@@ -162,35 +165,30 @@ export async function setVisibilityOptIn(req: RequestWithTenant, res: Response) 
   if (mentor.id === parsed.data.mentiId) {
     return res.status(400).json({
       error: 'SELF_MATCH_YASAK',
-      message: 'Mentor kendi kendini eşleştirme listesine ekleyemez.',
+      message: 'Mentör kendini aday listesine ekleyemez.',
     });
   }
 
   // cross-tenant kasıtlı: menti farklı tenant'tan olabilir (shared pool).
-  // canCrossTenantMatch çağrısı hemen ardından izin kontrolünü yapar.
-  const menti = await prisma.user.findUnique({
+  // resolveCrossTenantTarget hemen ardından izin kontrolünü yapar. AJ-103: paylaşım kapısı
+  // rol/aktiflik kontrolünden ÖNCE ve "menti yok" ile AYNI 404'ü verir → paylaşımı kapalı
+  // kurumdaki kişinin durumu sızmaz.
+  // eslint-disable-next-line no-restricted-syntax -- kurumlar arası erişim (paylaşılan havuz), ardından resolveCrossTenantTarget paylaşım iznini zorlar
+  const mentiRow = await prisma.user.findUnique({
     where: { id: parsed.data.mentiId },
-    select: { id: true, role: true, isActive: true, tenantId: true },
+    select: { id: true, isActive: true, tenantId: true, ...ACTIVE_MEMBERSHIP_ROLES_SELECT },
   });
+  const menti = await resolveCrossTenantTarget(mentiRow, req.tenant.tenantId);
   if (!menti) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Menti bulunamadı.' });
   }
 
-  if (menti.role !== 'MENTI' || !menti.isActive) {
+  // AJ-105: rol, kişinin erişimin verildiği kurumdaki (ana kurum — paylaşım izni onun üzerinden)
+  // üyeliğinden okunur; User.role kişi-genel olduğu için başka kurumdaki rolü olabilir.
+  if (roleInTenant(menti.memberships, menti.tenantId) !== 'MENTI' || !menti.isActive) {
     return res.status(400).json({
       error: 'GECERSIZ_ROL',
       message: 'Hedef kullanıcı aktif bir menti değil.',
-    });
-  }
-
-  const crossAllowed = await canCrossTenantMatch({
-    requesterTenantId: req.tenant.tenantId,
-    targetTenantId: menti.tenantId,
-  });
-  if (!crossAllowed) {
-    return res.status(403).json({
-      error: 'SHARED_POOL_KAPALI',
-      message: 'Tenant havuzu paylaşımı kapalı olduğu için bu menti için visibility opt-in verilemez (cross-tenant).',
     });
   }
 

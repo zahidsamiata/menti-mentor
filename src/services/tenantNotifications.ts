@@ -14,10 +14,27 @@
 import { prisma } from '../db.js';
 import { config } from '../config.js';
 import { logger } from './logger.js';
+import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { send as sendEmail } from './emailService.js';
 import { escapeHtml } from './htmlEscape.js';
+import { findTenantAdminUsers } from './membership.js';
 
 export type TenantNotificationKind = 'APPROVED' | 'REJECTED' | 'CORRECTION_REQUESTED';
+
+/**
+ * KARAR-23 (PO, 2026-09-21): kuruma yalnız ONAY ve DÜZELTME e-postası gider; RET e-postası GÖNDERİLMEZ
+ * ("ret maili kırıcı olabilir" — reddedilen kurum durumu yalnız uygulama içinde görür, U-04).
+ * REJECTED şablonu (buildTenantNotification) silinmedi: karar değişirse bu kümeye eklemek yeter.
+ */
+const EMAILED_TENANT_NOTIFICATION_KINDS: ReadonlySet<TenantNotificationKind> = new Set([
+  'APPROVED',
+  'CORRECTION_REQUESTED',
+]);
+
+/** Bu bildirim türü kuruma e-postayla gider mi? (KARAR-23) Saf fonksiyon — test edilebilir. */
+export function isTenantNotificationEmailed(kind: TenantNotificationKind): boolean {
+  return EMAILED_TENANT_NOTIFICATION_KINDS.has(kind);
+}
 
 interface TenantNotificationArgs {
   tenantId: string;
@@ -82,23 +99,24 @@ export function buildTenantNotification(args: {
  * kapalıysa GERÇEK MAİL GİTMEZ, yalnız log'lanır. Non-fatal: hata ana akışı bozmaz.
  */
 export async function notifyTenantVerification(args: TenantNotificationArgs): Promise<void> {
+  // KARAR-23: ret e-postası gönderilmez — bayrak açık olsa bile. Yalnız log (KVKK: adres yok).
+  if (!isTenantNotificationEmailed(args.kind)) {
+    void logger.info('EMAIL', 'Kurum bildirimi e-postayla gönderilmez (KARAR-23).', {
+      tenantId: args.tenantId,
+      kind: args.kind,
+    });
+    return;
+  }
   try {
     // Kurum yöneticisini (ADMIN) + kurum adını bul — tenant-scoped, minimum alan.
-    const tenant = await prisma.tenant.findUnique({
-      where: { id: args.tenantId },
-      select: {
-        name: true,
-        displayName: true,
-        users: {
-          where: { role: 'ADMIN', isActive: true },
-          select: { email: true, fullName: true },
-          orderBy: { createdAt: 'asc' },
-          take: 1,
-        },
-      },
-    });
-
-    const admin = tenant?.users[0];
+    // AJ-105: ilk yönetici = bu kurumun en eski AKTİF ADMIN üyesi (User.role + ana kurum değil).
+    const [tenant, [admin]] = await Promise.all([
+      prisma.tenant.findUnique({
+        where: { id: args.tenantId },
+        select: { name: true, displayName: true },
+      }),
+      findTenantAdminUsers(args.tenantId, USER_CONTACT_SELECT),
+    ]);
     if (!tenant || !admin) {
       void logger.warn('EMAIL', 'Kurum bildirimi: yönetici bulunamadı — atlandı.', {
         tenantId: args.tenantId,

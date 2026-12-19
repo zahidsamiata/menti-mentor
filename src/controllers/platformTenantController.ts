@@ -21,10 +21,14 @@
  */
 
 import type { Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
-import { applyKAnonymity } from '../services/mask.js';
+import { applyKAnonymity, maskDefaultProfileRate } from '../services/mask.js';
 import { maskEmail } from '../services/mask.js';
+import { getMatchingFallbackRate } from '../services/matchingFallbackStats.js';
 import { auditPlatformAction } from '../services/platformAudit.js';
+import { buildPasswordResetUrl, issuePasswordResetToken, RESET_TOKEN_EXPIRY_MINUTES } from '../services/passwordReset.js';
+import { ACTIVE_KVKK_CONSENT_SELECT, hasActiveKvkkConsent } from '../services/consentIndicator.js';
 
 const ROLES = ['ADMIN', 'MENTOR', 'MENTI'] as const;
 const MEETING_STATUSES = [
@@ -39,7 +43,7 @@ const MEETING_STATUSES = [
 type Role = (typeof ROLES)[number];
 type MeetingStatusStr = (typeof MEETING_STATUSES)[number];
 
-const PAGE_SIZE = 50;
+export const PAGE_SIZE = 50;
 
 /** Denetim kaydını veri gönderilmeden ÖNCE yaz (loglanmadan gösterme). Ortak yardımcıya delege eder. */
 async function audit(
@@ -167,7 +171,9 @@ export async function getTenantMembers(req: Request, res: Response) {
       where,
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
-      orderBy: { createdAt: 'asc' },
+      // AJ-119: eşit createdAt'te sıra belirsizdi → offset sayfalamasında sayfa sınırında
+      // üye tekrar eder/kaybolur. İkincil anahtar id (birincil yönle aynı) sırayı tekil kılar.
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: {
         id: true,
         role: true,
@@ -183,7 +189,8 @@ export async function getTenantMembers(req: Request, res: Response) {
             fullName: true,
             email: true,
             discType: true,
-            kvkkConsentAt: true,
+            // AJ-88: rıza durumu Consent tablosundan (aktif ACIK_RIZA) — eski kvkkConsentAt DEĞİL.
+            consents: ACTIVE_KVKK_CONSENT_SELECT,
           },
         },
       },
@@ -201,12 +208,67 @@ export async function getTenantMembers(req: Request, res: Response) {
     certificationStatus: m.certificationStatus,
     isCertified: m.isCertified,
     learningJourneyCompletedAt: m.learningJourneyCompletedAt,
-    hasKvkkConsent: m.user.kvkkConsentAt != null,
+    hasKvkkConsent: hasActiveKvkkConsent(m.user.consents),
   }));
 
   await audit('VIEW_TENANT_MEMBERS', tenantId, req, { role: role ?? 'ALL', page });
 
   return res.json({ total, page, members });
+}
+
+// GET /api/platform/tenants/:id/users/:userId — tek kullanıcı drill-down (F-24/G4-08).
+// Alan kümesi BİLEREK getTenantMembers ile AYNIDIR — platform panelinin bugün zaten üye
+// listesinde gösterdiği kategori dışına çıkılmaz (ör. ham DISC vektörü, mesaj/geri bildirim
+// metni, telefon burada da YOK). Yeni bir PII kategorisi eklenmez.
+export async function getTenantUserDetail(req: Request, res: Response) {
+  const tenantId = req.params['id'] as string;
+  const userId = req.params['userId'] as string;
+  if (!(await requireTenant(tenantId, res))) return;
+
+  // Üyelik tenantId+userId ile filtrelenir: başka kurumun kullanıcısı bu yoldan asla
+  // dönmez (IDOR/kurum sızıntısı yok) — 404, kurum var/yok ile aynı mesaj (enumeration-safe).
+  const membership = await prisma.tenantMembership.findFirst({
+    where: { tenantId, userId, isActive: true },
+    select: {
+      role: true,
+      isActive: true,
+      createdAt: true,
+      certificationStatus: true,
+      isCertified: true,
+      learningJourneyCompletedAt: true,
+      // Yalnızca kimlik + kategorik DISC + KVKK rıza durumu. Ham profil alanları SEÇİLMEZ.
+      user: {
+        select: {
+          id: true,
+          fullName: true,
+          email: true,
+          discType: true,
+          // AJ-88: rıza durumu Consent tablosundan (aktif ACIK_RIZA) — eski kvkkConsentAt DEĞİL.
+          consents: ACTIVE_KVKK_CONSENT_SELECT,
+        },
+      },
+    },
+  });
+
+  if (!membership) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bu kurumda bulunamadı.' });
+  }
+
+  await audit('VIEW_TENANT_USER', tenantId, req, { userId });
+
+  return res.json({
+    id: membership.user.id,
+    fullName: membership.user.fullName,
+    role: membership.role,
+    isActive: membership.isActive,
+    joinedAt: membership.createdAt,
+    emailMasked: maskEmail(membership.user.email), // KVKK: ham e-posta response'a girmez
+    discType: membership.user.discType,
+    certificationStatus: membership.certificationStatus,
+    isCertified: membership.isCertified,
+    learningJourneyCompletedAt: membership.learningJourneyCompletedAt,
+    hasKvkkConsent: hasActiveKvkkConsent(membership.user.consents),
+  });
 }
 
 // GET /api/platform/tenants/:id/meetings?status=&page=
@@ -228,7 +290,8 @@ export async function getTenantMeetings(req: Request, res: Response) {
       where,
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
-      orderBy: { startsAt: 'desc' },
+      // AJ-119: eşit startsAt'te kararlı sayfalama için ikincil anahtar id (birincil yönle aynı).
+      orderBy: [{ startsAt: 'desc' }, { id: 'desc' }],
       select: {
         id: true,
         startsAt: true,
@@ -274,11 +337,69 @@ export async function getTenantAnalytics(req: Request, res: Response) {
     .sort((a, b) => b.count - a.count);
   const suppressedGroups = Object.keys(tally).length - visible.length;
 
+  // AJ-79 (md.111): varsayılana düşen profil oranı. Tanım: aktif üyeliği olup DISC vektörü
+  // HİÇ OLMAYAN (SQL NULL ya da JSON null) kullanıcı. Yalnız varlık filtresiyle SAYILIR — ham vektör
+  // uygulamaya OKUNMAZ (dosya başı KVKK kuralı). Bu yüzden şekli bozuk ya da confidence'ı eksik/0
+  // olan vektör (eşleştirmede `parseDiscVector`/`computeDiscScore` onu da varsayılana düşürür) bu
+  // sayıma GİRMEZ — metrik alt sınırdır.
+  const withoutVector = await prisma.tenantMembership.count({
+    where: { tenantId, isActive: true, user: { discVector: { equals: Prisma.AnyNull } } },
+  });
+  const defaultProfile = maskDefaultProfileRate(withoutVector, memberships.length);
+
+  // AJ-111 (md.111): son 30 günde eşleştirme isteklerinin yüzde kaçı gevşetilmiş kurallarla
+  // (fallbackLevel > 0) sonuçlandı. Kaynak kurum+gün+kademe toplu sayacıdır — kişi yok, k-anonimlik
+  // maskesi gerekmez; az istekte oran yanıltıcı olduğu için `insufficientData` ile gizlenir.
+  const matchingFallback = await getMatchingFallbackRate(tenantId);
+
   await audit('VIEW_TENANT_ANALYTICS', tenantId, req);
 
   return res.json({
     totalWithDisc: visible.reduce((sum, d) => sum + d.count, 0),
     discDistribution: visible,
     suppressedGroups,
+    defaultProfile,
+    matchingFallback,
+  });
+}
+
+// POST /api/platform/tenants/:id/users/:userId/password-reset-link — U-15 (KARAR-84 B).
+// E-posta çalışmadığında şifresini unutan kişi geri giremiyordu. Bağlantıyı YALNIZ platform yöneticisi
+// üretir (router: requirePlatformAdmin) ve kişiye kendisi iletir; kurum yöneticisi ve kullanıcı üretemez.
+// Token, e-posta akışıyla AYNI (services/passwordReset.ts: 60 dk, tek kullanımlık, DB'de yalnız özeti).
+// Her üretim, bağlantı gönderilmeden ÖNCE iz kaydına yazılır (dosya başı AUDIT ilkesi); iz kaydında
+// token/e-posta yok, yalnız hedef kimlikler.
+export async function issueUserPasswordResetLink(req: Request, res: Response) {
+  const tenantId = req.params['id'] as string;
+  const userId = req.params['userId'] as string;
+  if (!(await requireTenant(tenantId, res))) return;
+
+  // getTenantUserDetail ile aynı kapsam: üyelik tenantId+userId ile → başka kurumun kişisi 404.
+  const membership = await prisma.tenantMembership.findFirst({
+    where: { tenantId, userId, isActive: true },
+    select: { user: { select: { id: true, isActive: true, authProvider: true } } },
+  });
+  if (!membership) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bu kurumda bulunamadı.' });
+  }
+  // forgotPassword ile aynı koşul: yalnız aktif, şifreyle giren hesap.
+  if (!membership.user.isActive) {
+    return res.status(409).json({ error: 'HESAP_PASIF', message: 'Hesap aktif değil; sıfırlama bağlantısı üretilemez.' });
+  }
+  if (membership.user.authProvider !== 'LOCAL') {
+    return res.status(409).json({
+      error: 'SOSYAL_GIRIS',
+      message: 'Bu kişi Google/LinkedIn ile giriş yapıyor; şifre sıfırlama gerekmez.',
+    });
+  }
+
+  await audit('ISSUE_PASSWORD_RESET_LINK', tenantId, req, { userId });
+  const rawToken = await issuePasswordResetToken(userId);
+
+  // Bağlantı geçici bir sırdır: ara katmanlarda saklanmasın.
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(201).json({
+    resetUrl: buildPasswordResetUrl(rawToken),
+    expiresInMinutes: RESET_TOKEN_EXPIRY_MINUTES,
   });
 }

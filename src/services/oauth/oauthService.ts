@@ -6,7 +6,8 @@
  *
  * Upsert stratejisi:
  *  1. E-posta + aynı provider → mevcut kullanıcıya giriş yap (profil güncellemesi yok)
- *  2. E-posta + farklı provider → 409 çakışma hatası (hesapları otomatik birleştirme güvenlik riski)
+ *  2. E-posta + farklı provider / LOCAL / pasif hesap → tek tip OAUTH_GIRIS_YAPILAMADI (AJ-30;
+ *     hesapları otomatik birleştirme güvenlik riski, durum ayırt ettirilmez)
  *  3. E-posta yok (yeni kullanıcı) → PENDING onay durumuyla kayıt yap
  *
  * Neden 2. senaryoda otomatik merge yok? Kullanıcı A, B'nin e-postasını bilerek
@@ -16,23 +17,35 @@
 
 import crypto from 'node:crypto';
 import { prisma } from '../../db.js';
-import { verifyInvitationToken } from '../invitationToken.js';
+import { verifyActiveInvitationToken } from '../invitationToken.js';
 import { signToken } from '../../middleware/jwtAuth.js';
+import { isTenantSuspended, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../../middleware/tenantSuspension.js';
 import { sendAdminNewUserNotification } from '../emailService.js';
 import { notifyAdminsPendingUser } from '../notificationService.js';
-import { ensureMembershipSafe } from '../membership.js';
+import { ensureMembershipSafe, findTenantAdminUsers } from '../membership.js';
 import { recordUserActivity } from '../activityService.js';
 import { recordSignupConsent } from '../consentService.js';
 import { hashRefreshToken } from '../refreshToken.js';
 import type { OAuthCallbackResult, OAuthStatePayload, OAuthUserProfile } from './oauthTypes.js';
+import { USER_CONTACT_SELECT } from '../../utils/userSelect.js';
+import { logger } from '../logger.js';
 
 const REFRESH_TOKEN_EXPIRY_DAYS = 7;
+
+/**
+ * AJ-30: mevcut hesapla eşleşmeyen sosyal giriş için tek tip hata kodu + mesaj.
+ * Eski ayrı kodlar (HESAP_PASIF / PROVIDER_CATISMASI) hesabın varlığını ve durumunu
+ * ayırt ettiriyordu; sağlayıcı adı da mesajda yer almaz.
+ */
+export const OAUTH_ACCOUNT_MISMATCH_CODE = 'OAUTH_GIRIS_YAPILAMADI';
+const OAUTH_ACCOUNT_MISMATCH_MESSAGE = 'Bu yöntemle giriş yapılamadı.';
 
 /** Ana giriş noktası: profil + state → access/refresh token çifti */
 export async function handleOAuthCallback(
   profile: OAuthUserProfile,
   state: OAuthStatePayload,
 ): Promise<OAuthCallbackResult> {
+  // eslint-disable-next-line no-restricted-syntax -- bilinçli global e-posta araması: sağlayıcının doğruladığı e-posta tüm kurumlarda tekil; mevcut hesap kendi kurumuyla oturum açar
   const existingUser = await prisma.user.findUnique({
     where: { email: profile.email },
     select: { id: true, tenantId: true, role: true, fullName: true, authProvider: true, isActive: true },
@@ -58,25 +71,11 @@ async function handleExistingUser(
   },
   profile: OAuthUserProfile,
 ): Promise<OAuthCallbackResult> {
-  // Hesap aktif değilse erken çık
-  if (!user.isActive) {
-    throw new OAuthConflictError('HESAP_PASIF', 'Bu hesap devre dışı bırakılmıştır.');
-  }
-
-  // LOCAL şifreli hesaba OAuth ile giriş: güvenlik riski — engelle
-  if (user.authProvider === 'LOCAL') {
-    throw new OAuthConflictError(
-      'PROVIDER_CATISMASI',
-      'Bu e-posta adresi şifre ile kayıtlıdır. Lütfen e-posta/şifre ile giriş yapın.',
-    );
-  }
-
-  // Farklı OAuth provider (ör. Google hesabına LinkedIn ile erişmeye çalışma)
-  if (user.authProvider !== profile.provider) {
-    throw new OAuthConflictError(
-      'PROVIDER_CATISMASI',
-      `Bu e-posta adresi ${user.authProvider} ile kayıtlıdır. Lütfen aynı sağlayıcıyı kullanın.`,
-    );
+  // AJ-30 (IC-06 kalanı): pasif/reddedilmiş hesap, şifreli (LOCAL) hesap ve farklı sağlayıcıyla
+  // açılmış hesap → TEK TİP kod. Dönüş adresindeki ?error= kodu hesabın durumunu/açılış yöntemini
+  // ayırt ettirmez (şifre girişindeki tek tip 401 ile aynı ilke — authController.login).
+  if (!user.isActive || user.authProvider === 'LOCAL' || user.authProvider !== profile.provider) {
+    throw new OAuthConflictError(OAUTH_ACCOUNT_MISMATCH_CODE, OAUTH_ACCOUNT_MISMATCH_MESSAGE);
   }
 
   const { accessToken, refreshToken } = await issueTokenPair(user.id, user.tenantId, user.role, user.fullName);
@@ -91,11 +90,17 @@ async function handleNewUser(
 ): Promise<OAuthCallbackResult> {
   const tenant = await prisma.tenant.findUnique({
     where: { slug: state.tenantSlug },
-    select: { id: true, name: true, displayName: true, verificationStatus: true },
+    select: { id: true, name: true, displayName: true, verificationStatus: true, isActive: true },
   });
 
   if (!tenant) {
     throw new OAuthConflictError('TENANT_BULUNAMADI', 'Kuruluş bulunamadı. Lütfen geçerli bir bağlantı kullanın.');
+  }
+
+  // Y1-B9: form kaydıyla (authController.register) aynı kapı — dondurulmuş / reddedilmiş kuruma
+  // yeni üye alınmaz.
+  if (isTenantSuspended(tenant)) {
+    throw new OAuthConflictError(TENANT_CLOSED_FOR_SIGNUP_BODY.error, TENANT_CLOSED_FOR_SIGNUP_BODY.message);
   }
 
   // Form kaydıyla (authController.register) aynı kapı: incelemedeki kuruma yeni üye kaydı yok.
@@ -108,7 +113,8 @@ async function handleNewUser(
 
   // U-06: geçerli davet token'ı (doğru kurum + doğru rol) → davetli APPROVED; form kaydıyla
   // (authController.register) BİREBİR aynı kural. Token yok / geçersiz / uyuşmuyor → PENDING.
-  const claims = state.inviteToken ? verifyInvitationToken(state.inviteToken) : null;
+  // U-12B: iptal edilmiş bağlantı otomatik onay vermez (form kaydıyla aynı kural).
+  const claims = state.inviteToken ? await verifyActiveInvitationToken(state.inviteToken) : null;
   const approvalStatus: 'PENDING' | 'APPROVED' =
     claims && claims.tenantId === tenant.id && claims.role === state.role ? 'APPROVED' : 'PENDING';
 
@@ -143,7 +149,12 @@ async function handleNewUser(
   // Admin "onaya bak" bildirimi yalnız onay bekleyen kayıtta (form kaydıyla aynı).
   // Arka planda — giriş akışını yavaşlatmamalı.
   if (approvalStatus === 'PENDING') {
-    void notifyAdmins(tenant, newUser.fullName, state.role);
+    // Yakalanmayan ret (ör. DB kilitlenmesi) Node'da süreci düşürür → her zaman yakala.
+    void notifyAdmins(tenant, newUser.fullName, state.role).catch((err) =>
+      void logger.error('SYSTEM', 'OAuth kayıt yönetici bildirimi gönderilemedi', {
+        message: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 
   const { accessToken, refreshToken } = await issueTokenPair(
@@ -164,15 +175,17 @@ async function issueTokenPair(
   role: 'ADMIN' | 'MENTOR' | 'MENTI',
   fullName: string,
 ): Promise<{ accessToken: string; refreshToken: string }> {
-  const accessToken = signToken({ sub: userId, tenantId, role, fullName });
-
   const refreshTokenValue = crypto.randomBytes(64).toString('hex');
   const expiresAt = new Date();
   expiresAt.setDate(expiresAt.getDate() + REFRESH_TOKEN_EXPIRY_DAYS);
 
-  await prisma.refreshToken.create({
+  // AJ-31: önce oturum kaydı, sonra id'sini `sid` olarak taşıyan anahtar (bkz. jwtAuth.ts).
+  const session = await prisma.refreshToken.create({
     data: { token: hashRefreshToken(refreshTokenValue), userId, expiresAt },
+    select: { id: true },
   });
+
+  const accessToken = signToken({ sub: userId, tenantId, role, fullName, sid: session.id });
 
   // Retention: OAuth girişi de bir kimlik-doğrulama aktivitesidir → son aktiviteyi kaydet.
   void recordUserActivity(userId);
@@ -186,10 +199,8 @@ async function notifyAdmins(
   newUserFullName: string,
   role: string,
 ): Promise<void> {
-  const admins = await prisma.user.findMany({
-    where: { tenantId: tenant.id, role: 'ADMIN', isActive: true },
-    select: { email: true, fullName: true },
-  });
+  // AJ-105: alıcılar bu kurumun AKTİF ADMIN üyeleri (User.role + ana kurum değil).
+  const admins = await findTenantAdminUsers(tenant.id, USER_CONTACT_SELECT);
 
   for (const admin of admins) {
     void sendAdminNewUserNotification({

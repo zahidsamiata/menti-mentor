@@ -2,17 +2,38 @@ import { z } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
-import { clearRefreshCookie } from './authController.js';
+import { clearRefreshCookie } from '../utils/authCookies.js';
 import {
   anonymizeUser,
   hardDeleteUser,
   exportUserData,
   isSoleActiveTenantAdmin,
   ACCOUNT_CLOSED_MESSAGE,
+  GdprUserNotFoundError,
 } from '../services/gdprService.js';
 import { validateRequest } from '../middleware/validate.js';
 
 const UserIdSchema = z.object({ id: z.string().min(5) });
+
+// Hedef kullanıcı istek kurumunda yoksa (başka kurumun ID'si ya da hiç yok) jenerik 404 —
+// varlık ifşa edilmez; komşu uçlarla (adminController promote/demote vb.) aynı NOT_FOUND deseni.
+// K5-Y3b: önceden servis fırlatıyor, globalErrorHandler 500 dönüyordu.
+function sendUserNotFound(res: Response) {
+  return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bulunamadı.' });
+}
+
+// Servis çağrısını sarar: GdprUserNotFoundError → 404; diğer hatalar olduğu gibi yukarı çıkar.
+async function withUserNotFound<T>(res: Response, run: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await run();
+  } catch (err) {
+    if (err instanceof GdprUserNotFoundError) {
+      sendUserNotFound(res);
+      return undefined;
+    }
+    throw err;
+  }
+}
 
 // Self-servis hesap kapatmada yanlışlıkla tetiklemeyi önleyen teyit: kullanıcı KENDİ
 // e-postasını yazar. Büyük/küçük harf ve boşluk normalize edilerek karşılaştırılır.
@@ -29,7 +50,8 @@ export async function anonymizeUserHandler(req: RequestWithTenant, res: Response
     return res.status(403).json({ error: 'YETKISIZ', message: 'Yalnızca tenant admin erişebilir.' });
   }
 
-  const result = await anonymizeUser(parsed.data.id, req.tenant.tenantId);
+  const result = await withUserNotFound(res, () => anonymizeUser(parsed.data.id, req.tenant.tenantId));
+  if (!result) return res;
   return res.json({ message: 'Kullanıcı KVKK kapsamında anonimleştirildi.', ...result });
 }
 
@@ -43,7 +65,8 @@ export async function hardDeleteUserHandler(req: RequestWithTenant, res: Respons
     return res.status(403).json({ error: 'YETKISIZ', message: 'Yalnızca tenant admin erişebilir.' });
   }
 
-  const result = await hardDeleteUser(parsed.data.id, req.tenant.tenantId);
+  const result = await withUserNotFound(res, () => hardDeleteUser(parsed.data.id, req.tenant.tenantId));
+  if (!result) return res;
   return res.json({ message: ACCOUNT_CLOSED_MESSAGE, ...result });
 }
 
@@ -59,7 +82,12 @@ export async function exportUserDataHandler(req: RequestWithTenant, res: Respons
     return res.status(403).json({ error: 'YETKISIZ', message: 'Yalnızca kullanıcı kendi verisini veya admin export edebilir.' });
   }
 
-  const result = await exportUserData(parsed.data.id, req.tenant.tenantId);
+  // AJ-124: kişi KENDİ verisini istiyorsa tüm kurum üyelikleri; yönetici başkasınınkini istiyorsa
+  // yalnız bu kurumdaki üyelik (kişinin başka kurumlardaki rol/sertifika bilgisi yöneticiye sızmaz).
+  const result = await withUserNotFound(res, () =>
+    exportUserData(parsed.data.id, req.tenant.tenantId, isSelf ? 'all' : 'requestTenant'),
+  );
+  if (!result) return res;
   return res.json(result);
 }
 
@@ -72,7 +100,11 @@ export async function exportMyDataHandler(req: RequestWithTenant, res: Response)
     return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI', message: 'Bu işlem için giriş yapmalısınız.' });
   }
 
-  const result = await exportUserData(req.auth.userId, req.tenant.tenantId);
+  // AJ-124: kendi isteği → TÜM kurum üyelikleri (KVKK Md.11 erişim hakkı).
+  // Kayıt yine bulunamazsa (ör. hesap kaldırılmış) 500 değil anlamlı 404.
+  const userId = req.auth.userId;
+  const result = await withUserNotFound(res, () => exportUserData(userId, req.tenant.tenantId, 'all'));
+  if (!result) return res;
   return res.json(result);
 }
 

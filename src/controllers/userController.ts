@@ -5,11 +5,20 @@ import { prisma } from '../db.js';
 import { socialUrlSchema } from '../services/socialUrl.js';
 import { sendAdminNewUserNotification } from '../services/emailService.js';
 import { notifyAdminsPendingUser } from '../services/notificationService.js';
-import { ensureMembershipSafe } from '../services/membership.js';
-import { canViewerSeeDiscType } from '../services/discVisibility.js';
+import {
+  ACTIVE_MEMBERSHIP_ROLES_SELECT,
+  activeMemberRoleWhere,
+  ensureMembershipSafe,
+  findTenantAdminUsers,
+  getActiveMembershipRole,
+  roleInTenant,
+} from '../services/membership.js';
+import { canViewerSeeDiscType, toPublicDiscResultCard } from '../services/discVisibility.js';
 import { discLettersFromVector } from '../services/discLetters.js';
-import { applyKAnonymity } from '../services/mask.js';
-import { validateRequest } from '../middleware/validate.js';
+import { applyKAnonymity, summarizeSectorsKAnonymous } from '../services/mask.js';
+import { validateRequest, sendValidationError } from '../middleware/validate.js';
+import { TemperamentResultWriteSchema } from '../services/jsonFieldSchemas.js';
+import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 
 // ─── Security: Tag Poisoning Prevention ───────────────────────────────────────
 // Etiketlerdeki XSS, injection ve kimlik gizleme girişimlerini önler.
@@ -72,7 +81,8 @@ export async function listUsers(req: RequestWithTenant, res: Response) {
     // Admin PENDING'i AYRI endpoint'ten görür (adminListUsers → /api/admin/users); bu endpoint
     // yalnız peer taramasıdır, admin akışını etkilemez.
     approvalStatus: 'APPROVED' as const,
-    ...(role !== undefined && { role }),
+    // AJ-105: rol filtresi bu kurumdaki AKTİF üyelik rolünden (User.role kişi-genel).
+    ...(role !== undefined && activeMemberRoleWhere(req.tenant.tenantId, role)),
     ...(isActive !== undefined && { isActive }),
   };
 
@@ -87,6 +97,7 @@ export async function listUsers(req: RequestWithTenant, res: Response) {
       select: {
         id: true,
         role: true,
+        ...ACTIVE_MEMBERSHIP_ROLES_SELECT,
         fullName: true,
         isActive: true,
         sectorTags: true,
@@ -107,10 +118,14 @@ export async function listUsers(req: RequestWithTenant, res: Response) {
   // Menti→mentör yönünde mentörün DISC tipi response'ta HİÇ dönmez (alan tamamen çıkarılır),
   // yalnızca uyum skoru kalır. Mentör→menti ve admin yönlerinde tip korunur. Merkezi kural:
   // discVisibility.canViewerSeeDiscType. Frontend gizleme ek katmandır; asıl kapatma burada.
+  // AJ-105: hedef rol bu kurumdaki üyelikten; üyelik yoksa null → yalnız ADMIN görür (kısıtlayıcı taraf).
+  // Yanıttaki `role` da kurum-içi roldür (üyelik yoksa eski davranış: User.role).
   const viewerRole = req.auth?.role;
-  const safeItems = items.map((u) => {
-    if (canViewerSeeDiscType(viewerRole, u.role)) return u;
-    const { discType: _hiddenDisc, ...rest } = u;
+  const safeItems = items.map(({ memberships, ...u }) => {
+    const memberRole = roleInTenant(memberships, req.tenant.tenantId);
+    const item = { ...u, role: memberRole ?? u.role };
+    if (canViewerSeeDiscType(viewerRole, memberRole)) return item;
+    const { discType: _hiddenDisc, ...rest } = item;
     return rest;
   });
 
@@ -119,7 +134,7 @@ export async function listUsers(req: RequestWithTenant, res: Response) {
 
 /**
  * GET /api/users/mentor-count — PENDING dahil tüm kimliği doğrulanmış kullanıcılara açık.
- * Yalnızca toplam onaylı mentor sayısını döner — PII yok.
+ * Toplam onaylı mentor sayısı + isimsiz alan dağılımı (Y1-B8, KARAR-101 EK) döner — PII yok.
  * Menti bekleme odası "N mentor profili tespit edildi" için kullanılır.
  * KVKK: mentor isimleri/e-postaları hiç gönderilmez.
  *
@@ -131,15 +146,22 @@ export async function listUsers(req: RequestWithTenant, res: Response) {
 export async function countApprovedMentors(req: RequestWithTenant, res: Response) {
   // P-16: kurum-içi rol/sayım kaynağı TenantMembership.role (CLAUDE.md "Veri Modeli") —
   // User.role değil. Bu kurumda aktif MENTOR üyeliği olan, aktif ve onaylı kullanıcılar sayılır.
-  const rawCount = await prisma.tenantMembership.count({
+  // Y1-B8: alan dağılımı için yalnız `sectorTags` okunur (analitik alan, PII değil — backend CLAUDE.md);
+  // ad/fotoğraf/profil hiç seçilmez.
+  const mentors = await prisma.tenantMembership.findMany({
     where: {
       tenantId: req.tenant.tenantId,
       role:     'MENTOR',
       isActive: true,
       user:     { isActive: true, approvalStatus: 'APPROVED' },
     },
+    select: { user: { select: { sectorTags: true } } },
   });
-  return res.json(applyKAnonymity(rawCount));
+  const total = applyKAnonymity(mentors.length);
+  return res.json({
+    ...total,
+    sectors: summarizeSectorsKAnonymous(mentors.map((m) => m.user.sectorTags), total.suppressed),
+  });
 }
 
 // GET /api/users/:id — profil detayı.
@@ -157,7 +179,7 @@ const USER_PUBLIC_SELECT = {
   isActive: true,
   sectorTags: true,
   discType: true,            // gösterilebilir DISC tipi (rozet) — ham vektör değil
-  discResultCard: true,      // "Aha Anı" kartı (arketip) — public gösterim için tasarlandı
+  discResultCard: true,      // "Aha Anı" kartı (arketip) — peer yanıtında toPublicDiscResultCard ile ham alanlar süzülür (AJ-21)
   skills: true,
   bioSummary: true,
   expertiseDetails: true,
@@ -225,21 +247,28 @@ export async function getUser(req: RequestWithTenant, res: Response) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bulunamadı.' });
   }
 
+  // AJ-105: hedefin rolü bu kurumdaki AKTİF üyelikten (User.role kişi-genel). Üyelik yoksa DISC
+  // kararı kısıtlayıcı tarafa düşer (yalnız ADMIN görür); yanıttaki `role` kurum-içi rol (yoksa User.role).
+  const memberRole = await getActiveMembershipRole(user.id, req.tenant.tenantId);
+  user.role = memberRole ?? user.role;
+
   // KARAR 5: public (self/admin olmayan) bakışta discType + discResultCard bakan-rol/hedef-rol
   // çiftine göre kısıtlanır. Menti→mentör detayında ikisi de response'tan çıkarılır (sızıntı yok).
   // fullAccess yolunda (self/admin) USER_FULL_SELECT zaten hepsini içerir — dokunulmaz.
-  if (!fullAccess && !canViewerSeeDiscType(req.auth?.role, user.role)) {
+  if (!fullAccess && !canViewerSeeDiscType(req.auth?.role, memberRole)) {
     const { discType: _hiddenDisc, discResultCard: _hiddenCard, ...rest } = user;
     return res.json(rest);
   }
 
   // #12: self/admin (fullAccess) → DISC çoklu-harf türetilir (USER_FULL_SELECT'te discVector var).
-  // Peer (mentör→menti) yönünde USER_PUBLIC_SELECT'te vektör yok → discLetters bu turda eklenmez (kapsam dışı).
   if ('discVector' in user) {
     return res.json({ ...user, discLetters: discLettersFromVector(user.discVector) });
   }
 
-  return res.json(user);
+  // AJ-21: peer (ör. mentör→menti) yönünde USER_PUBLIC_SELECT'te üst düzey discVector yok, AMA
+  // eski onboarding kayıtlarında discResultCard içinde ham discVector + rawScores gömülü duruyor.
+  // Kart yalnız arketip alanlarıyla döner; ham psikometri peer'a sızmaz.
+  return res.json({ ...user, discResultCard: toPublicDiscResultCard(user.discResultCard) });
 }
 
 const TIME_COMMITMENT_VALUES = ['AYDA_1', 'AYDA_2_3', 'HAFTADA_1', 'HAFTADA_2_PLUS'] as const;
@@ -267,11 +296,17 @@ const boundedJson = z
     { message: `Alan çok büyük (maksimum ${MAX_JSON_BYTES} karakter).` },
   );
 
+// AJ-95a: temperamentJson psikometrik alan — serbest `boundedJson` yerine mizaç sonucu şeması
+// (strict, `jsonFieldSchemas.ts`). Yapısı bozuk gövde 400 VALIDATION alır, yazım yapılmaz.
+// `null` artık 400: eskiden `z.any()` geçiriyordu ama Prisma nullable Json alanına çıplak `null`
+// kabul etmez (JsonNull ister) → istek zaten 500 ile düşüyordu; alan silme ayrı bir yol değildi.
+const TEMPERAMENT_JSON_INPUT = TemperamentResultWriteSchema.optional();
+
 const UpdateUserSchema = z.object({
   fullName: z.string().min(2).max(200).optional(),
   sectorTags: SECTOR_TAGS_SCHEMA,
   discType: z.enum(['D', 'I', 'S', 'C']).nullable().optional(),
-  temperamentJson: boundedJson,
+  temperamentJson: TEMPERAMENT_JSON_INPUT,
   volunteerHistory: boundedJson,
   pastProjects: boundedJson,
   education: boundedJson,
@@ -328,7 +363,7 @@ const CreateUserSchema = z.object({
   fullName: z.string().min(2).max(200),
   sectorTags: SECTOR_TAGS_SCHEMA,
   discType: z.enum(['D', 'I', 'S', 'C']).optional(),
-  temperamentJson: boundedJson,
+  temperamentJson: TEMPERAMENT_JSON_INPUT,
   timeCommitment: z.enum(TIME_COMMITMENT_VALUES).optional(),
   interactionStyle: z.enum(INTERACTION_STYLE_VALUES).optional(),
   expectationCategories: z
@@ -457,16 +492,16 @@ export async function patchSelfProfile(req: RequestWithTenant, res: Response) {
   }
 
   if (typeof req.body !== 'object' || Array.isArray(req.body)) {
-    return res.status(400).json({ error: 'VALIDATION', message: 'Body bir JSON objesi olmalıdır.' });
+    return sendValidationError(res, 'Body bir JSON objesi olmalıdır.');
   }
 
   // Security: selfProfile bomba koruması — maksimum 50 anahtar, 100 char key
   const bodyKeys = Object.keys(req.body as object);
   if (bodyKeys.length > 50) {
-    return res.status(400).json({ error: 'VALIDATION', message: 'selfProfile en fazla 50 anahtar içerebilir.' });
+    return sendValidationError(res, 'selfProfile en fazla 50 anahtar içerebilir.');
   }
   if (bodyKeys.some((k) => k.length > 100)) {
-    return res.status(400).json({ error: 'VALIDATION', message: 'selfProfile anahtarları en fazla 100 karakter olabilir.' });
+    return sendValidationError(res, 'selfProfile anahtarları en fazla 100 karakter olabilir.');
   }
 
   const existing = (user.selfProfile as Record<string, unknown>) ?? {};
@@ -528,10 +563,8 @@ export async function createUser(req: RequestWithTenant, res: Response) {
   // MENTOR/MENTI kayıtları PENDING başlar — tenant adminlerine bildirim gönder
   if (user.role === 'MENTOR' || user.role === 'MENTI') {
     const [admins, tenantRecord] = await Promise.all([
-      prisma.user.findMany({
-        where: { tenantId: req.tenant.tenantId, role: 'ADMIN', isActive: true },
-        select: { email: true, fullName: true },
-      }),
+      // AJ-105: alıcılar bu kurumun AKTİF ADMIN üyeleri (User.role + ana kurum değil).
+      findTenantAdminUsers(req.tenant.tenantId, USER_CONTACT_SELECT),
       prisma.tenant.findUnique({
         where: { id: req.tenant.tenantId },
         select: { name: true },

@@ -3,6 +3,7 @@ import { requireTenant } from '../middleware/tenant.js';
 import { requireRole } from '../middleware/authorize.js';
 import {
   getKpiDashboard,
+  exportKpiReport,
   adminListUsers,
   adminListMatches,
   adminListCertResults,
@@ -22,6 +23,8 @@ import {
   listAdmins,
   promoteToAdmin,
   demoteFromAdmin,
+  changeMemberRole,
+  getRoleHistory,
   getHealthMetrics,
   nudgeUser,
 } from '../controllers/adminController.js';
@@ -41,6 +44,8 @@ router.use(requireRole('ADMIN'));
 
 // ─── KPI & Raporlama ──────────────────────────────────────────────────────────
 router.get('/kpi', getKpiDashboard as unknown as RequestHandler);
+// F-18: aynı toplu KPI'lar CSV olarak (Excel uyumlu) — kişi düzeyinde veri yok
+router.get('/kpi/export', exportKpiReport as unknown as RequestHandler);
 // "Kimse kaynıyor mu" — mentörsüz menti / ölü eşleşme / pasif üye + arz-talep dengesi (drill-down)
 router.get('/health-metrics', getHealthMetrics as unknown as RequestHandler);
 
@@ -88,5 +93,9 @@ router.patch('/reports/:id', reviewTenantReport as unknown as RequestHandler);
 router.get('/managers', listAdmins as unknown as RequestHandler);
 router.post('/users/:id/promote-admin', promoteToAdmin as unknown as RequestHandler);
 router.post('/users/:id/demote-admin', demoteFromAdmin as unknown as RequestHandler);
+// U-13 (KARAR-83 A): MENTOR↔MENTI rol değiştirme — yönetici (router.use requireRole('ADMIN')).
+router.post('/users/:id/role', changeMemberRole as unknown as RequestHandler);
+// U-13C (KARAR-83 C): üyenin rol tarihçesi — yönetici.
+router.get('/users/:id/role-history', getRoleHistory as unknown as RequestHandler);
 
 export default router;

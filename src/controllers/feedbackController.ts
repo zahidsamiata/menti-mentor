@@ -6,6 +6,8 @@ import { sendFeedbackReminderEmail } from '../services/emailService.js';
 import { persistMentorQualityMultiplier } from '../services/scoring.js';
 import { logger } from '../services/logger.js';
 import { validateRequest } from '../middleware/validate.js';
+import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
+import { activeMemberRoleWhere } from '../services/membership.js';
 
 const FeedbackSchema = z.object({
   // Menti → Mentor (1-5)
@@ -152,6 +154,7 @@ export async function submitFeedback(req: RequestWithTenant, res: Response) {
 export async function getMeetingFeedback(req: RequestWithTenant, res: Response) {
   const meetingId = req.params['meetingId'] as string;
 
+  // eslint-disable-next-line no-restricted-syntax -- hemen ardından feedback.meeting.tenantId istek kurumuyla eşleşmezse 404 döner (kurum kontrolü elle)
   const feedback = await prisma.feedback.findUnique({
     where: { meetingId },
     include: {
@@ -204,7 +207,8 @@ export async function clearOrientationLock(req: RequestWithTenant, res: Response
   const userId = req.params['userId'] as string;
 
   const user = await prisma.user.findFirst({
-    where: { id: userId, tenantId: req.tenant.tenantId, role: 'MENTI' },
+    // AJ-105: "menti mi" bu kurumdaki üyelikten (User.role değil).
+    where: { id: userId, tenantId: req.tenant.tenantId, ...activeMemberRoleWhere(req.tenant.tenantId, 'MENTI') },
     select: { id: true, fullName: true, needsOrientation: true },
   });
   if (!user) return res.status(404).json({ error: 'NOT_FOUND', message: 'Menti bulunamadı.' });
@@ -240,8 +244,8 @@ export async function sendPendingFeedbackReminders(req: RequestWithTenant, res: 
   const pendingMeetings = await prisma.meeting.findMany({
     where: { tenantId: req.tenant.tenantId, status: 'COMPLETED', hasFeedback: false },
     include: {
-      mentor: { select: { fullName: true, email: true } },
-      menti: { select: { fullName: true, email: true } },
+      mentor: { select: USER_CONTACT_SELECT },
+      menti: { select: USER_CONTACT_SELECT },
     },
   });
 

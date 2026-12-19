@@ -73,3 +73,133 @@ export function applyKAnonymity(rawCount: number): KAnonymousCount {
   }
   return { count: rawCount, suppressed: false };
 }
+
+/** Y1-B8: isimsiz mentör özetinde gösterilecek en çok alan sayısı. */
+export const MENTOR_PREVIEW_MAX_SECTORS = 5;
+
+export interface SectorCount {
+  sector: string;
+  count: number;
+}
+
+/**
+ * Y1-B8 (KARAR-101 EK): onay bekleyen kişiye mentörlerin İSİMSİZ alan dağılımı
+ * ("4'ü yazılım, 3'ü pazarlama"). Her alan ayrı bir gruptur → her biri k-anonimlik eşiğine tabidir:
+ * eşiğin altındaki alan HİÇ listelenmez (adı da sayısı da). Toplam eşik altındaysa liste boş döner.
+ * Bir mentör birden çok alanda sayılabilir (etiketler çoklu). Saf fonksiyon.
+ */
+export function summarizeSectorsKAnonymous(
+  sectorTagsPerMentor: ReadonlyArray<ReadonlyArray<string>>,
+  totalSuppressed: boolean,
+): SectorCount[] {
+  if (totalSuppressed) return [];
+  const counts = new Map<string, number>();
+  for (const tags of sectorTagsPerMentor) {
+    for (const tag of new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean))) {
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .filter(([, count]) => count >= K_ANONYMITY_THRESHOLD)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'tr'))
+    .slice(0, MENTOR_PREVIEW_MAX_SECTORS)
+    .map(([sector, count]) => ({ sector, count }));
+}
+
+/** Bir NPS örneği: ortalama + yanıt sayısı. `suppressed` yalnız zaten maskelenmiş kayıtta bulunur. */
+export interface NpsSample {
+  avgNps: number | null;
+  sampleSize: number;
+  suppressed?: boolean;
+}
+
+/**
+ * `maskNpsSample` dönüşü — dışarı (API yanıtı, e-posta, kayıtlı öneri) çıkan tek NPS biçimi.
+ * `minSampleSize` = K_ANONYMITY_THRESHOLD; ekran "gizli (<N yanıt)" metnini sabitten kurabilsin diye.
+ */
+export interface MaskedNpsSample {
+  avgNps: number | null;
+  sampleSize: number;
+  suppressed: boolean;
+  minSampleSize: number;
+}
+
+/**
+ * AJ-69 (V-05 kalanı): NPS ortalamasını k-anonimlik eşiğine göre gösterime hazırlar.
+ * Eşiğin altındaki yanıta dayanan ortalama DÖNMEZ (null) ve yanıt sayısı 0'a indirgenir —
+ * küçük kurumda 1-2 kişinin puanı ortalamadan okunmasın. `kpiReport.service.ts` ile aynı kural.
+ *
+ * - Hiç yanıt yoksa gizlenecek veri yoktur → `suppressed: false` (ekran "yetersiz veri" der).
+ * - Zaten maskelenmiş kayıt (`suppressed: true`) yeniden maskelenince gizli kalır — sayısı 0 olsa da
+ *   "veri yok"a dönüşmez (kayıtlı öneri okuma anında tekrar maskelenir).
+ *
+ * Saf fonksiyon — birim testi: `tests/algorithm-tuner-nps-scale.unit.test.ts`.
+ */
+export function maskNpsSample(sample: NpsSample): MaskedNpsSample {
+  const hidden: MaskedNpsSample = {
+    avgNps: null,
+    sampleSize: 0,
+    suppressed: true,
+    minSampleSize: K_ANONYMITY_THRESHOLD,
+  };
+  if (sample.suppressed === true) return hidden;
+  if (sample.sampleSize <= 0) {
+    return { avgNps: null, sampleSize: 0, suppressed: false, minSampleSize: K_ANONYMITY_THRESHOLD };
+  }
+  const safeCount = applyKAnonymity(sample.sampleSize);
+  if (safeCount.suppressed) return hidden;
+  return {
+    avgNps: sample.avgNps,
+    sampleSize: safeCount.count,
+    suppressed: false,
+    minSampleSize: K_ANONYMITY_THRESHOLD,
+  };
+}
+
+/** Gizlenmiş NPS ortalamasının kullanıcıya görünen metni (e-posta). Eşik sabitten gelir. */
+export const NPS_HIDDEN_LABEL = `gizli (<${K_ANONYMITY_THRESHOLD} yanıt)`;
+
+/**
+ * NPS örneğini metne çevirir — ÖNCE maskeler (çağıran ham veri verse bile ortalama sızmaz).
+ * Veri yoksa `emptyLabel`, eşik altıysa NPS_HIDDEN_LABEL, değilse ortalama.
+ */
+export function formatNpsSample(sample: NpsSample, emptyLabel = 'Yetersiz veri'): string {
+  const masked = maskNpsSample(sample);
+  if (masked.suppressed) return NPS_HIDDEN_LABEL;
+  return masked.avgNps === null ? emptyLabel : String(masked.avgNps);
+}
+
+/**
+ * `maskDefaultProfileRate` dönüşü — platform kurum analizindeki "varsayılana düşen profil" metriği.
+ * `minGroupSize` = K_ANONYMITY_THRESHOLD; ekran "gizli (<N üye)" metnini sabitten kurabilsin diye.
+ */
+export interface DefaultProfileRate {
+  withoutVector: number;
+  activeMembers: number;
+  ratePercent: number | null;
+  suppressed: boolean;
+  minGroupSize: number;
+}
+
+/**
+ * AJ-79 (md.111 / G2-06): kurumun aktif üyelerinden DISC vektörü OLMAYANLARIN oranı.
+ * Vektörü olmayan menti eşleştirmede vektör skoru yerine sınıflı matrise ya da nötr 50'ye düşer
+ * (`scoring.ts` `computeDiscScore`) — bu oran "kaç profil varsayılana düşüyor" izleme metriğidir.
+ *
+ * k-anonimlik: grup = kurumun aktif üyeleri. Grup eşiğin altındaysa sayılar 0'a, oran null'a
+ * indirgenir — 1-2 kişilik kurumda oran tek tek kişilerin durumunu söylerdi.
+ * Hiç üye yoksa gizlenecek veri yoktur → `suppressed: false`, oran null (ekran "veri yok" der).
+ *
+ * Saf fonksiyon — birim testi: `tests/default-profile-rate.unit.test.ts`.
+ */
+export function maskDefaultProfileRate(withoutVector: number, activeMembers: number): DefaultProfileRate {
+  if (activeMembers <= 0) {
+    return { withoutVector: 0, activeMembers: 0, ratePercent: null, suppressed: false, minGroupSize: K_ANONYMITY_THRESHOLD };
+  }
+  if (applyKAnonymity(activeMembers).suppressed) {
+    return { withoutVector: 0, activeMembers: 0, ratePercent: null, suppressed: true, minGroupSize: K_ANONYMITY_THRESHOLD };
+  }
+  // Tek ondalık yeterli (kurum ölçeğinde %0,1 hassasiyet).
+  const ratePercent = Math.round((withoutVector / activeMembers) * 1000) / 10;
+  return { withoutVector, activeMembers, ratePercent, suppressed: false, minGroupSize: K_ANONYMITY_THRESHOLD };
+}

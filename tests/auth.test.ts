@@ -7,11 +7,21 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import jwt from 'jsonwebtoken';
-import { agent, loginAs, type TestAgent } from './helpers/request.js';
+import { agent, loginAs, tenantHeaders, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant, createUser } from './helpers/factories.js';
 import { config } from '../src/config.js';
+import { __resetAccessTokenRevocationForTests } from '../src/services/accessTokenRevocation.js';
 import type { Tenant } from '@prisma/client';
+
+/**
+ * AJ-112: kayıt yanıtı kullanıcı nesnesi taşımaz (kayıtlı/kayıtsız e-posta aynı gövde) →
+ * onay durumu yanıttan değil DB'den okunur.
+ */
+async function approvalStatusOf(email: string): Promise<string | undefined> {
+  const u = await testPrisma.user.findUnique({ where: { email }, select: { approvalStatus: true } });
+  return u?.approvalStatus;
+}
 
 /** Geçerli davet token'ı üret (createInvitation ile BİREBİR aynı imza: type='invitation'). */
 function signInvite(tenantId: string, role: 'MENTOR' | 'MENTI'): string {
@@ -43,14 +53,15 @@ describe('Auth: Register', () => {
       })
       .expect(201);
 
-    expect(res.body.user.approvalStatus).toBe('PENDING');
-    expect(res.body.user.email).toBe('newuser@test.local');
+    // AJ-112: yanıt yalnız mesaj taşır (kişiye özgü veri yok); kullanıcı DB'de oluşmuş ve PENDING.
+    expect(Object.keys(res.body)).toEqual(['message']);
+    expect(await approvalStatusOf('newuser@test.local')).toBe('PENDING');
   });
 
   // GÜVENLİK İYİLEŞTİRMESİ (PO 2026-09-01, Seçenek A): geçerli davet token'ı = onay → APPROVED.
   // Kurum yöneticisi token'ı üretip kime verdiğini biliyor; ikinci admin onayı mükerrer.
   it('geçerli davet token\'ı ile → 201 + kullanıcı APPROVED', async () => {
-    const res = await http
+    await http
       .post('/api/auth/register')
       .send({
         email: 'davetli@test.local',
@@ -63,12 +74,12 @@ describe('Auth: Register', () => {
       })
       .expect(201);
 
-    expect(res.body.user.approvalStatus).toBe('APPROVED');
+    expect(await approvalStatusOf('davetli@test.local')).toBe('APPROVED');
   });
 
   // Sahte/geçersiz token onay KAZANDIRMAZ → PENDING (kayıt reddedilmez, admin onaylar).
   it('sahte/geçersiz davet token\'ı ile → 201 + PENDING (onay kazandırmaz)', async () => {
-    const res = await http
+    await http
       .post('/api/auth/register')
       .send({
         email: 'sahte@test.local',
@@ -81,12 +92,12 @@ describe('Auth: Register', () => {
       })
       .expect(201);
 
-    expect(res.body.user.approvalStatus).toBe('PENDING');
+    expect(await approvalStatusOf('sahte@test.local')).toBe('PENDING');
   });
 
   // Token GEÇERLİ ama rol/tenant UYUŞMUYOR → PENDING (başka kuruma/role ait token onay taşımaz).
   it('davet token\'ı rol/tenant uyuşmuyorsa → 201 + PENDING', async () => {
-    const res = await http
+    await http
       .post('/api/auth/register')
       .send({
         email: 'uyusmaz@test.local',
@@ -99,7 +110,7 @@ describe('Auth: Register', () => {
       })
       .expect(201);
 
-    expect(res.body.user.approvalStatus).toBe('PENDING');
+    expect(await approvalStatusOf('uyusmaz@test.local')).toBe('PENDING');
   });
 
   it('geçersiz e-posta ile 400 döner', async () => {
@@ -124,9 +135,14 @@ describe('Auth: Register', () => {
       .post('/api/auth/register')
       .send({ email: user.email, password: 'Test1234!', fullName: 'Tekrar', role: 'MENTI', tenantSlug: tenant.slug, kvkkConsent: true })
       .expect(201);
-    // Kayıtlı ve kayıtsız e-posta için aynı status + aynı mesaj yapısı
+    // Kayıtlı ve kayıtsız e-posta için aynı status + AYNI gövde (AJ-112: `user` alanı hiçbir dalda yok)
+    const fresh = await http
+      .post('/api/auth/register')
+      .send({ email: 'kayitsiz-aj112@test.local', password: 'Test1234!', fullName: 'Yeni', role: 'MENTI', tenantSlug: tenant.slug, kvkkConsent: true })
+      .expect(201);
     expect(res.body.message).toBeDefined();
-    expect(res.body.user).toBeNull();
+    expect(res.body).toEqual(fresh.body);
+    expect(res.body).not.toHaveProperty('user');
   });
 
   it('geçersiz tenant slug ile 400 döner', async () => {
@@ -278,6 +294,127 @@ describe('Auth: Logout', () => {
     const freshAgent = agent();
     await freshAgent.post('/api/auth/logout').expect(204);
   });
+
+  // AJ-03 — çıkış yalnız refresh token'ı değil, o oturumun erişim (access) anahtarını da
+  // anında geçersiz kılar (önceden anahtar ömrü — config.jwt.expiresIn — dolana kadar geçerli
+  // kalıyordu).
+  it('AJ-03: logout sonrası aynı erişim anahtarı korumalı uçta 401 döner', async () => {
+    const user = await createUser({ tenantId: tenant.id });
+    const { accessToken } = await loginAs(http, user.email, user.rawPassword);
+
+    // Anahtar logout'tan ÖNCE geçerli.
+    await http.get('/api/auth/me').set(tenantHeaders(tenant.id, accessToken)).expect(200);
+
+    await http
+      .post('/api/auth/logout')
+      .set(tenantHeaders(tenant.id, accessToken))
+      .expect(204);
+
+    const res = await http.get('/api/auth/me').set(tenantHeaders(tenant.id, accessToken));
+    expect(res.status).toBe(401);
+  });
+
+  it('AJ-03 negatif: bir kullanıcının logout\'u başka kullanıcının erişim anahtarını etkilemez', async () => {
+    const userA = await createUser({ tenantId: tenant.id });
+    const userB = await createUser({ tenantId: tenant.id });
+
+    const httpA = agent();
+    const { accessToken: tokenA } = await loginAs(httpA, userA.email, userA.rawPassword);
+    const httpB = agent();
+    const { accessToken: tokenB } = await loginAs(httpB, userB.email, userB.rawPassword);
+
+    await httpA
+      .post('/api/auth/logout')
+      .set(tenantHeaders(tenant.id, tokenA))
+      .expect(204);
+
+    // A'nın anahtarı artık geçersiz…
+    const resA = await httpA.get('/api/auth/me').set(tenantHeaders(tenant.id, tokenA));
+    expect(resA.status).toBe(401);
+
+    // …ama B'nin anahtarı hâlâ geçerli — iptal listesi kullanıcıya özgüdür, çapraz etkilemez.
+    await httpB.get('/api/auth/me').set(tenantHeaders(tenant.id, tokenB)).expect(200);
+  });
+
+  it('AJ-03: logout sonrası yenileme (refresh) anahtarı da geçersiz kalır (mevcut davranış korunur)', async () => {
+    const user = await createUser({ tenantId: tenant.id });
+    const { accessToken } = await loginAs(http, user.email, user.rawPassword);
+
+    await http
+      .post('/api/auth/logout')
+      .set(tenantHeaders(tenant.id, accessToken))
+      .expect(204);
+
+    await http.post('/api/auth/refresh').expect(401);
+  });
+
+  // AJ-31 — AJ-03'ün bellek-içi iptal listesi sunucu yeniden başlayınca sıfırlanıyordu; çıkış yapılmış
+  // anahtar süresi dolana kadar yeniden geçerli oluyordu. Artık anahtar oturum kaydına (sid →
+  // RefreshToken.id) bağlı; kayıt çıkışta silinir. `__resetAccessTokenRevocationForTests` =
+  // yeniden başlatma benzetimi (bellek listesi boşalır, DB kalır).
+  it('AJ-31 negatif: logout + yeniden başlatma (bellek listesi sıfır) → eski erişim anahtarı yine 401', async () => {
+    const user = await createUser({ tenantId: tenant.id });
+    const { accessToken } = await loginAs(http, user.email, user.rawPassword);
+    await http.get('/api/auth/me').set(tenantHeaders(tenant.id, accessToken)).expect(200);
+
+    await http.post('/api/auth/logout').set(tenantHeaders(tenant.id, accessToken)).expect(204);
+    __resetAccessTokenRevocationForTests();
+
+    const res = await http.get('/api/auth/me').set(tenantHeaders(tenant.id, accessToken));
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe('OTURUM_SONLANDI');
+  });
+
+  it('AJ-31: yenileme oturum kimliğini korur — yenileme öncesi ve sonrası anahtarlar çıkışta birlikte düşer', async () => {
+    const user = await createUser({ tenantId: tenant.id });
+    const { accessToken: beforeRefresh } = await loginAs(http, user.email, user.rawPassword);
+    const rowBefore = await testPrisma.refreshToken.findFirstOrThrow({ where: { userId: user.id } });
+
+    const refreshed = await http.post('/api/auth/refresh').expect(200);
+    const afterRefresh = (refreshed.body as { accessToken: string }).accessToken;
+    const rowsAfter = await testPrisma.refreshToken.findMany({ where: { userId: user.id } });
+    expect(rowsAfter).toHaveLength(1);
+    expect(rowsAfter[0].id).toBe(rowBefore.id);          // oturum kimliği sabit
+    expect(rowsAfter[0].token).not.toBe(rowBefore.token); // değer döndü (replay önlemi korunur)
+
+    // Yenileme öncesi anahtar hâlâ geçerli (ömrü dolana kadar) — rotasyon oturumu kapatmaz.
+    await http.get('/api/auth/me').set(tenantHeaders(tenant.id, beforeRefresh)).expect(200);
+
+    await http.post('/api/auth/logout').set(tenantHeaders(tenant.id, afterRefresh)).expect(204);
+    __resetAccessTokenRevocationForTests();
+
+    expect((await http.get('/api/auth/me').set(tenantHeaders(tenant.id, beforeRefresh))).status).toBe(401);
+    expect((await http.get('/api/auth/me').set(tenantHeaders(tenant.id, afterRefresh))).status).toBe(401);
+  });
+
+  it('AJ-31: çerezsiz (yalnız Authorization) çıkış da oturumu kalıcı kapatır', async () => {
+    const user = await createUser({ tenantId: tenant.id });
+    const { accessToken } = await loginAs(http, user.email, user.rawPassword);
+
+    await agent().post('/api/auth/logout').set(tenantHeaders(tenant.id, accessToken)).expect(204);
+    expect(await testPrisma.refreshToken.count({ where: { userId: user.id } })).toBe(0);
+    __resetAccessTokenRevocationForTests();
+
+    expect((await http.get('/api/auth/me').set(tenantHeaders(tenant.id, accessToken))).status).toBe(401);
+  });
+
+  it('AJ-31 negatif: bir oturumun çıkışı aynı kullanıcının diğer cihazını ve başka kullanıcıyı etkilemez', async () => {
+    const userA = await createUser({ tenantId: tenant.id });
+    const userB = await createUser({ tenantId: tenant.id });
+    const phone = agent();
+    const laptop = agent();
+    const httpB = agent();
+    const { accessToken: phoneToken } = await loginAs(phone, userA.email, userA.rawPassword);
+    const { accessToken: laptopToken } = await loginAs(laptop, userA.email, userA.rawPassword);
+    const { accessToken: tokenB } = await loginAs(httpB, userB.email, userB.rawPassword);
+
+    await phone.post('/api/auth/logout').set(tenantHeaders(tenant.id, phoneToken)).expect(204);
+    __resetAccessTokenRevocationForTests();
+
+    expect((await phone.get('/api/auth/me').set(tenantHeaders(tenant.id, phoneToken))).status).toBe(401);
+    await laptop.get('/api/auth/me').set(tenantHeaders(tenant.id, laptopToken)).expect(200);
+    await httpB.get('/api/auth/me').set(tenantHeaders(tenant.id, tokenB)).expect(200);
+  });
 });
 
 describe('Auth: Onay Durumu Güvenlik Koruması', () => {
@@ -290,7 +427,9 @@ describe('Auth: Onay Durumu Güvenlik Koruması', () => {
     tenant = await createTenant();
   });
 
-  it('PENDING kullanıcı login olmaya çalışırken 403 Forbidden döner', async () => {
+  // Y1-B8 (KARAR-101 B genişletilmiş): onay bekleyen kişi giriş yapar; kapalı uçlar requireTenant 4c'de
+  // (tests/y1b8-onay-kapisi.test.ts). Önceki davranış: 403 HESAP_ONAY_BEKLENIYOR, token yok.
+  it('PENDING kullanıcı doğru şifreyle giriş yapar (200, approvalStatus PENDING)', async () => {
     const pendingUser = await createUser({
       tenantId: tenant.id,
       role: 'MENTI',
@@ -300,11 +439,47 @@ describe('Auth: Onay Durumu Güvenlik Koruması', () => {
     const res = await http
       .post('/api/auth/login')
       .send({ email: pendingUser.email, password: pendingUser.rawPassword })
-      .expect(403);
+      .expect(200);
 
-    expect(res.body.error).toBe('HESAP_ONAY_BEKLENIYOR');
-    expect(res.body).not.toHaveProperty('accessToken');
+    expect(typeof res.body.accessToken).toBe('string');
+    expect(res.body.user.approvalStatus).toBe('PENDING');
     expect(res.body).not.toHaveProperty('refreshToken');
+  });
+
+  it('IC-08: düzeltme notu olan PENDING kullanıcı doğru şifreyle notu görür', async () => {
+    const pendingUser = await createUser({ tenantId: tenant.id, role: 'MENTI', approvalStatus: 'PENDING' });
+    await testPrisma.user.update({
+      where: { id: pendingUser.id },
+      data: { rejectionReason: 'Profil fotoğrafını ve kısa tanıtımını ekleyin.' },
+    });
+
+    const res = await http
+      .post('/api/auth/login')
+      .send({ email: pendingUser.email, password: pendingUser.rawPassword })
+      .expect(200);
+
+    expect(res.body.user.correctionNote).toBe('Profil fotoğrafını ve kısa tanıtımını ekleyin.');
+  });
+
+  it('IC-08: notu olmayan PENDING kullanıcıda correctionNote null', async () => {
+    const pendingUser = await createUser({ tenantId: tenant.id, role: 'MENTI', approvalStatus: 'PENDING' });
+    const res = await http
+      .post('/api/auth/login')
+      .send({ email: pendingUser.email, password: pendingUser.rawPassword })
+      .expect(200);
+    expect(res.body.user.correctionNote).toBeNull();
+  });
+
+  it('IC-08 NEGATİF: yanlış şifreyle düzeltme notu SIZMAZ (generic 401)', async () => {
+    const pendingUser = await createUser({ tenantId: tenant.id, role: 'MENTI', approvalStatus: 'PENDING' });
+    await testPrisma.user.update({ where: { id: pendingUser.id }, data: { rejectionReason: 'GIZLI-NOT-XYZ' } });
+    const res = await http
+      .post('/api/auth/login')
+      .send({ email: pendingUser.email, password: 'YanlisSifre99!' })
+      .expect(401);
+    expect(res.body.error).toBe('KIMLIK_DOGRULANMADI');
+    expect(res.body).not.toHaveProperty('correctionNote');
+    expect(JSON.stringify(res.body)).not.toContain('GIZLI-NOT-XYZ');
   });
 
   it('REJECTED kullanıcı login olmaya çalışırken 403 Forbidden döner', async () => {

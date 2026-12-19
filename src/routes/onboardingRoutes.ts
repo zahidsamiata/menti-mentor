@@ -1,6 +1,7 @@
 import { Router, type RequestHandler } from 'express';
 import { requireTenant } from '../middleware/tenant.js';
 import { requireAuth } from '../middleware/authorize.js';
+import { quarantined } from '../middleware/quarantine.js';
 import {
   completeProfile,
   submitDiscTest,
@@ -8,8 +9,16 @@ import {
   updateSocialProfile,
   submitMatchingPreferences,
 } from '../controllers/onboardingController.js';
+import cspReportRoutes from './cspReportRoutes.js';
 
 const router = Router();
+
+// ─── CSP ihlal raporu (PUBLIC — tarayıcı oturumsuz gönderir; AJ-52) ──────────
+// POST /api/csp-reports. Neden burada: bu router server.ts'te `/api` altına, genel `/api` oran
+// sınırının ARKASINDA bağlı; server.ts bu turda dokunulmaz olduğu için uç yeni bir mount yerine
+// buradan sunulur. `requireTenant`'tan ÖNCE bağlanmalı (tarayıcı X-Tenant-Id / kimlik göndermez);
+// uç her isteği kendisi sonlandırır (204/429), aşağıdaki tenant/kimlik zincirine düşmez.
+router.use('/csp-reports', cspReportRoutes);
 
 // Tüm onboarding endpoint'leri tenant izolasyonu + kimlik doğrulaması gerektirir.
 router.use(requireTenant as unknown as RequestHandler);
@@ -38,9 +47,12 @@ router.post(
   submitDiscTest as unknown as RequestHandler,
 );
 
+// E-4 KARANTİNA (KARAR-11 A): ikame `PATCH /api/users/me/profile` (aynı linkedinUrl/instagramUrl
+// doğrulaması; ön yüz profil sayfası bunu kullanıyor). Arşiv: çatı `docs/arsiv/silinenler-2026-09-10.md`.
 router.patch(
   '/users/me/social',
   requireAuth(),
+  quarantined('users-me-social'),
   updateSocialProfile as unknown as RequestHandler,
 );
 
