@@ -278,17 +278,12 @@ const EXPECTATION_CATEGORIES = [
   'SEKTOR_TANIMA',
 ] as const;
 
-const TIME_COMMITMENTS = ['AYDA_1', 'AYDA_2_3', 'HAFTADA_1', 'HAFTADA_2_PLUS'] as const;
-const INTERACTION_STYLES = ['GOREV_BAZLI', 'SOHBET_BAZLI'] as const;
-
 const CompleteProfileSchema = z.object({
   sector:                SECTOR_TAG_SCHEMA,
   skills:                z.array(z.string().min(1).max(100)).max(30).default([]),
   experienceYears:       z.number().int().min(0).max(60),
   // Rol-spesifik alanlar (opsiyonel — menti ve mentor akışları bu endpoint'i paylaşır)
   expectationCategories: z.array(z.enum(EXPECTATION_CATEGORIES)).max(6).optional(),
-  timeCommitment:        z.enum(TIME_COMMITMENTS).optional(),
-  interactionStyle:      z.enum(INTERACTION_STYLES).optional(),
   // ── UserProfile skorlama alanları için opsiyonel veri toplama (Aşama 1) ──────
   // Ham diziler kabul edilir; kalıcılaştırmadan önce sanitizeTags ile temizlenir.
   goals:                 z.array(z.string().max(100)).max(30).optional(), // → goalTags (Analytical)
@@ -309,7 +304,7 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
   if (!parsed.success) return parsed.response;
 
   const {
-    sector, skills, experienceYears, expectationCategories, timeCommitment, interactionStyle,
+    sector, skills, experienceYears, expectationCategories,
     goals, schools, companies, communities,
   } = parsed.data;
 
@@ -337,8 +332,6 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
       selfProfile: updatedSelf,
       // Rol-spesifik alanlar: yalnızca gönderilmişse güncelle
       ...(expectationCategories !== undefined && { expectationCategories }),
-      ...(timeCommitment        !== undefined && { timeCommitment        }),
-      ...(interactionStyle      !== undefined && { interactionStyle      }),
     },
     select: {
       id:                    true,
@@ -347,8 +340,6 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
       skills:                true,
       selfProfile:           true,
       expectationCategories: true,
-      timeCommitment:        true,
-      interactionStyle:      true,
       updatedAt:             true,
     },
   });

@@ -32,8 +32,6 @@ vi.mock('../src/db.js', () => ({
         sectorTags: ['teknoloji'],
         discType: 'C',
         discVector: profileVector,
-        timeCommitment: null,
-        interactionStyle: null,
         expectationCategories: [],
       })),
       findMany: vi.fn(async (args: { where: { id: { gt?: string } } }) =>
@@ -90,8 +88,6 @@ function person(id: string, discType: string, sectorTags: string[], discVector: 
     discVector,
     skills: [],
     avatarUrl: null,
-    timeCommitment: null,
-    interactionStyle: null,
     expectationCategories: [],
     mentorVisibilityEnabled: true,
     memberships: [],

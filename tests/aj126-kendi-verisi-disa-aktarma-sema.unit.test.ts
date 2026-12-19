@@ -118,7 +118,7 @@ describe('AJ-126 — kişinin kendi verisi: şema kapsamı', () => {
     expect(Object.keys(EXPORT_PROFILE_SELECT)).toEqual(expect.arrayContaining([
       'temperamentJson', 'discResultCard', 'enneagramWing', 'volunteerHistory', 'pastProjects',
       'education', 'linkedinUrl', 'instagramUrl', 'avatarUrl', 'expectationCategories', 'mentiNeeds',
-      'mentorStrengths', 'supportApproach', 'priorityValue', 'timeCommitment', 'targetAudience',
+      'mentorStrengths', 'supportApproach', 'priorityValue', 'targetAudience',
     ]));
   });
 

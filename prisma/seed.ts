@@ -8,7 +8,7 @@
 import './seed-approval-gate.js';
 import bcrypt from 'bcryptjs';
 import {
-  PrismaClient, DiscType, TimeCommitment, InteractionStyle, QuestionType, DiscDimension,
+  PrismaClient, DiscType, QuestionType, DiscDimension,
   QuestionTier, AnswerFormat, UserRole,
 } from '@prisma/client';
 import { seedCertification } from './seed-certification.js';
@@ -195,9 +195,6 @@ const DISC_VECTORS: Record<DiscType, { D: number; I: number; S: number; C: numbe
   S: { D: 0.10, I: 0.15, S: 0.60, C: 0.15 },
   C: { D: 0.10, I: 0.10, S: 0.20, C: 0.60 },
 };
-
-const TIME_COMMITMENTS: TimeCommitment[] = ['AYDA_1', 'AYDA_2_3', 'HAFTADA_1', 'HAFTADA_2_PLUS'];
-const INTERACTION_STYLES: InteractionStyle[] = ['GOREV_BAZLI', 'SOHBET_BAZLI'];
 
 // ─── Sektör Havuzu ────────────────────────────────────────────────────────────
 // STK / üniversite / sivil toplum ekosistemi için genişletilmiş etiket seti.
@@ -425,8 +422,6 @@ async function main() {
           discVector: seedDisc(disc, confidence),
           sectorTags: pickN(SECTOR_POOL, 2 + Math.floor(Math.random() * 3)),
           skills: pickN(SKILL_POOL, 3 + Math.floor(Math.random() * 4)),
-          timeCommitment: pick(TIME_COMMITMENTS),
-          interactionStyle: pick(INTERACTION_STYLES),
           expectationCategories: pickN(EXPECTATION_POOL, 1 + Math.floor(Math.random() * 2)) as any,
           bioSummary: `${disc} profilinde deneyimli bir mentor. ${tenant.name} ekosisteminde aktif.`,
         },
@@ -466,8 +461,6 @@ async function main() {
             discVector: seedDisc(disc, confidence),
             sectorTags: pickN(SECTOR_POOL, 1 + Math.floor(Math.random() * 3)),
             skills: pickN(SKILL_POOL, 2 + Math.floor(Math.random() * 3)),
-            timeCommitment: pick(TIME_COMMITMENTS),
-            interactionStyle: pick(INTERACTION_STYLES),
             expectationCategories: pickN(EXPECTATION_POOL, 1 + Math.floor(Math.random() * 2)) as any,
             needsOrientation: Math.random() < 0.2, // %20 oryantasyon ihtiyacı var
           },

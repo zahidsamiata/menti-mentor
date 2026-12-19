@@ -240,8 +240,6 @@ X-Tenant-Id: <tenant-id>
   "fullName": "Ali Veli",
   "sectorTags": ["teknoloji", "finans"],
   "discType": "C",
-  "timeCommitment": "HAFTADA_1",
-  "interactionStyle": "GOREV_BAZLI",
   "expectationCategories": ["KARIYER_YONLENDIRME"]
 }
 ```

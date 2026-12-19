@@ -200,9 +200,7 @@ const USER_FULL_SELECT = {
   pastProjects: true,
   education: true,
   needsOrientation: true,
-  timeCommitment: true,
   expectationCategories: true,
-  interactionStyle: true,
   approvalStatus: true,
   mentorVisibilityEnabled: true,
   // KR-06: profil formu bu uçtan dolduruluyor; iki alan eksik olduğu için form boş açılıyor ve
@@ -271,8 +269,6 @@ export async function getUser(req: RequestWithTenant, res: Response) {
   return res.json({ ...user, discResultCard: toPublicDiscResultCard(user.discResultCard) });
 }
 
-const TIME_COMMITMENT_VALUES = ['AYDA_1', 'AYDA_2_3', 'HAFTADA_1', 'HAFTADA_2_PLUS'] as const;
-const INTERACTION_STYLE_VALUES = ['GOREV_BAZLI', 'SOHBET_BAZLI'] as const;
 const EXPECTATION_CATEGORY_VALUES = [
   'KARIYER_YONLENDIRME',
   'TEKNIK_BECERI',
@@ -312,8 +308,6 @@ const UpdateUserSchema = z.object({
   education: boundedJson,
   skills: z.array(z.string().max(100)).max(30).optional(),
   isActive: z.boolean().optional(),
-  timeCommitment: z.enum(TIME_COMMITMENT_VALUES).nullable().optional(),
-  interactionStyle: z.enum(INTERACTION_STYLE_VALUES).nullable().optional(),
   expectationCategories: z
     .array(z.enum(EXPECTATION_CATEGORY_VALUES))
     .max(2, 'Maksimum 2 beklenti kategorisi seçilebilir.')
@@ -364,8 +358,6 @@ const CreateUserSchema = z.object({
   sectorTags: SECTOR_TAGS_SCHEMA,
   discType: z.enum(['D', 'I', 'S', 'C']).optional(),
   temperamentJson: TEMPERAMENT_JSON_INPUT,
-  timeCommitment: z.enum(TIME_COMMITMENT_VALUES).optional(),
-  interactionStyle: z.enum(INTERACTION_STYLE_VALUES).optional(),
   expectationCategories: z
     .array(z.enum(EXPECTATION_CATEGORY_VALUES))
     .max(2, 'Maksimum 2 beklenti kategorisi seçilebilir.')
@@ -529,8 +521,6 @@ export async function createUser(req: RequestWithTenant, res: Response) {
       sectorTags: parsed.data.sectorTags ?? [],
       discType: parsed.data.discType,
       temperamentJson: parsed.data.temperamentJson,
-      timeCommitment: parsed.data.timeCommitment,
-      interactionStyle: parsed.data.interactionStyle,
       expectationCategories: parsed.data.expectationCategories ?? [],
       volunteerHistory: parsed.data.volunteerHistory,
       pastProjects: parsed.data.pastProjects,
