@@ -29,6 +29,8 @@ export const MEMBERSHIP_EXPORT_SELECT = {
   certifiedAt: true,
   certAttempts: true,
   cooldownUntil: true,
+  certLastAttemptAt: true,
+  certPrevAttemptAt: true,
   certWrongTopics: true,
   certAdminNotifiedAt: true,
   learningJourneyCompletedAt: true,
