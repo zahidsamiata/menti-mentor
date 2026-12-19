@@ -124,6 +124,7 @@ export const MENTOR_FILTER_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
 
 export const EXPORT_AVAILABILITY_BLOCK_SELECT = {
   tenantId: true, weekday: true, startTime: true, endTime: true, timezone: true, isActive: true,
+  format: true, durationMin: true,
   createdAt: true, updatedAt: true,
 } as const satisfies Prisma.AvailabilityBlockSelect;
 

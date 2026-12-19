@@ -412,14 +412,14 @@ export async function saveAvailability(req: RequestWithTenant, res: Response) {
       return sendValidationError(res, 'Başlangıç saati bitişten önce olmalı.');
     }
     if (b.format !== undefined && !VALID_FORMATS.includes(b.format)) {
-      return res.status(400).json({ error: `Geçersiz format: ${b.format}` });
+      return sendValidationError(res, `Geçersiz format: ${b.format}`);
     }
     if (b.durationMin !== undefined) {
       if (!Number.isInteger(b.durationMin) || b.durationMin < MIN_BLOCK_DURATION_MIN || b.durationMin > MAX_BLOCK_DURATION_MIN) {
-        return res.status(400).json({ error: `Süre ${MIN_BLOCK_DURATION_MIN}-${MAX_BLOCK_DURATION_MIN} dakika arasında olmalı.` });
+        return sendValidationError(res, `Süre ${MIN_BLOCK_DURATION_MIN}-${MAX_BLOCK_DURATION_MIN} dakika arasında olmalı.`);
       }
       if (b.durationMin > e - s) {
-        return res.status(400).json({ error: 'Süre, aralığın kendisinden uzun olamaz.' });
+        return sendValidationError(res, 'Süre, aralığın kendisinden uzun olamaz.');
       }
     }
   }
