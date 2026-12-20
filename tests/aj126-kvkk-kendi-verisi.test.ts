@@ -352,7 +352,7 @@ describe('AJ-126 — dışa aktarmada kişinin kendi verisi', () => {
     const convMenti = body.conversations.find((c) => c.side === 'MENTI')!;
     expect(convMenti.lastReadAt).toBeTruthy();
     for (const c of body.conversations) {
-      expect(Object.keys(c).sort()).toEqual(['createdAt', 'id', 'lastMessageAt', 'lastReadAt', 'side', 'tenantId', 'updatedAt']);
+      expect(Object.keys(c).sort()).toEqual(['createdAt', 'id', 'lastMessageAt', 'lastReadAt', 'rejectedAt', 'side', 'tenantId', 'updatedAt']);
     }
     expect(body.messagesSent.map((m) => m.content).sort()).toEqual([OWN_A.message, OWN_B.message]);
 
