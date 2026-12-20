@@ -106,6 +106,11 @@ function byScoreDescThenId<T extends { totalScore: number }>(idOf: (item: T) => 
 export const MATCH_CANDIDATE_PAGE_SIZE = 500;
 export const MAX_MATCH_CANDIDATES = 5000;
 
+// PILOT-D: menti yönünde kurum barajı (minMatchScoreThreshold, varsayılan 50) ancak en az bu
+// kadar mentör barajı geçiyorsa uygulanır. Küçük pilotta (3-4 mentör) baraj menti'ye 1-2 mentör
+// bırakıyordu; az mentör geçerse baraj altındakiler de skor sırasıyla (geçenlerin ARKASINDA) gösterilir.
+export const MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD = 5;
+
 async function collectCandidatePages<T extends { id: string }>(
   fetchPage: (afterId: string | undefined) => Promise<T[]>,
 ): Promise<T[]> {
@@ -426,7 +431,43 @@ export type RankedMentorPage = {
   // ön yüz "Bu sektörde şu an mentör yok" + "Filtreyi temizle" gösterir.
   sector: string | null;
   noMentorsInSector: boolean;
+  // PILOT-D: sektör çipleri — menti'nin (sektör filtresi uygulanmadan) görebildiği TÜM mentörlerin
+  // etiketlerinden. Menti bu mentörlerin etiketlerini kartlarda zaten görür (sayfalayarak hepsini),
+  // bu yüzden k-anonim maskeye gerek yok; küçük pilotta /users/mentor-count maskesi çipleri boşaltıyordu.
+  availableSectors: AvailableSector[];
 };
+
+export type AvailableSector = { sector: string; count: number };
+
+/** Sektör çipi üst sınırı — çok etiketli kurumda çip şeridi aşırı uzamasın. */
+export const MAX_AVAILABLE_SECTORS = 20;
+
+/**
+ * PILOT-D: mentör etiket listelerinden sektör çipleri — saf fonksiyon. Etiketler normalize
+ * edilmiş biçimle (matchesSector ile AYNI) gruplanır; etiket ilk görüldüğü ÖZGÜN yazımıyla
+ * (kırpılmış) döner. Bir mentör aynı sektörü iki kez taşısa da bir kez sayılır.
+ * Sıra: sayı azalan, eşitlikte Türkçe alfabetik.
+ */
+export function summarizeAvailableSectors(
+  sectorTagsPerMentor: ReadonlyArray<ReadonlyArray<string>>,
+  max: number = MAX_AVAILABLE_SECTORS,
+): AvailableSector[] {
+  const byKey = new Map<string, AvailableSector>();
+  for (const tags of sectorTagsPerMentor) {
+    const seen = new Set<string>();
+    for (const raw of tags) {
+      const key = normalizeSectorTag(raw);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const entry = byKey.get(key);
+      if (entry) entry.count += 1;
+      else byKey.set(key, { sector: raw.trim(), count: 1 });
+    }
+  }
+  return [...byKey.values()]
+    .sort((a, b) => b.count - a.count || a.sector.localeCompare(b.sector, 'tr'))
+    .slice(0, max);
+}
 
 /**
  * SEKTÖR filtresi — saf fonksiyon. Etiketlerden biri (normalize edilmiş) istenen sektöre eşitse
@@ -460,7 +501,7 @@ export async function rankMentorsForMenti(args: {
     },
     select: { id: true, tenantId: true, sectorTags: true, discType: true, discVector: true, bigFiveProfile: true },
   });
-  if (!menti) return { items: [], total: 0, limit, offset, sector, noMentorsInSector: false };
+  if (!menti) return { items: [], total: 0, limit, offset, sector, noMentorsInSector: false, availableSectors: [] };
 
   // Eligible tenant listesi: kendi tenant'ı + her iki taraf da shared-pool ise diğerleri
   // (rankMentisForMentor ile AYNI cross-tenant güvenlik deseni).
@@ -573,7 +614,10 @@ export async function rankMentorsForMenti(args: {
   // Deadlock önleme: rankMentisForMentor'daki level-3 kaçışıyla SİMETRİK (bkz. :278-280) —
   // küçük/yeni kurumda eşiği geçen HİÇ mentör yoksa eşik atlanır; menti "hiç mentör yok"
   // durumuna (PS-10 boş-liste mesajı) yalnız GERÇEKTEN mentör yokken düşer, baraj yüzünden değil.
-  const withinThreshold = aboveThreshold.length > 0 ? aboveThreshold : scored;
+  // PILOT-D: kaçış "hiç geçen yok" yerine "MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD'dan az geçen var"
+  // durumunda tetiklenir. `scored` skora göre sıralı olduğundan geçenler zaten önde kalır.
+  const withinThreshold =
+    aboveThreshold.length >= MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD ? aboveThreshold : scored;
 
   // SEKTÖR filtresi eşik/kaçış hesabından SONRA uygulanır: filtreli liste, filtresiz listenin
   // birebir alt kümesidir (aynı skor, aynı sıra, aynı baraj). Önce uygulansaydı deadlock kaçışı
@@ -645,5 +689,6 @@ export async function rankMentorsForMenti(args: {
     offset,
     sector,
     noMentorsInSector: sector !== null && visible.length === 0,
+    availableSectors: summarizeAvailableSectors(withinThreshold.map((s) => s.mentor.sectorTags)),
   };
 }

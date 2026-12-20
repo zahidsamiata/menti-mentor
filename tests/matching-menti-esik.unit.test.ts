@@ -62,6 +62,9 @@ function mentor(id: string, discType: 'D' | 'I' | 'S' | 'C', sectorTags: string[
 
 const dusuk  = mentor('dusuk', 'D', ['t1']);  // totalScore 54
 const yuksek = mentor('yuksek', 'C', ['t1']); // totalScore 64
+// PILOT-D: baraj yalnız en az MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD (5) mentör geçerse uygulanır.
+const yuksekler = Array.from({ length: 4 }, (_, i) => mentor(`yuksek${i + 2}`, 'C', ['t1'])); // hepsi 64
+const yuksekIds = ['yuksek', ...yuksekler.map((m) => m.id)];
 
 describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
   beforeEach(() => {
@@ -69,26 +72,36 @@ describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
     tenantFindUnique.mockReset();
   });
 
-  it('eşik altındaki mentör listede yok (eşik 60 → 54 dışlanır, 64 kalır)', async () => {
+  it('eşik altındaki mentör listede yok (5+ mentör geçiyorsa; eşik 60 → 54 dışlanır, 64 kalır)', async () => {
     tenantFindUnique.mockResolvedValue({ blockedPairs: [], minMatchScoreThreshold: 60 });
-    userFindMany.mockResolvedValueOnce([dusuk, yuksek]);
+    userFindMany.mockResolvedValueOnce([dusuk, yuksek, ...yuksekler]);
 
     const { items } = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
 
-    expect(items.map((m) => m.mentorId)).toEqual(['yuksek']);
+    expect(items.map((m) => m.mentorId).sort()).toEqual([...yuksekIds].sort());
     expect(items.find((m) => m.mentorId === 'yuksek')!.totalScore).toBe(64);
   });
 
   it('kurum eşiği değişince liste değişir — sabit sayı YOK', async () => {
     tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 60 });
-    userFindMany.mockResolvedValueOnce([dusuk, yuksek]);
+    userFindMany.mockResolvedValueOnce([dusuk, yuksek, ...yuksekler]);
     const strict = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
-    expect(strict.items.map((m) => m.mentorId)).toEqual(['yuksek']);
+    expect(strict.items.map((m) => m.mentorId)).not.toContain('dusuk');
 
     tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 40 });
-    userFindMany.mockResolvedValueOnce([dusuk, yuksek]);
+    userFindMany.mockResolvedValueOnce([dusuk, yuksek, ...yuksekler]);
     const loose = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
-    expect(loose.items.map((m) => m.mentorId).sort()).toEqual(['dusuk', 'yuksek']);
+    expect(loose.items.map((m) => m.mentorId)).toContain('dusuk');
+  });
+
+  it('PILOT-D: 5ten az mentör barajı geçerse baraj altındakiler de görünür — geçenlerin ARKASINDA', async () => {
+    tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 60 });
+    userFindMany.mockResolvedValueOnce([dusuk, yuksek]);
+
+    const { items, total } = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
+
+    expect(items.map((m) => m.mentorId)).toEqual(['yuksek', 'dusuk']);
+    expect(total).toBe(2);
   });
 
   it('fallback: hiç aday eşiği geçmiyorsa (küçük kurum) eşik atlanır — liste boş dönmez', async () => {
