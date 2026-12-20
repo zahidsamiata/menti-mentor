@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { socialUrlSchema } from '../services/socialUrl.js';
+import { fullNameSchema } from '../services/fullName.js';
 import { sendAdminNewUserNotification } from '../services/emailService.js';
 import { notifyAdminsPendingUser } from '../services/notificationService.js';
 import {
@@ -15,7 +16,7 @@ import {
 } from '../services/membership.js';
 import { canViewerSeeDiscType, toPublicDiscResultCard } from '../services/discVisibility.js';
 import { discLettersFromVector } from '../services/discLetters.js';
-import { applyKAnonymity } from '../services/mask.js';
+import { applyKAnonymity, summarizeSectorsKAnonymous } from '../services/mask.js';
 import { validateRequest, sendValidationError } from '../middleware/validate.js';
 import { TemperamentResultWriteSchema } from '../services/jsonFieldSchemas.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
@@ -134,7 +135,7 @@ export async function listUsers(req: RequestWithTenant, res: Response) {
 
 /**
  * GET /api/users/mentor-count — PENDING dahil tüm kimliği doğrulanmış kullanıcılara açık.
- * Yalnızca toplam onaylı mentor sayısını döner — PII yok.
+ * Toplam onaylı mentor sayısı + isimsiz alan dağılımı (Y1-B8, KARAR-101 EK) döner — PII yok.
  * Menti bekleme odası "N mentor profili tespit edildi" için kullanılır.
  * KVKK: mentor isimleri/e-postaları hiç gönderilmez.
  *
@@ -146,15 +147,22 @@ export async function listUsers(req: RequestWithTenant, res: Response) {
 export async function countApprovedMentors(req: RequestWithTenant, res: Response) {
   // P-16: kurum-içi rol/sayım kaynağı TenantMembership.role (CLAUDE.md "Veri Modeli") —
   // User.role değil. Bu kurumda aktif MENTOR üyeliği olan, aktif ve onaylı kullanıcılar sayılır.
-  const rawCount = await prisma.tenantMembership.count({
+  // Y1-B8: alan dağılımı için yalnız `sectorTags` okunur (analitik alan, PII değil — backend CLAUDE.md);
+  // ad/fotoğraf/profil hiç seçilmez.
+  const mentors = await prisma.tenantMembership.findMany({
     where: {
       tenantId: req.tenant.tenantId,
       role:     'MENTOR',
       isActive: true,
       user:     { isActive: true, approvalStatus: 'APPROVED' },
     },
+    select: { user: { select: { sectorTags: true } } },
   });
-  return res.json(applyKAnonymity(rawCount));
+  const total = applyKAnonymity(mentors.length);
+  return res.json({
+    ...total,
+    sectors: summarizeSectorsKAnonymous(mentors.map((m) => m.user.sectorTags), total.suppressed),
+  });
 }
 
 // GET /api/users/:id — profil detayı.
@@ -193,15 +201,17 @@ const USER_FULL_SELECT = {
   pastProjects: true,
   education: true,
   needsOrientation: true,
-  timeCommitment: true,
   expectationCategories: true,
-  interactionStyle: true,
   approvalStatus: true,
   mentorVisibilityEnabled: true,
   // KR-06: profil formu bu uçtan dolduruluyor; iki alan eksik olduğu için form boş açılıyor ve
   // kayıtta null gönderilerek bağlantılar siliniyordu. Yalnız kendi kaydı / yönetici görür.
   linkedinUrl: true,
   instagramUrl: true,
+  // SADE: "Eşleşmeni güçlendir" paneli kartı (üç soru) cevaplandıysa gizlenir — kişi kendi
+  // cevabını görür; yalnız kendi kaydı / yönetici (peer seçiminde YOK).
+  supportApproach: true,
+  priorityValue: true,
   updatedAt: true,
 } as const;
 
@@ -264,8 +274,6 @@ export async function getUser(req: RequestWithTenant, res: Response) {
   return res.json({ ...user, discResultCard: toPublicDiscResultCard(user.discResultCard) });
 }
 
-const TIME_COMMITMENT_VALUES = ['AYDA_1', 'AYDA_2_3', 'HAFTADA_1', 'HAFTADA_2_PLUS'] as const;
-const INTERACTION_STYLE_VALUES = ['GOREV_BAZLI', 'SOHBET_BAZLI'] as const;
 const EXPECTATION_CATEGORY_VALUES = [
   'KARIYER_YONLENDIRME',
   'TEKNIK_BECERI',
@@ -305,8 +313,6 @@ const UpdateUserSchema = z.object({
   education: boundedJson,
   skills: z.array(z.string().max(100)).max(30).optional(),
   isActive: z.boolean().optional(),
-  timeCommitment: z.enum(TIME_COMMITMENT_VALUES).nullable().optional(),
-  interactionStyle: z.enum(INTERACTION_STYLE_VALUES).nullable().optional(),
   expectationCategories: z
     .array(z.enum(EXPECTATION_CATEGORY_VALUES))
     .max(2, 'Maksimum 2 beklenti kategorisi seçilebilir.')
@@ -357,8 +363,6 @@ const CreateUserSchema = z.object({
   sectorTags: SECTOR_TAGS_SCHEMA,
   discType: z.enum(['D', 'I', 'S', 'C']).optional(),
   temperamentJson: TEMPERAMENT_JSON_INPUT,
-  timeCommitment: z.enum(TIME_COMMITMENT_VALUES).optional(),
-  interactionStyle: z.enum(INTERACTION_STYLE_VALUES).optional(),
   expectationCategories: z
     .array(z.enum(EXPECTATION_CATEGORY_VALUES))
     .max(2, 'Maksimum 2 beklenti kategorisi seçilebilir.')
@@ -389,6 +393,8 @@ const OPTIONAL_JSON_STR = (max: number) =>
   z.preprocess((v) => (v === '' ? undefined : v), z.string().max(max).optional());
 
 const UpdateMyProfileSchema = z.object({
+  // PILOT-A: kullanıcı kendi görünen adını düzeltebilir (kayıtta yanlış girildiyse).
+  fullName:         fullNameSchema.optional(),
   // String? alanlar — null doğrudan Prisma'ya geçebilir
   bioSummary:       NULLABLE_STR(1000),
   expertiseDetails: NULLABLE_STR(1000),
@@ -522,8 +528,6 @@ export async function createUser(req: RequestWithTenant, res: Response) {
       sectorTags: parsed.data.sectorTags ?? [],
       discType: parsed.data.discType,
       temperamentJson: parsed.data.temperamentJson,
-      timeCommitment: parsed.data.timeCommitment,
-      interactionStyle: parsed.data.interactionStyle,
       expectationCategories: parsed.data.expectationCategories ?? [],
       volunteerHistory: parsed.data.volunteerHistory,
       pastProjects: parsed.data.pastProjects,

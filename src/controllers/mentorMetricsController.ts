@@ -98,7 +98,8 @@ export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Res
   const [pendingRequests, completedMeetings, activeMentiGroups, npsAgg, durationAgg, membership] =
     await Promise.all([
       prisma.meeting.count({
-        where: { tenantId, mentorUserId: mentorId, status: MeetingStatus.PENDING },
+        // PILOT-B: saati geçmiş talep artık onaylanamaz — sayaca da girmez (listMeetings ile aynı kural).
+        where: { tenantId, mentorUserId: mentorId, status: MeetingStatus.PENDING, startsAt: { gt: new Date() } },
       }),
       prisma.meeting.count({
         where: { tenantId, mentorUserId: mentorId, status: MeetingStatus.COMPLETED },

@@ -1,6 +1,9 @@
 import { CertificationStatus } from '@prisma/client';
 import { prisma } from '../db.js';
 import { selectExamQuestions } from './certExamSelection.js';
+import {
+  CERT_ATTEMPT_WINDOW_HOURS, CERT_ATTEMPTS_PER_WINDOW, certAttemptLock, recordAttempt,
+} from './certAttemptWindow.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Sertifika değerlendirme motoru — "ilk-deneme oranı + red-line" modeli.
@@ -15,8 +18,9 @@ import { selectExamQuestions } from './certExamSelection.js';
 // İki farklı "tekrar" seviyesi (karıştırma):
 //   - Konu içi (tek sınav oturumunda): yanlışta ceza YOK — UI aynı konunun farklı
 //     varyantını sunar (öğret, eleme). İlk-deneme sonucu değişmez.
-//   - Sınav seviyesi (deneme döngüsü): 2 sınav hakkı; 2.de kalınırsa 24s bekleme;
-//     sonraki denemede yanlış konulara ağırlık verilir.
+//   - Sınav seviyesi (deneme döngüsü): kayan 24 saatte en fazla 2 sınav (madde 158, I-08,
+//     KARAR-135); 2 denemeden sonraki hak, ikisinin öncekisinin üzerinden 24 saat geçince
+//     açılır; sonraki denemede yanlış konulara ağırlık verilir. Pencere: certAttemptWindow.ts.
 //
 // Tüm sertifika durumu TenantMembership'te saklanır (per-tenant).
 // ─────────────────────────────────────────────────────────────────────────────
@@ -27,10 +31,16 @@ export const CERT_CONFIG = {
   passRateThreshold: 0.8,
   /** Kurum, toplam aktif konu sayısını bu değerin altına düşüremez. */
   minActiveTopics: 5,
-  /** Kaç başarısız sınav denemesinden sonra bekleme başlar. */
-  attemptsBeforeCooldown: 2,
-  /** Bekleme süresi (saat). */
-  cooldownHours: 24,
+  /**
+   * Kayan 24 saatlik pencerede değerlendirilebilecek en fazla sınav sayısı (madde 158,
+   * KARAR-135). Hatırlatma cron'u da "hakları tüketmiş" eşiği olarak bunu kullanır.
+   */
+  attemptsBeforeCooldown: CERT_ATTEMPTS_PER_WINDOW,
+  /**
+   * Kayan pencerenin uzunluğu (saat). I-08 öncesi "her 2 başarısız denemede 24 saat mola"
+   * anlamındaydı; artık "son 24 saatte en fazla 2 deneme" penceresidir (certAttemptWindow.ts).
+   */
+  cooldownHours: CERT_ATTEMPT_WINDOW_HOURS,
   /**
    * Sertifika açıldıktan (üyelik oluşumundan) kaç gün sonra, geride kalan mentör için
    * STK yöneticisine uygulama-içi bildirim gönderilir. (Mentöre otomatik mail YOK — maliyet.)
@@ -42,6 +52,9 @@ export const CERT_CONFIG = {
 export const PASS_RATE_THRESHOLD = CERT_CONFIG.passRateThreshold;
 
 const STARTING_MULTIPLIER = 1.0;  // sertifika alınınca kalite çarpanı sıfırlanır
+// Eşzamanlı değerlendirme yazımı çakışırsa kaç kez yeniden okunup denenir (iyimser kilit).
+// Her başarılı yazım sayacı ilerletir; pencere dolunca kapı zaten reddeder.
+const CONCURRENT_WRITE_RETRIES = 3;
 
 /**
  * Verilen AKTİF konu sayısı için ilk-denemede geçilmesi gereken minimum konu sayısı.
@@ -138,7 +151,15 @@ export async function evaluateCertification(
   if (!Array.isArray(answers) || answers.length === 0) {
     throw new Error('answers must be a non-empty array.');
   }
+  return evaluateOnce(userId, tenantId, answers, CONCURRENT_WRITE_RETRIES);
+}
 
+async function evaluateOnce(
+  userId: string,
+  tenantId: string,
+  answers: CertAnswer[],
+  retriesLeft: number,
+): Promise<CertResult> {
   // Sertifikasyon verisi TenantMembership'ten okunur (per-tenant).
   const membership = await prisma.tenantMembership.findUnique({
     where: { userId_tenantId: { userId, tenantId } },
@@ -147,14 +168,16 @@ export async function evaluateCertification(
     throw new Error(`TenantMembership bulunamadı: userId=${userId} tenantId=${tenantId}`);
   }
 
-  // ── Bekleme (cooldown) kapısı: süre dolmadan yeni deneme değerlendirilmez ────
+  // ── Deneme kapısı (madde 158): süren mola VEYA son 24 saatte 2 deneme → değerlendirilmez ──
   // (Deneme sayacı artmaz, membership'e yazılmaz — sadece reddedilir.)
-  if (membership.cooldownUntil && membership.cooldownUntil.getTime() > Date.now()) {
+  const now = new Date();
+  const lockedUntil = certAttemptLock(membership, now);
+  if (lockedUntil) {
     return {
       certScore: membership.certScore ?? 0, passRate: 0, totalTopics: 0, passedTopics: 0,
       required: 0, redLineOk: false, passed: false, status: membership.certificationStatus,
       qualityMultiplier: membership.qualityMultiplier, failReason: 'COOLDOWN_ACTIVE',
-      attempts: membership.certAttempts, cooldownUntil: membership.cooldownUntil, topicResults: [],
+      attempts: membership.certAttempts, cooldownUntil: lockedUntil, topicResults: [],
     };
   }
 
@@ -228,30 +251,36 @@ export async function evaluateCertification(
   const status = passed ? CertificationStatus.CERTIFIED : CertificationStatus.FAILED;
 
   // ── Sınav-seviyesi deneme döngüsü (konu-içi öğrenme akışından AYRI) ──────────
-  // Her `attemptsBeforeCooldown` başarısız denemede bir bekleme süresi başlar.
-  const cooldownTriggered =
-    !passed && newAttempts % CERT_CONFIG.attemptsBeforeCooldown === 0;
-  const cooldownUntil = cooldownTriggered
-    ? new Date(Date.now() + CERT_CONFIG.cooldownHours * 60 * 60 * 1000)
-    : null;
+  // Son iki deneme anı kayar; pencere başarısız denemeyle dolduysa mola = öncekinin +24 saati.
+  const attemptWindow = recordAttempt(membership, now, passed);
+  const cooldownUntil = attemptWindow.cooldownUntil;
 
   // Sonraki denemede ağırlıklandırmak için bu denemede geçilemeyen konular.
   // Geçince temizlenir; başarısızsa güncel yanlış liste yazılır.
   const wrongTopics = passed ? [] : topicResults.filter((t) => !t.passed).map((t) => t.topic);
 
-  await prisma.tenantMembership.update({
-    where: { userId_tenantId: { userId, tenantId } },
+  // İyimser kilit: okuduğumuzdan beri başka bir değerlendirme yazıldıysa (çift gönderim)
+  // bu yazım düşer ve değerlendirme güncel durumla yeniden yapılır — eşzamanlı iki
+  // istek 24 saatlik sınırı aşamasın.
+  const written = await prisma.tenantMembership.updateMany({
+    where: { userId, tenantId, certAttempts: membership.certAttempts },
     data: {
       certScore,
       isCertified:         passed,
       certificationStatus: status,
-      certifiedAt:         passed ? new Date() : null,
+      certifiedAt:         passed ? now : null,
       certAttempts:        newAttempts,
       cooldownUntil,
+      certLastAttemptAt:   attemptWindow.certLastAttemptAt,
+      certPrevAttemptAt:   attemptWindow.certPrevAttemptAt,
       certWrongTopics:     wrongTopics,
       ...(passed ? { qualityMultiplier: STARTING_MULTIPLIER } : {}),
     },
   });
+  if (written.count === 0) {
+    if (retriesLeft > 0) return evaluateOnce(userId, tenantId, answers, retriesLeft - 1);
+    throw new Error('Sertifika değerlendirmesi eşzamanlı güncelleme nedeniyle yazılamadı.');
+  }
 
   return {
     certScore,

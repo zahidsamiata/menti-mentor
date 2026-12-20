@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { socialUrlSchema } from '../services/socialUrl.js';
+import { fullNameSchema } from '../services/fullName.js';
 import { validateRequest } from '../middleware/validate.js';
 import {
   DiscResultCardWriteSchema,
@@ -278,17 +279,16 @@ const EXPECTATION_CATEGORIES = [
   'SEKTOR_TANIMA',
 ] as const;
 
-const TIME_COMMITMENTS = ['AYDA_1', 'AYDA_2_3', 'HAFTADA_1', 'HAFTADA_2_PLUS'] as const;
-const INTERACTION_STYLES = ['GOREV_BAZLI', 'SOHBET_BAZLI'] as const;
-
 const CompleteProfileSchema = z.object({
   sector:                SECTOR_TAG_SCHEMA,
-  skills:                z.array(z.string().min(1).max(100)).max(30).default([]),
-  experienceYears:       z.number().int().min(0).max(60),
+  // SADE (sade kayıt): onboarding artık yalnız ad + sektör (+ mentörde beceri) sorar. Diğer alanlar
+  // opsiyoneldir ve YALNIZ gönderilirse yazılır — gönderilmeyen alan mevcut veriyi SİLMEZ (null'lamaz).
+  skills:                z.array(z.string().min(1).max(100)).max(30).optional(),
+  experienceYears:       z.number().int().min(0).max(60).optional(),
+  // PILOT-A: onboarding'de ad soyad onaylanır/düzeltilir (opsiyonel — gönderilmezse dokunulmaz).
+  fullName:              fullNameSchema.optional(),
   // Rol-spesifik alanlar (opsiyonel — menti ve mentor akışları bu endpoint'i paylaşır)
   expectationCategories: z.array(z.enum(EXPECTATION_CATEGORIES)).max(6).optional(),
-  timeCommitment:        z.enum(TIME_COMMITMENTS).optional(),
-  interactionStyle:      z.enum(INTERACTION_STYLES).optional(),
   // ── UserProfile skorlama alanları için opsiyonel veri toplama (Aşama 1) ──────
   // Ham diziler kabul edilir; kalıcılaştırmadan önce sanitizeTags ile temizlenir.
   goals:                 z.array(z.string().max(100)).max(30).optional(), // → goalTags (Analytical)
@@ -309,7 +309,7 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
   if (!parsed.success) return parsed.response;
 
   const {
-    sector, skills, experienceYears, expectationCategories, timeCommitment, interactionStyle,
+    sector, skills, experienceYears, expectationCategories, fullName,
     goals, schools, companies, communities,
   } = parsed.data;
 
@@ -325,20 +325,18 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
   // Sektörü mevcut etiket listesine ekle (tekrar varsa seti temizle)
   const mergedTags = [...new Set([...user.sectorTags, sector])];
 
-  // experienceYears → selfProfile JSON bloğuna yaz (User modelinde ayrı alan yok)
+  // experienceYears → selfProfile JSON bloğuna yaz (User modelinde ayrı alan yok) — yalnız gönderildiyse.
   const existingSelf = (user.selfProfile as Record<string, unknown>) ?? {};
-  const updatedSelf  = { ...existingSelf, experienceYears };
 
   const updated = await prisma.user.update({
     where: { id: user.id },
     data: {
       sectorTags:  mergedTags,
-      skills,
-      selfProfile: updatedSelf,
+      ...(skills !== undefined && { skills }),
+      ...(experienceYears !== undefined && { selfProfile: { ...existingSelf, experienceYears } }),
       // Rol-spesifik alanlar: yalnızca gönderilmişse güncelle
       ...(expectationCategories !== undefined && { expectationCategories }),
-      ...(timeCommitment        !== undefined && { timeCommitment        }),
-      ...(interactionStyle      !== undefined && { interactionStyle      }),
+      ...(fullName !== undefined && { fullName }),
     },
     select: {
       id:                    true,
@@ -347,8 +345,6 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
       skills:                true,
       selfProfile:           true,
       expectationCategories: true,
-      timeCommitment:        true,
-      interactionStyle:      true,
       updatedAt:             true,
     },
   });
@@ -358,17 +354,16 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
   // değiştirmez. Yukarıdaki User.* yazımı olduğu gibi korunur.
   // Eşlemeler: skills→skillTags, goals→goalTags, sector→industryCode,
   //            experienceYears→yearsExp, schools/companies/communities→PII bağlam alanları.
-  const skillTags   = sanitizeTags(skills, 60);
-  const goalTags    = sanitizeTags(goals, 60);
-  const industryCode = SECTOR_TO_INDUSTRY_CODE.get(sector) ?? null;
+  // Sektör her istekte zorunlu → industryCode her zaman yazılır ('diğer' → null, nötr).
+  // Diğer alanlar yalnız gönderildiyse yazılır (SADE: mevcut veri korunur).
   const profileSectorData = {
-    skillTags,
-    goalTags,
-    industryCode,
-    yearsExp:    experienceYears,
-    schools:     sanitizeTags(schools, 120),
-    companies:   sanitizeTags(companies, 120),
-    communities: sanitizeTags(communities, 120),
+    industryCode: SECTOR_TO_INDUSTRY_CODE.get(sector) ?? null,
+    ...(skills          !== undefined && { skillTags:   sanitizeTags(skills, 60) }),
+    ...(goals           !== undefined && { goalTags:    sanitizeTags(goals, 60) }),
+    ...(experienceYears !== undefined && { yearsExp:    experienceYears }),
+    ...(schools         !== undefined && { schools:     sanitizeTags(schools, 120) }),
+    ...(companies       !== undefined && { companies:   sanitizeTags(companies, 120) }),
+    ...(communities     !== undefined && { communities: sanitizeTags(communities, 120) }),
   };
   await prisma.userProfile.upsert({
     where:  { userId: user.id },
@@ -514,7 +509,7 @@ export async function submitDiscTest(req: RequestWithTenant, res: Response) {
   });
 
   return res.json({
-    message: `Mizaç profilin hazır! Sen bir ${resultCard!.archetype}sın ${resultCard!.icon}`,
+    message: `Kişilik profilin hazır! Sen bir ${resultCard!.archetype}sın ${resultCard!.icon}`,
     // Kişinin KENDİ sonuç ekranı "Uyum %" için vektörü kullanır (ResultStep) — yanıt şekli korunur,
     // ham alanlar yalnız bu self yanıtında taşınır, DB'deki karta yazılmaz.
     resultCard: { ...discResultCard, discVector: persistedDiscVector, rawScores: result.scores },

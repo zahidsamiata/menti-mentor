@@ -31,7 +31,7 @@ async function registerApproveLogin(
   role: 'MENTI' | 'MENTOR',
 ): Promise<string> {
   await http.post('/api/auth/register')
-    .send({ email, password: PW, fullName: 'E2E User', role, tenantSlug: tenant.slug, kvkkConsent: true })
+    .send({ email, password: PW, fullName: 'Uctan Uca Kullanici', role, tenantSlug: tenant.slug, kvkkConsent: true })
     .expect(201);
   // Admin onayı SİMÜLE (login PENDING'i 403 blokluyor; register token vermiyor).
   await testPrisma.user.update({ where: { email }, data: { approvalStatus: 'APPROVED' } });
@@ -53,7 +53,7 @@ describe('E2E kayıt akışı — form turu sonrası', () => {
 
     // 1. KAYIT (KVKK+18 tek kutu) → User + Consent dual-write
     await http.post('/api/auth/register')
-      .send({ email, password: PW, fullName: 'Menti E2E', role: 'MENTI', tenantSlug: tenant.slug, kvkkConsent: true })
+      .send({ email, password: PW, fullName: 'Menti Uctan Uca', role: 'MENTI', tenantSlug: tenant.slug, kvkkConsent: true })
       .expect(201);
 
     const u0 = await testPrisma.user.findUnique({ where: { email }, select: { id: true, kvkkConsentAt: true } });
@@ -110,14 +110,15 @@ describe('E2E kayıt akışı — form turu sonrası', () => {
       .send({ mentorStrengths: ['YON_BULMA'] }).expect(403);
   });
 
-  it('SENARYO 2 — mentör: interactionStyle sorulmuyor + rol uyumu', async () => {
+  it('SENARYO 2 — mentör: kaldırılan alanlar (interactionStyle/timeCommitment) kabul edilmiyor + rol uyumu', async () => {
     const email = 'mentor-e2e@test.local';
     const token = await registerApproveLogin(http, tenant, email, 'MENTOR');
     const h = tenantHeaders(tenant.id, token);
 
-    // Profil (mentör: zaman kotası) — interactionStyle GÖNDERİLMEZ (soru kaldırıldı)
+    // Profil — PN-13/PN-15: interactionStyle ve görüşme sıklığı (timeCommitment) kaldırıldı;
+    // gövdede gelirlerse yok sayılır (şema .strict değil), kayıt akışı bozulmaz.
     await http.post('/api/users/profile/complete').set(h)
-      .send({ sector: 'Finans', skills: ['Liderlik'], experienceYears: 10, timeCommitment: 'AYDA_2_3' })
+      .send({ sector: 'Finans', skills: ['Liderlik'], experienceYears: 10, timeCommitment: 'AYDA_2_3', interactionStyle: 'GOREV_BAZLI' })
       .expect(200);
 
     await http.post('/api/users/disc/submit').set(h).send({ answers: DISC_ANSWERS }).expect(200);
@@ -129,13 +130,11 @@ describe('E2E kayıt akışı — form turu sonrası', () => {
 
     const u = await testPrisma.user.findUnique({
       where: { email },
-      select: { mentorStrengths: true, supportApproach: true, priorityValue: true, interactionStyle: true },
+      select: { mentorStrengths: true, supportApproach: true, priorityValue: true },
     });
     expect(u!.mentorStrengths).toEqual(['YON_BULMA', 'AG_KURMA']);
     expect(u!.supportApproach).toBe('YOL_GOSTERME');
     expect(u!.priorityValue).toBe('RESULT');
-    // ⭐ interactionStyle sütunu DURUYOR ama NULL (soru sorulmadı, dokunulmadı)
-    expect(u!.interactionStyle).toBeNull();
 
     // S1 (mentorStrengths) boş bırakılabilir → 200
     await http.patch('/api/users/me/matching-preferences').set(h)

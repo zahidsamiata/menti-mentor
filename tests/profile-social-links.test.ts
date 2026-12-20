@@ -10,6 +10,11 @@ import { createTenant, createMentor, createMenti } from './helpers/factories.js'
 import { signToken } from '../src/middleware/jwtAuth.js';
 import type { User } from '@prisma/client';
 
+// E-4 karantina: PATCH /api/users/me/social karantinada (410). Bu dosya o ucun handler davranışını korumaya
+// devam eder — kapı ortam değişkeniyle yeniden açılır (vitest pool=forks: her dosya ayrı süreç,
+// değişken başka dosyaya sızmaz). Kapının kendisi `e4-karantina.test.ts`'te test edilir.
+process.env['QUARANTINE_REOPEN'] = 'users-me-social';
+
 function tokenFor(u: Pick<User, 'id' | 'tenantId' | 'role' | 'fullName'>): string {
   return signToken({ sub: u.id, tenantId: u.tenantId, role: u.role, fullName: u.fullName });
 }
@@ -42,6 +47,18 @@ describe('KR-06: profil sosyal bağlantıları', () => {
     const res = await http.get(`/api/users/${menti.id}`).set(tenantHeaders(tenantId, tokenFor(mentor)));
     expect(res.body).not.toHaveProperty('linkedinUrl');
     expect(res.body).not.toHaveProperty('instagramUrl');
+  });
+
+  it('SADE: üç soru cevapları (eşleşme tercihi) yalnız kendi kaydında döner', async () => {
+    await testPrisma.user.update({ where: { id: menti.id }, data: { supportApproach: 'DINLEME', priorityValue: 'LEARNING' } });
+    const own = await http.get(`/api/users/${menti.id}`).set(tenantHeaders(tenantId, tokenFor(menti))).expect(200);
+    expect(own.body.supportApproach).toBe('DINLEME');
+    expect(own.body.priorityValue).toBe('LEARNING');
+
+    const mentor = await createMentor(tenantId);
+    const peer = await http.get(`/api/users/${menti.id}`).set(tenantHeaders(tenantId, tokenFor(mentor)));
+    expect(peer.body).not.toHaveProperty('supportApproach');
+    expect(peer.body).not.toHaveProperty('priorityValue');
   });
 });
 

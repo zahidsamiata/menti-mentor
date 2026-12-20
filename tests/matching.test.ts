@@ -241,9 +241,8 @@ describe('Matching: Level 3 Fallback — yüksek barajda deadlock olmamalı', ()
     mentorToken = tokens.accessToken;
     mentorId    = mentor.id;
 
-    // Menti: S tipi (D→S anti-match), kısmi sektör örtüşmesi (50%)
-    // Level 0/1: anti-match → dışlanır
-    // Level 2: skor = 50*0.6 + 30*0.4 = 42 < 80 → eşik altında elenir
+    // Menti: S tipi (D→S en düşük DISC uyumu; eleme kuralı BF-2 ile yok), kısmi sektör örtüşmesi (50%)
+    // Level 0: skor = 50*0.6 + 30*0.4 = 42 < 80 → eşik altında elenir
     // Level 3 (sector-only): skor = 50*0.6 + 50*0.4 = 50 < 80
     //   eski kod: applyScoreFilter uygular → boş döner (deadlock)
     //   yeni kod: threshold atlanır → menti döner ✅

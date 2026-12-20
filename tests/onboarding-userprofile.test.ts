@@ -123,6 +123,34 @@ describe('Onboarding → UserProfile (Aşama 1)', () => {
     expect(profile!.yearsExp).toBe(0);
   });
 
+  it('SADE: yalnız ad+sektör gönderilirse 200 döner, eski deneyim/okul/beceri verisi SİLİNMEZ', async () => {
+    // Önce eski (uzun) form ile dolu profil
+    await http
+      .post('/api/users/profile/complete')
+      .set(tenantHeaders(tenant.id, token))
+      .send({ sector: 'Finans', skills: ['React'], experienceYears: 5, schools: ['ODTÜ'], goals: ['Kariyer'] })
+      .expect(200);
+
+    // Sade form: deneyim yılı / okul / beceri YOK
+    await http
+      .post('/api/users/profile/complete')
+      .set(tenantHeaders(tenant.id, token))
+      .send({ sector: 'Teknoloji' })
+      .expect(200);
+
+    const user = await testPrisma.user.findUnique({ where: { id: userId }, select: { skills: true, selfProfile: true, sectorTags: true } });
+    expect(user!.skills).toEqual(['React']);
+    expect((user!.selfProfile as Record<string, unknown>).experienceYears).toBe(5);
+    expect(user!.sectorTags).toEqual(expect.arrayContaining(['finans', 'teknoloji']));
+
+    const profile = await testPrisma.userProfile.findUnique({ where: { userId } });
+    expect(profile!.industryCode).toBe('TEK');
+    expect(profile!.yearsExp).toBe(5);
+    expect(profile!.skillTags).toEqual(['react']);
+    expect(profile!.schools).toEqual(['odtü']);
+    expect(profile!.goalTags).toEqual(['kariyer']);
+  });
+
   it('registration her kullanıcı için bir UserProfile satırı oluşturur', async () => {
     await http
       .post('/api/auth/register')

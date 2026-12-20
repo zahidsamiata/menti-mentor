@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { logger } from './logger.js';
 import { escapeHtml, sanitizeHeaderText } from './htmlEscape.js';
 import { formatNpsSample, type NpsSample } from './mask.js';
+import { buildPasswordResetUrl } from './passwordReset.js';
 
 // Generic SMTP relay (Resend/Brevo vb.). service:'gmail' KALDIRILDI: Gmail App
 // Password kırılgan (Google periyodik iptal ediyor) ve gmail.com'dan sunucu gönderimi
@@ -96,13 +97,22 @@ export async function send(to: string, subject: string, html: string): Promise<b
   }
 }
 
+// PILOT-B: görüşme saatleri e-postada Türkiye saatiyle yazılır. Eskiden `toLocaleString('tr-TR')`
+// sunucunun saat dilimini (konteynerde UTC) kullanıyordu → 14:00'lük görüşme e-postada 11:00 görünüyordu.
+const MEETING_EMAIL_TIMEZONE = 'Europe/Istanbul';
+
+/** Görüşme anını e-posta için Türkiye saatiyle biçimler (ör. "25 Eylül 2026 13:00"). Saf fonksiyon. */
+export function formatMeetingTimeForEmail(at: Date): string {
+  return at.toLocaleString('tr-TR', { timeZone: MEETING_EMAIL_TIMEZONE, dateStyle: 'long', timeStyle: 'short' });
+}
+
 export async function sendMeetingRequestEmail(args: {
   toEmail: string;
   mentorName: string;
   mentiName: string;
   scheduledAt: Date;
 }): Promise<void> {
-  const tarih = escapeHtml(args.scheduledAt.toLocaleString('tr-TR'));
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
   await send(
     args.toEmail,
     'Yeni Görüşme Talebi',
@@ -117,14 +127,36 @@ export async function sendMeetingApprovalEmail(args: {
   mentiName: string;
   mentorName: string;
   scheduledAt: Date;
-}): Promise<void> {
-  const tarih = escapeHtml(args.scheduledAt.toLocaleString('tr-TR'));
-  await send(
+}): Promise<boolean> {
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
+  // PILOT-B: görüşme bağlantısı/adresi/telefonu e-postaya BİLİNÇLİ konmaz (SMTP sağlayıcısına
+  // gereksiz veri gitmesin); menti bunları panelinde ("Yaklaşan görüşmen") ve Görüşmelerim'de görür.
+  return send(
     args.toEmail,
     'Görüşme Talebiniz Onaylandı',
     `<p>Merhaba ${escapeHtml(args.mentiName)},</p>
-     <p><strong>${escapeHtml(args.mentorName)}</strong>, <strong>${tarih}</strong> tarihli görüşme talebinizi onayladı.</p>
+     <p><strong>${escapeHtml(args.mentorName)}</strong>, <strong>${tarih}</strong> (Türkiye saati) tarihli görüşme talebinizi onayladı.</p>
+     <p>Görüşme bağlantısı ya da adresi için sisteme giriş yapıp panelinize veya Görüşmelerim sayfasına bakın.</p>
      <p>Görüşmeye hazırlıklı gelmeyi unutmayın!</p>`,
+  );
+}
+
+// PILOT-B: onaylı ya da bekleyen bir görüşme taraflardan biri tarafından iptal edildiğinde
+// KARŞI tarafa bilgi. İptal gerekçesi (serbest metin) BİLİNÇLİ olarak parametre değildir —
+// ret e-postasıyla aynı ilke (KARAR-22 B): kullanıcı yazısı e-postaya/SMTP sağlayıcısına konmaz.
+export async function sendMeetingCancelledEmail(args: {
+  toEmail: string;
+  recipientName: string;
+  cancelledByName: string;
+  scheduledAt: Date;
+}): Promise<boolean> {
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
+  return send(
+    args.toEmail,
+    'Görüşme İptal Edildi',
+    `<p>Merhaba ${escapeHtml(args.recipientName)},</p>
+     <p><strong>${escapeHtml(args.cancelledByName)}</strong>, <strong>${tarih}</strong> (Türkiye saati) tarihli görüşmeyi iptal etti.</p>
+     <p>Dilerseniz sisteme giriş yaparak yeni bir görüşme planlayabilirsiniz.</p>`,
   );
 }
 
@@ -136,7 +168,7 @@ export async function sendMeetingRejectedEmail(args: {
   mentiName: string;
   scheduledAt: Date;
 }): Promise<boolean> {
-  const tarih = escapeHtml(args.scheduledAt.toLocaleString('tr-TR'));
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
   return send(
     args.toEmail,
     'Görüşme Talebiniz Hakkında',
@@ -213,7 +245,7 @@ export async function sendPasswordResetEmail(args: {
   userName: string;
   rawToken: string;
 }): Promise<void> {
-  const resetUrl = `${process.env.FRONTEND_URL ?? 'http://localhost:3001'}/reset-password?token=${encodeURIComponent(args.rawToken)}`;
+  const resetUrl = buildPasswordResetUrl(args.rawToken);
   await send(
     args.toEmail,
     'Şifre Sıfırlama Talebi',
@@ -236,7 +268,7 @@ export async function sendAdminTestCompletedNotification(args: {
     args.toEmail,
     `[${args.tenantName}] Kullanıcı DISC Testini Tamamladı — Onay Bekliyor`,
     `<p>Merhaba ${escapeHtml(args.adminName)},</p>
-     <p><strong>${escapeHtml(args.userName)}</strong> (${escapeHtml(roleLabel(args.userRole))}) DISC karakter analizini tamamladı.</p>
+     <p><strong>${escapeHtml(args.userName)}</strong> (${escapeHtml(roleLabel(args.userRole))}) DISC kişilik analizini tamamladı.</p>
      <p>Kullanıcı eşleşme havuzuna dahil edilebilmesi için onayınızı bekliyor.</p>
      <p>Lütfen admin panelinizden inceleyip onaylayın veya reddedin.</p>`,
   );
@@ -262,11 +294,11 @@ export async function sendAlgorithmAdjustmentProposal(args: {
     args.toEmail,
     `[${args.tenantName}] Algoritma Kalibrasyon Önerisi — Onayınız Bekleniyor`,
     `<p>Merhaba ${escapeHtml(args.adminName)},</p>
-     <p>Bu hafta eşleştirme algoritmanız analiz edildi. Aşağıdaki kalibrasyon önerilmektedir:</p>
+     <p>Bu hafta öneri algoritmanız analiz edildi. Aşağıdaki kalibrasyon önerilmektedir:</p>
      <table style="border-collapse:collapse;width:100%">
        <tr><th style="text-align:left;padding:8px;background:#f3f4f6">Kriter</th><th style="padding:8px;background:#f3f4f6">Önceki</th><th style="padding:8px;background:#f3f4f6">Önerilen</th></tr>
        <tr><td style="padding:8px">Sektör Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevSector)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newSector)}</strong></td></tr>
-       <tr><td style="padding:8px">Karakter/DISC Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevDisc)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newDisc)}</strong></td></tr>
+       <tr><td style="padding:8px">Kişilik/DISC Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevDisc)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newDisc)}</strong></td></tr>
      </table>
      <p><strong>Neden bu öneri?</strong><br>${escapeHtml(args.reason)}</p>
      <p>NPS Verileri: 1. ay = ${escapeHtml(formatNpsSample(args.phase1Nps))} | 3. ay = ${escapeHtml(formatNpsSample(args.phase3Nps))}</p>
@@ -358,7 +390,7 @@ export async function sendFeedbackReminderEmail(args: {
   meetingId: string;
   scheduledAt: Date;
 }): Promise<boolean> {
-  const tarih = escapeHtml(args.scheduledAt.toLocaleString('tr-TR'));
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
   return send(
     args.toEmail,
     'Görüşme Geri Bildiriminizi Bekliyoruz',
@@ -378,5 +410,48 @@ export async function sendSuspicionReportAlert(args: { toEmail: string; reportId
     `<p>Platforma yeni bir şüphe bildirimi geldi (kayıt no: <strong>${escapeHtml(args.reportId)}</strong>).</p>
      <p>Kişisel verilerin korunması için bildirimin içeriği bu e-postaya eklenmedi.
      Lütfen platform panelindeki şüphe bildirimleri bölümünden inceleyin.</p>`,
+  );
+}
+
+// PN-16 (KARAR-98): menti mesaj talebi açtı, mentör henüz yanıt vermedi → mentöre nazik hatırlatma
+// (3. ve 7. gün). Menti adı ve mesaj METNİ e-postaya KONMAZ — yalnız "bir menti" + konuşma bağlantısı.
+export async function sendMentorResponseReminderEmail(args: {
+  toEmail: string;
+  mentorName: string;
+  conversationId: string;
+  reminderNo: 1 | 2;
+}): Promise<boolean> {
+  const conversationUrl = `${config.frontendBaseUrl}/messages/${encodeURIComponent(args.conversationId)}`;
+  const opening = args.reminderNo === 1
+    ? 'Bir menti birkaç gün önce size mesaj gönderdi ve yanıtınızı bekliyor.'
+    : 'Bir menti yaklaşık bir haftadır yanıtınızı bekliyor.';
+  return send(
+    args.toEmail,
+    'Bir menti yanıtınızı bekliyor',
+    `<p>Merhaba ${escapeHtml(args.mentorName)},</p>
+     <p>${opening}</p>
+     <p>Kısa bir yanıt bile menti için çok değerli. Uygun değilseniz talebi nazikçe geri çevirmeniz de yeterli.</p>
+     <p><a href="${escapeHtml(conversationUrl)}">Konuşmayı açmak için tıklayın</a></p>`,
+  );
+}
+
+// PN-16 (KARAR-98): 10 gündür yanıtsız talep → kurum yöneticisine haber.
+// Yalnız mentör adı + bekleme süresi; menti adı ve mesaj içeriği KONMAZ (veri minimizasyonu).
+export async function sendMentorNoResponseEscalationEmail(args: {
+  toEmail: string;
+  adminName: string;
+  mentorName: string;
+  daysWaiting: number;
+}): Promise<boolean> {
+  const panelUrl = `${config.frontendBaseUrl}/admin/kpi`;
+  return send(
+    args.toEmail,
+    'Yanıt bekleyen bir mentorluk talebi var',
+    `<p>Merhaba ${escapeHtml(args.adminName)},</p>
+     <p>Mentör <strong>${escapeHtml(args.mentorName)}</strong>, bir mentinin mesaj talebine
+        <strong>${escapeHtml(args.daysWaiting)} gündür</strong> yanıt vermedi.</p>
+     <p>Yönetici panelindeki "Yanıt bekleyen talepler" listesinden mentöre mesaj gönderebilir,
+        iletişim bilgisini görebilir ya da uyarıyı yoksayabilirsiniz.</p>
+     <p><a href="${escapeHtml(panelUrl)}">Yönetici panelini açın</a></p>`,
   );
 }

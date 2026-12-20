@@ -206,4 +206,13 @@ export const config = {
   turnstile: {
     secretKey: getTurnstileSecretKey(),
   },
+
+  features: {
+    // Big Five senaryo testi (39 senaryo, "en çok ben / en az ben") — varsayılan KAPALI.
+    // Açıkken (BF-3): `/api/personality` uçları çalışır (profil kilidi + günlük soru + ilerleme)
+    // ve iki tarafta Big Five profili varsa eşleştirmenin kişilik payı Big Five'tan hesaplanır
+    // (`scoring.ts` `computeBigFiveScore`). Kapalıyken davranış BF-3 öncesiyle birebir. Desen:
+    // `email.tenantNotificationsEnabled` gibi bilinçli opt-in (yalnız tam 'true' açar).
+    bigFiveTestEnabled: process.env.BIG_FIVE_TEST_ENABLED === 'true',
+  },
 };

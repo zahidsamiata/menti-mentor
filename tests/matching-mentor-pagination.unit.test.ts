@@ -17,8 +17,6 @@ vi.mock('../src/db.js', () => ({
         sectorTags: ['teknoloji'],
         discType: 'C',
         discVector: null,
-        timeCommitment: null,
-        interactionStyle: null,
         expectationCategories: [],
       })),
       findMany: (...a: unknown[]) => userFindMany(...a),

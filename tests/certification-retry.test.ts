@@ -1,7 +1,8 @@
 /**
  * Sertifika deneme döngüsü (sınav seviyesi) + ağırlıklı tekrar.
  *
- * - 2 başarısız denemeden sonra 24s bekleme (cooldown).
+ * - Kayan 24 saatte en fazla 2 deneme (madde 158 · I-08 · KARAR-135); sonraki hak, son iki
+ *   denemenin öncekisinin +24 saatinde açılır (eski "2 başarısızda 24 saat" kuralının yerine).
  * - Bekleme sırasında yeni deneme COOLDOWN_ACTIVE ile reddedilir (sayaç artmaz).
  * - Başarısız denemede geçilemeyen konular certWrongTopics'e yazılır.
  * - getCertificationQuestions(priorityTopics) yanlış konuları başa alır (ağırlık).
@@ -19,6 +20,7 @@ import {
 } from '../src/services/certification.service.js';
 import type { Tenant } from '@prisma/client';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
 const SCORE_BY_KEY: Record<string, number> = { A: 3, B: 2, C: 1, D: 0 };
 
 async function createCertQuestion(code: string, topic: string, variant = 'A') {
@@ -91,10 +93,14 @@ describe('Sertifika deneme döngüsü', () => {
   it('cooldown dolunca yeni deneme geçerse sertifika + temizlik', async () => {
     await evaluateCertification(mentorId, tenant.id, failAll);
     await evaluateCertification(mentorId, tenant.id, failAll); // cooldown set
-    // Beklemeyi geçmişe çek (süre doldu senaryosu)
+    // Beklemeyi geçmişe çek (süre doldu senaryosu): mola bitti + iki deneme de 24 saatten eski.
     await testPrisma.tenantMembership.update({
       where: { userId_tenantId: { userId: mentorId, tenantId: tenant.id } },
-      data:  { cooldownUntil: new Date(Date.now() - 1000) },
+      data:  {
+        cooldownUntil:     new Date(Date.now() - 1000),
+        certPrevAttemptAt: new Date(Date.now() - DAY_MS - 60_000),
+        certLastAttemptAt: new Date(Date.now() - DAY_MS),
+      },
     });
 
     const r = await evaluateCertification(mentorId, tenant.id, passAll);
@@ -106,7 +112,7 @@ describe('Sertifika deneme döngüsü', () => {
     expect(m!.certWrongTopics).toEqual([]); // temizlendi
   });
 
-  it('config: attemptsBeforeCooldown ve cooldownHours tek kaynakta', () => {
+  it('config: pencere başına hak ve pencere uzunluğu tek kaynakta', () => {
     expect(CERT_CONFIG.attemptsBeforeCooldown).toBe(2);
     expect(CERT_CONFIG.cooldownHours).toBe(24);
   });
@@ -230,5 +236,105 @@ describe('Tekrar sınavda yanlış konu farklı sahneyle gelir (HTTP)', () => {
       .set(tenantHeaders(tenant.id, otherToken))
       .expect(200);
     expect(res.body.cooldownUntil).not.toBeNull();
+  });
+});
+
+// ── I-08 (madde 158 · KARAR-135): kayan 24 saatte en fazla 2 deneme ──────────────
+// Son iki deneme anı TenantMembership.certLastAttemptAt + certPrevAttemptAt'te tutulur.
+describe('I-08 · kayan 24 saatte en fazla 2 deneme (HTTP + servis)', () => {
+  let tenant: Tenant;
+  let mentorId: string;
+  let token: string;
+
+  const where = () => ({ userId_tenantId: { userId: mentorId, tenantId: tenant.id } });
+  const membership = () => testPrisma.tenantMembership.findUnique({ where: where() });
+  const certify = (answers: typeof failAll) =>
+    agent().post('/api/scoring/certify').set(tenantHeaders(tenant.id, token)).send({ answers });
+  /** Son iki denemenin öncekisinin +24 saati = bir sonraki hakkın açıldığı an. */
+  const reopensAt = async () => new Date((await membership())!.certPrevAttemptAt!.getTime() + DAY_MS).toISOString();
+
+  beforeEach(async () => {
+    await cleanDb();
+    await seedPool();
+    tenant = await createTenant();
+    const mentor = await createMentor(tenant.id);
+    mentorId = mentor.id;
+    token = (await loginAs(agent(), mentor.email, mentor.rawPassword)).accessToken;
+  });
+
+  it('3. deneme 409 COOLDOWN_ACTIVE; mola = 1. denemenin +24 saati; sayaç artmaz', async () => {
+    const first = await certify(failAll).expect(200);
+    expect(first.body.cooldownUntil).toBeNull();
+    const second = await certify(failAll).expect(200);
+    const expectedEnd = await reopensAt();
+    expect(second.body.cooldownUntil).toBe(expectedEnd);
+
+    const third = await certify(passAll).expect(409);
+    expect(third.body.error).toBe('COOLDOWN_ACTIVE');
+    expect(third.body.message).toMatch(/son 24 saatte en fazla 2 deneme/);
+    expect(third.body.cooldownUntil).toBe(expectedEnd);
+
+    const m = await membership();
+    expect(m!.certAttempts).toBe(2);
+    expect(m!.isCertified).toBe(false);
+  });
+
+  it('kayan pencere: 1. deneme 23 saat önceyse 2. denemeden sonra kilit 1 saat sürer (24 değil)', async () => {
+    await certify(failAll).expect(200);
+    const firstAt = new Date(Date.now() - 23 * 60 * 60 * 1000);
+    await testPrisma.tenantMembership.update({ where: where(), data: { certLastAttemptAt: firstAt } });
+    const second = await certify(failAll).expect(200);
+    expect(second.body.cooldownUntil).toBe(new Date(firstAt.getTime() + DAY_MS).toISOString());
+  });
+
+  it('geçen deneme de hakka sayılır: başarısız + geçti → 3. deneme reddedilir', async () => {
+    await certify(failAll).expect(200);
+    const passed = await certify(passAll).expect(200);
+    expect(passed.body.passed).toBe(true);
+    expect(passed.body.cooldownUntil).toBeNull(); // geçene mola yazılmaz
+
+    const third = await certify(failAll).expect(409);
+    expect(third.body.error).toBe('COOLDOWN_ACTIVE');
+    const m = await membership();
+    expect(m!.certAttempts).toBe(2);
+    expect(m!.isCertified).toBe(true); // 3. deneme sertifikayı düşüremedi
+    // Soru ucu da kilidi gösterir (sayfa yeniden açılınca AJ-60 metni).
+    const exam = await agent().get('/api/scoring/certification/questions')
+      .set(tenantHeaders(tenant.id, token)).expect(200);
+    expect(exam.body.cooldownUntil).toBe(await reopensAt());
+  });
+
+  it('önceki deneme 24 saatten eskiyse yeni deneme mola başlatmaz (eski 24s kuralı başlatırdı)', async () => {
+    await certify(failAll).expect(200);
+    await testPrisma.tenantMembership.update({
+      where: where(), data: { certLastAttemptAt: new Date(Date.now() - DAY_MS - 60_000) },
+    });
+    const today = await certify(failAll).expect(200);
+    expect(today.body.attempts).toBe(2);
+    expect(today.body.cooldownUntil).toBeNull();
+    const m = await membership();
+    expect(m!.certPrevAttemptAt!.getTime()).toBeLessThan(Date.now() - DAY_MS);
+  });
+
+  it('I-08 öncesi yazılmış 24 saatlik mola (deneme anları boş) aynen geçerli', async () => {
+    const legacyEnd = new Date(Date.now() + 20 * 60 * 60 * 1000);
+    await testPrisma.tenantMembership.update({
+      where: where(), data: { certAttempts: 2, cooldownUntil: legacyEnd, certLastAttemptAt: null, certPrevAttemptAt: null },
+    });
+    const res = await certify(passAll).expect(409);
+    expect(res.body.cooldownUntil).toBe(legacyEnd.toISOString());
+  });
+
+  it('eşzamanlı iki gönderim pencerenin son hakkını aşamaz (biri değerlendirilir, biri reddedilir)', async () => {
+    await evaluateCertification(mentorId, tenant.id, failAll); // pencerede 1
+    const results = await Promise.all([
+      evaluateCertification(mentorId, tenant.id, failAll),
+      evaluateCertification(mentorId, tenant.id, failAll),
+    ]);
+    const reasons = results.map((r) => r.failReason).sort();
+    expect(reasons).toEqual(['BELOW_THRESHOLD', 'COOLDOWN_ACTIVE']);
+    const m = await membership();
+    expect(m!.certAttempts).toBe(2);
+    expect(m!.certPrevAttemptAt).not.toBeNull();
   });
 });

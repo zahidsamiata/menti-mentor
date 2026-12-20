@@ -23,6 +23,8 @@ import {
   listAdmins,
   promoteToAdmin,
   demoteFromAdmin,
+  changeMemberRole,
+  getRoleHistory,
   getHealthMetrics,
   nudgeUser,
 } from '../controllers/adminController.js';
@@ -33,6 +35,7 @@ import {
   rejectTag,
 } from '../controllers/tagController.js';
 import { listTenantReports, reviewTenantReport } from '../controllers/reportController.js';
+import { getStaleRequests, postDismissStaleRequest } from '../controllers/staleRequestController.js';
 
 const router = Router();
 
@@ -59,6 +62,9 @@ router.post('/users/:id/request-correction', requestCorrection as unknown as Req
 router.post('/users/:id/rematch', triggerRematch as unknown as RequestHandler);
 // Yönetici elle dürtme (pasif üye / ölü eşleşme re-engagement) — spam-limitli, loglu
 router.post('/users/:id/nudge', nudgeUser as unknown as RequestHandler);
+// PN-16 (KARAR-98): 10+ gündür yanıtsız mesaj talepleri uyarı listesi + "yoksay"
+router.get('/stale-requests', getStaleRequests as unknown as RequestHandler);
+router.post('/stale-requests/:conversationId/dismiss', postDismissStaleRequest as unknown as RequestHandler);
 // GET /api/admin/users/:id/coaching-suggestions — kural bazlı aksiyon önerileri
 router.get('/users/:id/coaching-suggestions', getCoachingSuggestions as unknown as RequestHandler);
 
@@ -91,5 +97,9 @@ router.patch('/reports/:id', reviewTenantReport as unknown as RequestHandler);
 router.get('/managers', listAdmins as unknown as RequestHandler);
 router.post('/users/:id/promote-admin', promoteToAdmin as unknown as RequestHandler);
 router.post('/users/:id/demote-admin', demoteFromAdmin as unknown as RequestHandler);
+// U-13 (KARAR-83 A): MENTOR↔MENTI rol değiştirme — yönetici (router.use requireRole('ADMIN')).
+router.post('/users/:id/role', changeMemberRole as unknown as RequestHandler);
+// U-13C (KARAR-83 C): üyenin rol tarihçesi — yönetici.
+router.get('/users/:id/role-history', getRoleHistory as unknown as RequestHandler);
 
 export default router;
