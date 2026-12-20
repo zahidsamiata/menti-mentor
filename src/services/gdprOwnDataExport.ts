@@ -18,6 +18,7 @@
  *     gerekçesi / mentör notu → (b), eklenmez.
  *   - FeedbackLog: yalnız MENTOR/ADMIN yazar → goalAchieved yalnız kişinin MENTÖR olduğu satırlarda.
  *   - VisibilityOptIn: yazan taraf `initiatedBy` → yalnız kişinin başlattığı satırlar.
+ *   - ProductSurveyResponse (AN-52): satırı kişi kendisi üretir → tüm cevap alanları kendi verisi.
  * Karşı tarafın kimliği (id) ya da kişisel verisi (ad, e-posta, okuma izi, onay anı) HİÇBİR
  * satırda seçilmez.
  *
@@ -308,6 +309,20 @@ export const MESSAGE_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
   senderUserId: SELF_ID,
 };
 
+/**
+ * AN-52 — kişinin ürün-içi anket cevapları (ProductSurveyResponse.userId = kişi). Satırı kişi
+ * kendisi üretir (cevapladı ya da kapattı) → tümü kendi verisi. Kurum kolonu `tenantId`, yönetici
+ * yolunda filtre için kullanılır ve diğer kurum-içi kayıtlarla aynı şekilde dışa aktarılır.
+ */
+export const EXPORT_PRODUCT_SURVEY_RESPONSE_SELECT = {
+  tenantId: true, questionKey: true, answerKey: true, shownAt: true, respondedAt: true, dismissedAt: true,
+} as const satisfies Prisma.ProductSurveyResponseSelect;
+
+export const PRODUCT_SURVEY_RESPONSE_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
+  id: ROW_KEY,
+  userId: SELF_ID,
+};
+
 // ─── Şema-kapsam kaydı (birim testi okur) ───────────────────────────────────────
 
 type Coverage = { selects: ReadonlyArray<Record<string, unknown>>; excluded: Readonly<Record<string, string>> };
@@ -350,4 +365,8 @@ export const OWN_DATA_EXPORT_COVERAGE: Readonly<Record<string, Coverage>> = {
     excluded: CONVERSATION_EXPORT_EXCLUDED,
   },
   Message: { selects: [EXPORT_MESSAGE_SELECT], excluded: MESSAGE_EXPORT_EXCLUDED },
+  ProductSurveyResponse: {
+    selects: [EXPORT_PRODUCT_SURVEY_RESPONSE_SELECT],
+    excluded: PRODUCT_SURVEY_RESPONSE_EXPORT_EXCLUDED,
+  },
 };

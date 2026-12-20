@@ -18,6 +18,8 @@
  *   - discType (kişilik verisi — hassas kategori)
  *   - UserProfile.schools, UserProfile.companies, UserProfile.communities (bağlam/PII)
  *   - UserProfile.discD/I/S/C, oceanO..N, archetype (kişilik verisi — hassas kategori)
+ *   - ProductSurveyResponse.answerKey (AN-52 — ürün-içi anket cevabı, kişiye bağlı öznel/duygusal
+ *     beyan; hassas kategori DEĞİL ama sıradan PII muamelesi görür — anonimleşince SİLİNİR)
  *
  * Analitik Alanları (silinmez — anonimleştirme sonrası korunur):
  *   - sectorTags, role, tenantId (tenant-seviyesi istatistik)
@@ -59,6 +61,7 @@ import {
   EXPORT_CONVERSATION_AS_MENTOR_SELECT,
   EXPORT_CONVERSATION_AS_MENTI_SELECT,
   EXPORT_MESSAGE_SELECT,
+  EXPORT_PRODUCT_SURVEY_RESPONSE_SELECT,
 } from './gdprOwnDataExport.js';
 
 const JsonNull = Prisma.JsonNull;
@@ -151,6 +154,11 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
 
     // Kullanıcı yanıtlarını sil (DISC soruları — kişilik profili)
     await tx.userResponse.deleteMany({ where: { userId } });
+
+    // AN-52 — ürün-içi anket cevaplarını sil (kişiye bağlı öznel/duygusal beyan,
+    // UserResponse ile AYNI muamele — anonimleştirme sonrası korunacak bir "analitik" değeri yok,
+    // her satır zaten yalnız bu kullanıcıya ait — bkz. schema.prisma ProductSurveyResponse).
+    await tx.productSurveyResponse.deleteMany({ where: { userId } });
 
     // UserProfile: PII/kişilik alanlarını temizle, Analitik (skill/goal/industry/yearsExp) koru.
     // updateMany kullanılır — profil satırı yoksa sessizce no-op olur.
@@ -250,7 +258,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     'volunteerHistory', 'pastProjects', 'education', 'selfProfile',
     'discVector', 'discType', 'temperamentJson', 'discResultCard', 'enneagramWing',
     'avatarUrl', 'avatarFile', 'linkedinUrl', 'instagramUrl', 'password', 'rejectionReason',
-    'userResponses', 'sessions',
+    'userResponses', 'sessions', 'productSurveyResponses',
     'userProfile.schools', 'userProfile.companies', 'userProfile.communities',
     'userProfile.disc', 'userProfile.ocean', 'userProfile.archetype',
     'message.content', 'message.proposedStartAt', 'meeting.notes', 'meeting.requestMessage', 'meeting.phoneNumber',
@@ -375,6 +383,8 @@ export type UserDataExport = {
   conversations: ExportRow[];
   /** Kişinin GÖNDERDİĞİ mesajların içeriği. Aldığı mesajlar KARAR-138 bekliyor. */
   messagesSent: ExportRow[];
+  /** AN-52 — kişinin ürün-içi anket cevapları (cevapladığı/kapattığı sorular; başkasınınki YOK). */
+  productSurveyResponses: ExportRow[];
 };
 
 /** Kurum-filtreli (src/db.ts TENANT_SCOPED) kendi kayıtlarının kişi-ilişkisi seçimleri. */
@@ -478,7 +488,7 @@ async function findExportSubject(
 
 /**
  * Kurum filtresi DIŞINDAKİ modellerde (UserProfile, MentorFilter, MeetingCheckIn, MatchFeedback,
- * UserReport, MentorshipAgreement, Conversation, Message — src/db.ts TENANT_SCOPED'da yok) kişinin
+ * UserReport, MentorshipAgreement, Conversation, Message, ProductSurveyResponse — src/db.ts TENANT_SCOPED'da yok) kişinin
  * kendi kayıtları. Eklenti bunlara filtre eklemez → 'requestTenant' kapsamında kurum filtresi
  * burada AÇIKÇA konur (yönetici, kişinin başka kurumdaki kaydını göremez). UserProfile/MentorFilter
  * kişi-genel tek satırdır (kurum kolonu yok); yönetici yolunda kişi zaten o kurumun kaydıdır.
@@ -488,6 +498,7 @@ async function findOwnUnscopedRecords(userId: string, tenantId: string, scope: M
   const [
     userProfile, mentorFilter, meetingCheckIns, matchFeedbacks, reportsMade,
     agreementsAsMentor, agreementsAsMenti, conversationsAsMentor, conversationsAsMenti, messagesSent,
+    productSurveyResponses,
   ] = await Promise.all([
     prisma.userProfile.findUnique({ where: { userId }, select: EXPORT_USER_PROFILE_SELECT }),
     prisma.mentorFilter.findUnique({ where: { mentorId: userId }, select: EXPORT_MENTOR_FILTER_SELECT }),
@@ -506,10 +517,17 @@ async function findOwnUnscopedRecords(userId: string, tenantId: string, scope: M
       select: EXPORT_MESSAGE_SELECT,
       orderBy: { createdAt: 'asc' },
     }),
+    // AN-52 — TENANT_SCOPED dışı; yönetici yolunda kurum filtresi açıkça (inTenant).
+    prisma.productSurveyResponse.findMany({
+      where: { userId, ...inTenant },
+      select: EXPORT_PRODUCT_SURVEY_RESPONSE_SELECT,
+      orderBy: { shownAt: 'asc' },
+    }),
   ]);
   return {
     userProfile, mentorFilter, meetingCheckIns, matchFeedbacks, reportsMade,
     agreementsAsMentor, agreementsAsMenti, conversationsAsMentor, conversationsAsMenti, messagesSent,
+    productSurveyResponses,
   };
 }
 
@@ -593,6 +611,7 @@ export async function exportUserData(
     ],
     conversations: normalizeConversations(unscoped.conversationsAsMentor, unscoped.conversationsAsMenti),
     messagesSent: unscoped.messagesSent,
+    productSurveyResponses: unscoped.productSurveyResponses,
   };
 }
 
