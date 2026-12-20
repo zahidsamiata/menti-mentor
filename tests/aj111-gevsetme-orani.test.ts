@@ -43,7 +43,7 @@ describe('AJ-111: eşleştirme isteği başına gevşetme sayacı', () => {
   beforeEach(async () => { await cleanDb(); http = agent(); });
 
   it('level 3 ile sonuçlanan iki istek → o kurumun bugünkü level-3 sayacı 2; başka kademe yazılmaz', async () => {
-    // matching.test.ts "Level 3 Fallback" kurgusu: yüksek baraj + anti-match menti → level 3.
+    // matching.test.ts "Level 3 Fallback" kurgusu: yüksek baraj + düşük uyumlu (D→S) menti → level 3.
     const tenant = await createTenant();
     await testPrisma.tenant.update({ where: { id: tenant.id }, data: { minMatchScoreThreshold: 80 } });
     const mentor = await createMentor(tenant.id, { discType: 'D', sectorTags: ['teknoloji', 'finans', 'sağlık'] });

@@ -66,7 +66,7 @@ router.post(
 );
 
 // ─── Mentor ekranı ───────────────────────────────────────────────────────────
-// GET  /mentors/:mentorId/candidates → ADMIN veya MENTOR (Anti-Match filtresi matching.ts içinde aktif)
+// GET  /mentors/:mentorId/candidates → ADMIN veya MENTOR (D→S anti-match filtresi BF-2 / KARAR-65 ile kaldırıldı)
 router.get(
   '/mentors/:mentorId/candidates',
   requireRole('ADMIN', 'MENTOR'),

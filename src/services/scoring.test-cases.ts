@@ -16,7 +16,6 @@ import {
   computeSectorScore,
   computeDiscScore,
   computeTotalScore,
-  isAntiMatch,
 } from './scoring.js';
 
 let passed = 0;
@@ -118,16 +117,7 @@ const t3 = computeTotalScore({
 });
 assert('Kısmi sektör + düşük DISC (~52)', t3.totalScore, 52, 1);
 
-console.log('\n=== ANTI-MATCH TESTLERİ ===');
-
-// D mentor + S menti → anti-match
-assertBool('D mentor S menti → anti-match', isAntiMatch('D', 'S'), true);
-
-// D mentor + C menti → normal
-assertBool('D mentor C menti → normal', isAntiMatch('D', 'C'), false);
-
-// Eksik DISC → no anti-match
-assertBool('Null DISC → no anti-match', isAntiMatch(null, 'S'), false);
+// ANTI-MATCH testleri BF-2 (KARAR-65 = B) ile kaldırıldı: isAntiMatch artık yok.
 
 console.log(`\n=== SONUÇ: ${passed} geçti / ${failed} başarısız ===\n`);
 if (failed > 0) process.exit(1);
