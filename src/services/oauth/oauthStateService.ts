@@ -12,17 +12,40 @@ import { config } from '../../config.js';
 import { TOKEN_TYPES } from '../../middleware/jwtAuth.js';
 import type { OAuthStatePayload } from './oauthTypes.js';
 
-const STATE_EXPIRY_SECONDS = 600; // 10 dakika — authorization flow için yeterli
+export const STATE_EXPIRY_SECONDS = 600; // 10 dakika — authorization flow için yeterli
+
+/** GUV-2: tarayıcı bağlama çerezi için rastgele değer (çereze yazılır, state'e yalnız özeti girer). */
+export function generateBrowserBinding(): string {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+function hashBrowserBinding(binding: string): string {
+  return crypto.createHash('sha256').update(binding).digest('hex');
+}
+
+/**
+ * GUV-2: state, isteği getiren tarayıcının çereziyle eşleşiyor mu? Çerez yoksa, state bağlı
+ * değilse ya da özet tutmazsa false. Karşılaştırma sabit sürelidir (özetler eşit uzunlukta).
+ */
+export function isStateBoundToBrowser(payload: OAuthStatePayload, cookieBinding: string | undefined): boolean {
+  if (!cookieBinding || !payload.browserBindingHash) return false;
+  const expected = Buffer.from(payload.browserBindingHash, 'utf8');
+  const actual = Buffer.from(hashBrowserBinding(cookieBinding), 'utf8');
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
 
 /**
  * Tenant, rol, (varsa) davet token'ı ve KVKK onayını imzalanmış bir state string'ine dönüştürür.
  * `kvkkConsent` yalnız kayıt sayfasında kutu işaretlendiyse true gelir (GUV).
+ * `browserBinding` (GUV-2) başlangıç ucunun tarayıcıya çerezle verdiği değerdir; verilmezse state
+ * hiçbir tarayıcıya bağlı olmaz ve dönüş ucu onu reddeder.
  */
 export function createOAuthState(
   tenantSlug: string,
   role: 'MENTOR' | 'MENTI',
   inviteToken?: string,
   kvkkConsent = false,
+  browserBinding?: string,
 ): string {
   const payload: OAuthStatePayload = {
     tenantSlug,
@@ -30,6 +53,7 @@ export function createOAuthState(
     nonce: crypto.randomBytes(16).toString('hex'),
     ...(inviteToken ? { inviteToken } : {}),
     ...(kvkkConsent ? { kvkkConsent: true as const } : {}),
+    ...(browserBinding ? { browserBindingHash: hashBrowserBinding(browserBinding) } : {}),
   };
   // AJ-87: tür bilgisi — state anahtarı erişim anahtarı yerine (ya da tersi) kullanılamasın.
   return jwt.sign({ ...payload, typ: TOKEN_TYPES.OAUTH_STATE }, config.jwt.secret, { expiresIn: STATE_EXPIRY_SECONDS });
@@ -53,6 +77,7 @@ export function verifyOAuthState(state: string): OAuthStatePayload | null {
       nonce: decoded.nonce,
       ...(typeof decoded.inviteToken === 'string' ? { inviteToken: decoded.inviteToken } : {}),
       ...(decoded.kvkkConsent === true ? { kvkkConsent: true as const } : {}),
+      ...(typeof decoded.browserBindingHash === 'string' ? { browserBindingHash: decoded.browserBindingHash } : {}),
     };
   } catch {
     return null;
