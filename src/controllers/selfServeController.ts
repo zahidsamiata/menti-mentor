@@ -695,9 +695,11 @@ export async function joinViaInvitation(req: Request, res: Response) {
   const verified = verifyInvitationToken(rawToken);
   const claims = verified && (await isInvitationLinkActive(verified)) ? verified : null;
   if (!claims) {
+    // PILOT-F: "yöneticinizden yeni link isteyin" yönlendirmesini davet/kayıt ekranı kendisi yazar;
+    // burada da yazılınca ekranda iki kez görünüyordu.
     return res.status(401).json({
       error:   'TOKEN_GECERSIZ',
-      message: 'Davet linki geçersiz veya süresi dolmuş. Yöneticinizden yeni bir link isteyin.',
+      message: 'Davet linki geçersiz veya süresi dolmuş.',
       valid:   false,
     });
   }
