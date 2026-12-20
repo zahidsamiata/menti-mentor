@@ -83,6 +83,30 @@ export async function notifyMeetingRequestDeclined(
   });
 }
 
+/** PILOT-E: menti randevu talebi açtığında mentöre (POST /api/meetings/book). */
+export async function notifyMeetingRequestReceived(
+  mentorId: string,
+  tenantId: string,
+): Promise<NotificationResult> {
+  return sendPushNotification(mentorId, {
+    title: 'Yeni Görüşme Talebi',
+    body: 'Bir menti sizinle görüşme talep etti. Onayınızı bekliyor.',
+    data: { action: 'OPEN_MEETING_REQUESTS', tenantId },
+  });
+}
+
+/** PILOT-E: mentör görüşme talebini onayladığında mentiye. */
+export async function notifyMeetingRequestApproved(
+  mentiId: string,
+  tenantId: string,
+): Promise<NotificationResult> {
+  return sendPushNotification(mentiId, {
+    title: 'Görüşme Talebiniz Onaylandı',
+    body: 'Mentörünüz görüşme talebinizi onayladı. Ayrıntılar Görüşmelerim sayfasında.',
+    data: { action: 'OPEN_MEETINGS', tenantId },
+  });
+}
+
 /** Mentor, menti'nin görünürlük talebini aldığında gönderilir (Akış B). */
 export async function notifyPendingVisibilityRequest(
   mentorId: string,

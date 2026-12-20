@@ -16,6 +16,7 @@ import {
   rejectMeetingByMentor,
   cancelMeeting,
   markMeetingNotHappened,
+  getMeetingSummary,
 } from '../controllers/meetingController.js';
 import {
   submitFeedback,
@@ -58,6 +59,12 @@ router.get(
   '/active',
   requireAuth(),
   getActiveMeetings as unknown as RequestHandler,
+);
+// GET   /summary?since=ISO  → Üst çubuk göstergeleri (PILOT-E): bekleyen talep + menti güncelleme SAYILARI
+router.get(
+  '/summary',
+  requireAuth(),
+  getMeetingSummary as unknown as RequestHandler,
 );
 // GET   /weekly-limit  → Kurumun haftalık görüşme sıklığı (madde 156) — her kurum üyesi görür
 router.get(
