@@ -318,6 +318,29 @@ export async function runAutoCompleteMeetingsCron(): Promise<{ completed: number
   }
 }
 
+// PILOT-B: mentör yanıt vermeden saati geçen bekleyen (PENDING) talepler sonsuza kadar
+// "bekliyor" kalıyor ve geçmiş saate onaylanabiliyordu. Artık başlangıç saati geçen talep
+// CANCELLED'a çekilir (menti'ye "Gerçekleşmedi" olarak görünür — ret ile aynı nötr etiket).
+// Yeni bir EXPIRED enum değeri EKLENMEDİ (migration yok): CANCELLED zaten "bu görüşme sayılmaz"
+// anlamında; ayırt etmek için `notes`'a sabit metin yazılır (yalnız mentör + ADMIN görür).
+export const EXPIRED_PENDING_NOTE = 'Süresi geçti: görüşme saatine kadar yanıtlanmadı.';
+
+export async function runExpirePendingMeetingsCron(): Promise<{ expired: number }> {
+  try {
+    const result = await prisma.meeting.updateMany({
+      where: { status: 'PENDING', startsAt: { lt: new Date() } },
+      data:  { status: 'CANCELLED', notes: EXPIRED_PENDING_NOTE },
+    });
+    if (result.count > 0) {
+      void logger.info('SYSTEM', 'Cron: Süresi geçen görüşme talepleri kapatıldı', { expired: result.count });
+    }
+    return { expired: result.count };
+  } catch (err) {
+    void logger.error('SYSTEM', 'Cron: Süresi geçen talepleri kapatma başarısız', { error: String(err) });
+    return { expired: 0 };
+  }
+}
+
 // ─── Görev: Anlaşma Yenileme Kontrolü ────────────────────────────────────────
 
 const RENEWAL_WARN_DAYS = 7; // Bitmeden 7 gün önce bildir
@@ -481,6 +504,7 @@ export function startCronScheduler(): void {
   // cron'lar (feedback hatırlatıcısı zaten en az 1 saat bekliyor) burada yetersiz kalırdı.
   cron.schedule('*/15 * * * *', () => {
     void runAutoCompleteMeetingsCron();
+    void runExpirePendingMeetingsCron();
   }, { timezone: 'UTC' });
 
   // Her 6 saatte bir — Taslak tenant kurtarma e-postası (Faz 3)
