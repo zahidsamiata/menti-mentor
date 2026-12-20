@@ -81,6 +81,8 @@ const MENTOR_BUSY_STATUSES: MeetingStatus[] = [
 ];
 /** Onaylanan talep yüzünden otomatik reddedilen taleplerin notu (iç kayıt; e-postaya girmez). */
 const AUTO_DECLINED_NOTE = 'Mentör bu saat için başka bir talebi onayladı.';
+/** Mentinin aynı saatte başka mentörle görüşmesi kesinleşince düşen talebinin notu (iç kayıt). */
+const MENTI_BOOKED_ELSEWHERE_NOTE = 'Menti bu saat için başka bir mentörle görüşmesini kesinleştirdi.';
 /** Müsaitlik yanıtındaki `busy` aralıkları kaç gün ileriyi kapsar (slot takvimi bu pencereyi gösterir). */
 const BUSY_LOOKAHEAD_MS = 90 * 24 * 60 * 60 * 1000;
 /** Özet ucu: menti güncellemelerinde en fazla bu kadar geriye bakılır. */
@@ -922,6 +924,22 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
           data:  { status: MeetingStatus.CANCELLED, notes: AUTO_DECLINED_NOTE },
         });
       }
+      // Aynı mentinin AYNI saatte BAŞKA mentörlere açtığı bekleyen talepler de düşer: menti farklı
+      // mentörlere aynı saat için talep açabilir (bookMeeting), biri onaylanınca diğerleri anlamsızdır.
+      // Düşürülmezse öteki mentör onaylamaya çalışınca 409 alır ve talep saati geçene kadar asılı kalır.
+      // Menti kendi seçimiyle kesinleştirdiği için ona ret bildirimi GİTMEZ.
+      await tx.meeting.updateMany({
+        where: {
+          tenantId,
+          mentiUserId:  meeting.mentiUserId,
+          mentorUserId: { not: userId },
+          id:       { not: meeting.id },
+          status:   MeetingStatus.PENDING,
+          startsAt: { lt: meeting.endsAt },
+          endsAt:   { gt: meeting.startsAt },
+        },
+        data: { status: MeetingStatus.CANCELLED, notes: MENTI_BOOKED_ELSEWHERE_NOTE },
+      });
       return {
         kind: 'ok' as const, updated, mentiUserId: meeting.mentiUserId,
         autoDeclined: rivals.map((r) => ({ mentiUserId: r.mentiUserId, startsAt: r.startsAt })),

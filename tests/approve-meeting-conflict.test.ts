@@ -79,6 +79,18 @@ describe('KR-17: onayda çakışma kontrolü', () => {
     expect(after?.status).toBe('PENDING');
   });
 
+  it('mentinin aynı saatte başka mentöre açtığı bekleyen talep, onayla birlikte düşer', async () => {
+    const mentor2 = await createMentor(tenantId);
+    const a = await pending(mentiA.id);
+    const elsewhere = await testPrisma.meeting.create({
+      data: { tenantId, mentorUserId: mentor2.id, mentiUserId: mentiA.id, status: 'PENDING', format: 'ONLINE', startsAt: slotStart, endsAt: slotEnd },
+    });
+    const ok = await approve(a.id).expect(200);
+    expect(ok.body.autoDeclinedCount).toBe(0);
+    const after = await testPrisma.meeting.findUnique({ where: { id: elsewhere.id }, select: { status: true } });
+    expect(after?.status).toBe('CANCELLED');
+  });
+
   it('çakışmayan saatteki talep onaylanabilir', async () => {
     const a = await pending(mentiA.id);
     const laterStart = new Date(slotEnd.getTime() + 3600_000);
