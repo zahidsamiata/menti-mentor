@@ -37,6 +37,7 @@ import learningJourneyRoutes from './routes/learningJourneyRoutes.js';
 import learningJourneyAdminRoutes from './routes/learningJourneyAdminRoutes.js';
 import conversationRoutes from './routes/conversationRoutes.js';
 import surveyRoutes from './routes/surveyRoutes.js';
+import bigFiveRoutes from './routes/bigFiveRoutes.js';
 import type { RequestHandler } from 'express';
 
 const app = express();
@@ -139,6 +140,8 @@ app.use('/api/conversations', conversationRoutes);
 app.use('/api/learning-journey', learningJourneyRoutes);
 // AN-52 — ürün-içi otomatik geri bildirim anketi (pending soru + cevap/kapatma)
 app.use('/api/surveys', surveyRoutes);
+// BF-3 — Big Five senaryo akışı (profil kilidi + günlük soru + ilerleme; bayrak: BIG_FIVE_TEST_ENABLED)
+app.use('/api/personality', bigFiveRoutes);
 // Kullanıcı etiket önerisi (authenticated, tenant-scoped)
 // V-13: controller req.tenant + req.auth bekliyor ama mount'ta requireTenant/requireAuth yoktu
 // → uç fail-closed 401 dönüyordu (ölü uç). Diğer tenant-scoped uçlarla tutarlı hale getirildi.

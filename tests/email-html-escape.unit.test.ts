@@ -85,6 +85,19 @@ describe('GV-15: her gönderim fonksiyonu kullanıcı metnini kaçırır', () =>
     expect(html).toContain('Merhaba Örnek Menti,');
   });
 
+  it('sendMeetingCancelledEmail (PILOT-B)', async () => {
+    await email.sendMeetingCancelledEmail({ toEmail: TO, recipientName: 'Örnek Menti', cancelledByName: EVIL, scheduledAt: DATE });
+    const html = lastHtml();
+    expectEscaped(html);
+    expect(html).toContain('Merhaba Örnek Menti,');
+  });
+
+  it('PILOT-B: görüşme saati e-postada Türkiye saatiyle yazılır (UTC 10:00 → 13:00)', async () => {
+    await email.sendMeetingApprovalEmail({ toEmail: TO, mentiName: 'Örnek Menti', mentorName: 'Örnek Mentör', scheduledAt: DATE });
+    expect(lastHtml()).toContain(email.formatMeetingTimeForEmail(DATE));
+    expect(email.formatMeetingTimeForEmail(DATE)).toContain('13:00');
+  });
+
   it('sendNewChatMessageEmail', async () => {
     await email.sendNewChatMessageEmail({ toEmail: TO, recipientName: 'Alıcı Kişi', senderName: EVIL });
     expectEscaped(lastHtml());

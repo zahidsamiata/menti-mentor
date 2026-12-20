@@ -405,6 +405,11 @@ model User {
   // Kesirli DISC vektörü: {D, I, S, C: 0-1 normalised, confidence: 0-1}
   discVector Json?
 
+  // BF-3 — Big Five senaryo profili: {o, c, e, a, n: 0-100, answered: int}. Yalnız 5 çekirdek
+  // senaryo bitince yazılır (öncesinde null = "Big Five profili yok" → eşleştirme DISC'e düşer).
+  // Sunucu hesaplar (`bigFiveProfileService`), istemci yazamaz. Kişilik verisi — hassas kategori.
+  bigFiveProfile Json?
+
   // Serbest biçim metadata deposu — şema kısıtı yoktur.
   // Önerilen yapı: { personal, professional, tracking, customMetrics, certifications, ... }
   // Tüm alanlar isteğe bağlıdır; istemci istediği anahtarı ekleyebilir.
@@ -465,6 +470,9 @@ model User {
 
   // AN-52 — ürün-içi otomatik geri bildirim anketi cevapları (persona/davranış sinyali)
   productSurveyResponses ProductSurveyResponse[]
+
+  // BF-3 — Big Five senaryo cevapları ("en çok ben / en az ben")
+  bigFiveResponses BigFiveResponse[]
 
   // email @unique ile global unique; ayrıca tenant bazlı sorgular için index
   @@index([tenantId, role, isActive])
@@ -1526,4 +1534,22 @@ model ProductSurveyResponse {
   // (UI kontrolü tek başına yeterli değil — aynı kullanıcı iki sekmede aynı anda görebilir).
   @@unique([userId, questionKey])
   @@index([tenantId, questionKey])
+}
+
+// ─── BF-3 — Big Five senaryo cevapları ────────────────────────────────────────
+// Senaryo metinleri DB'de DEĞİL, kodda (`src/data/bigFiveBank.ts`) — `scenarioCode` o sabit
+// listenin kodudur (BF_CORE_1..5, BF_P01..34). Kişi-geneli veri: kişilik kuruma değil kişiye
+// aittir (UserResponse ile AYNI ilke → tenantId YOK). KVKK: dışa aktarılır, anonimleştirmede silinir.
+model BigFiveResponse {
+  id           String   @id @default(cuid())
+  userId       String
+  scenarioCode String
+  mostKey      String // "en çok ben" şıkkı (A/B/C)
+  leastKey     String // "en az ben" şıkkı (A/B/C) — mostKey'den farklı olmak zorunda
+  createdAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Her senaryo kişi başına bir kez — iki sekmeden çift gönderim DB seviyesinde engellenir.
+  @@unique([userId, scenarioCode])
 }

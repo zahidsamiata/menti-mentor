@@ -10,6 +10,7 @@ import {
   forgotPassword,
   resetPassword,
   oauthRedirect,
+  oauthProviders,
   oauthCallback,
   getMe,
   reapply,
@@ -83,6 +84,11 @@ router.post('/reapply', loginRateLimiter, reapply as unknown as RequestHandler);
  * çalışmaz, istek OAuth başlatmaya düşer (bilinmeyen ad → 404 PROVIDER_BULUNAMADI).
  * Regresyon testi: tests/auth-route-order.test.ts
  */
+// GET /api/auth/providers — PILOT-A: yapılandırılmış OAuth sağlayıcıları ({ google, linkedin }
+// boolean). KASITLI public (CLAUDE.md listesi); yalnız `/api` genel hız sınırı. `/:provider`
+// catch-all'ın ÜSTÜNDE olmalı (GV-21).
+router.get('/providers', oauthProviders as unknown as RequestHandler);
+
 router.get('/:provider', oauthRedirect as unknown as RequestHandler);
 router.get('/:provider/callback', oauthCallback as unknown as RequestHandler);
 

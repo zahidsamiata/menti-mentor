@@ -14,6 +14,7 @@ import {
   markFeedbackPrompted,
   approveMeetingByMentor,
   rejectMeetingByMentor,
+  cancelMeeting,
   markMeetingNotHappened,
 } from '../controllers/meetingController.js';
 import {
@@ -118,6 +119,13 @@ router.post(
 );
 // POST /:meetingId/mark-not-happened → Mentor otomatik-tamamlanmış toplantıyı düzeltir
 // (U-01, COMPLETED → CANCELLED, "gerçekleşmedi")
+// POST /:meetingId/cancel → Taraflardan biri (mentör ya da menti) bekleyen/onaylı görüşmeyi iptal eder
+// (PILOT-B). Rol kapısı yok: yetki handler'da — yalnız görüşmenin tarafı, kendi kurumunda.
+router.post(
+  '/:meetingId/cancel',
+  requireAuth(),
+  cancelMeeting as unknown as RequestHandler,
+);
 router.post(
   '/:meetingId/mark-not-happened',
   requireRole('MENTOR'),

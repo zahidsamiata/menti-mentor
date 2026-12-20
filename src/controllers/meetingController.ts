@@ -4,7 +4,9 @@ import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { isHttpUrl } from '../services/safeUrl.js';
 import { UserRole, MeetingFormat, MeetingStatus, Weekday } from '@prisma/client';
-import { sendMeetingRequestEmail, sendMeetingApprovalEmail, sendMeetingRejectedEmail } from '../services/emailService.js';
+import {
+  sendMeetingRequestEmail, sendMeetingApprovalEmail, sendMeetingRejectedEmail, sendMeetingCancelledEmail,
+} from '../services/emailService.js';
 import { logger } from '../services/logger.js';
 import { validateRequest, sendValidationError } from '../middleware/validate.js';
 import { isPairBlocked } from '../services/blockList.js';
@@ -312,6 +314,10 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
       ...(mentorId && { mentorUserId: mentorId }),
       ...(mentiId  && { mentiUserId:  mentiId  }),
       ...(status   && { status }),
+      // PILOT-B: saati geçmiş bekleyen talep artık onaylanamaz (approveMeetingByMentor 409) —
+      // "bekleyen talepler" listesinde de görünmez. Cron (runExpirePendingMeetingsCron) bunları
+      // en geç 15 dakikada CANCELLED'a çeker; bu filtre aradaki pencereyi kapatır.
+      ...(status === 'PENDING' && { startsAt: { gt: new Date() } }),
       ...(pendingFeedback && { status: 'COMPLETED', hasFeedback: false }),
     },
     orderBy: { startsAt: 'desc' },
@@ -319,14 +325,21 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
       mentor: { select: { id: true, fullName: true } },
       menti:  { select: { id: true, fullName: true, sectorTags: true, expectationCategories: true } },
       match:  { select: { id: true, predictedScore: true, sectorScore: true, characterScore: true } },
+      // PILOT-B: "N görüşme değerlendirme bekliyor" sayacı, isteyen kullanıcının KENDİ check-in'i
+      // olmayan tamamlanmış görüşmeleri saymalı. Yalnız kendi kaydının varlığı okunur (id) —
+      // karşı tarafın değerlendirmesi bu yanıttan sızmaz.
+      checkIns: { where: { userId: meId ?? '' }, select: { id: true } },
     },
   });
 
   // P-05 / KARAR-22 (B): `notes` mentörün iç notudur (ret gerekçesi, "gerçekleşmedi" nedeni) —
   // menti bu gerekçeyi ASLA görmez. Yalnız görüşmenin mentörü ve ADMIN görür.
-  const items = meetings.map((m) =>
-    isAdmin || m.mentorUserId === meId ? m : { ...m, notes: null },
-  );
+  const items = meetings.map(({ checkIns, ...m }) => {
+    const myCheckInDone = checkIns.length > 0;
+    return isAdmin || m.mentorUserId === meId
+      ? { ...m, myCheckInDone }
+      : { ...m, notes: null, myCheckInDone };
+  });
 
   return res.json({ items, total: items.length });
 }
@@ -731,6 +744,7 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   type ApproveOutcome =
     | { kind: 'not_found' }
     | { kind: 'missing_link' }
+    | { kind: 'expired' }
     | { kind: 'conflict' }
     | { kind: 'ok'; updated: Awaited<ReturnType<typeof prisma.meeting.update>>; mentiUserId: string };
   let outcome: ApproveOutcome;
@@ -745,6 +759,12 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
       // KARAR-7 (A): ONLINE görüşme linksiz onaylanamaz — mentör bu adımda girmek zorunda.
       if (meeting.format === MeetingFormat.ONLINE && !locationUrl) {
         return { kind: 'missing_link' as const };
+      }
+
+      // PILOT-B: saati geçmiş talep onaylanamaz — aksi halde geçmişe "onaylı" görüşme yazılıyor,
+      // cron onu hemen COMPLETED yapıyor ve hiç olmamış görüşme için değerlendirme isteniyordu.
+      if (meeting.startsAt.getTime() <= Date.now()) {
+        return { kind: 'expired' as const };
       }
 
       const clash = await tx.meeting.findFirst({
@@ -781,6 +801,12 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   if (outcome.kind === 'missing_link') {
     return sendValidationError(res, 'Online görüşmeyi onaylamak için görüşme bağlantısı girmelisiniz.');
   }
+  if (outcome.kind === 'expired') {
+    return res.status(409).json({
+      error:   'TALEP_SURESI_GECTI',
+      message: 'Bu talebin görüşme saati geçtiği için artık onaylanamaz.',
+    });
+  }
   if (outcome.kind === 'conflict') {
     return res.status(409).json({ error: 'Bu saatte sizin ya da mentinin onaylanmış başka bir görüşmesi var.' });
   }
@@ -791,7 +817,35 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   const { notifyVisibilityApproved } = await import('../services/notificationService.js');
   void notifyVisibilityApproved(meeting.mentiUserId, tenantId);
 
+  // PILOT-B: canlı onay yolu (mentör paneli) mentiye e-posta GÖNDERMİYORDU — onay maili yalnız
+  // arayüzü olmayan PATCH /:id yolundaydı; menti onaylandığını hiçbir yerden öğrenemiyordu.
+  // Ret yoluyla simetrik: yanıtı bekletmez, SMTP kapalı/başarısızsa onay yine tamamlanır.
+  void notifyMeetingApproved(tenantId, userId, meeting.mentiUserId, updated.startsAt);
+
   return res.json({ meeting: updated });
+}
+
+/** PILOT-B: onay e-postası — non-fatal, PII loglanmaz. */
+async function notifyMeetingApproved(
+  tenantId: string, mentorUserId: string, mentiUserId: string, startsAt: Date,
+): Promise<void> {
+  try {
+    const [mentor, menti] = await Promise.all([
+      prisma.user.findFirst({ where: { id: mentorUserId, tenantId }, select: USER_CONTACT_SELECT }),
+      prisma.user.findFirst({ where: { id: mentiUserId,  tenantId }, select: USER_CONTACT_SELECT }),
+    ]);
+    if (!menti?.email) return;
+    await sendMeetingApprovalEmail({
+      toEmail:     menti.email,
+      mentiName:   menti.fullName,
+      mentorName:  mentor?.fullName ?? 'Mentörünüz',
+      scheduledAt: startsAt,
+    });
+  } catch (err) {
+    logger.warn('EMAIL', 'Onay bildirimi gönderilemedi', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 // AJ-12: mentörün ret gerekçesi — approveMeetingByMentor (:626 ApproveMeetingSchema) ile aynı
@@ -848,6 +902,108 @@ export async function rejectMeetingByMentor(req: RequestWithTenant, res: Respons
   );
 
   return res.json({ meeting: updated });
+}
+
+// PILOT-B: taraflardan biri (mentör ya da menti) bekleyen ya da onaylı görüşmeyi iptal eder.
+// Gerekçe opsiyonel; e-postaya KONMAZ (KARAR-22 B ilkesi), `notes` alanına yazılır — `notes`
+// menti'ye listMeetings'te zaten dönmez (yalnız mentör + ADMIN görür).
+const CANCEL_REASON_MAX = 300;
+const CancelMeetingSchema = z.object({
+  reason: z.string().trim().max(CANCEL_REASON_MAX, `İptal gerekçesi en fazla ${CANCEL_REASON_MAX} karakter olabilir.`).optional(),
+});
+
+/** İptal edilebilir statüler: onay bekleyen talep (menti geri çeker) ve onaylı görüşme. */
+const CANCELLABLE_STATUSES: MeetingStatus[] = [MeetingStatus.PENDING, MeetingStatus.SCHEDULED];
+
+// 4-b2) cancelMeeting — POST /api/meetings/:meetingId/cancel
+//
+// Yetki (IDOR): kimlik oturumdan; görüşme `tenantId` + taraf (mentorUserId|mentiUserId) ile aranır
+// — komşu approve/reject uçlarıyla aynı desen, yabancı görüşme varlığı sızdırmadan 404.
+// Kurallar: yalnız PENDING/SCHEDULED ve başlangıcı gelecekte olan görüşme (409); zaten
+// CANCELLED ise idempotent 200 (durum/e-posta tekrarlanmaz). Slot ayrıca "serbest bırakılmaz":
+// müsaitlik bloklardan türetilir, çakışma yalnız SCHEDULED/IN_PROGRESS'e bakar → CANCELLED
+// görüşmenin saati kendiliğinden yeniden alınabilir olur. Görüşme değişiklikleri için ayrı bir
+// denetim kaydı (audit) tutulmuyor (approve/reject de tutmuyor) — `notes` + updatedAt iz bırakır.
+export async function cancelMeeting(req: RequestWithTenant, res: Response) {
+  const ctx = getCtx(req);
+  if (!ctx) return res.status(401).json({ error: 'Kimlik veya tenant bağlamı yok.' });
+  const { userId, tenantId } = ctx;
+
+  const meetingId = req.params['meetingId'] as string;
+  const parsed = validateRequest(CancelMeetingSchema, req.body ?? {}, res);
+  if (!parsed.success) return parsed.response;
+  const reason = parsed.data.reason || undefined;
+
+  const meeting = await prisma.meeting.findFirst({
+    where:  { id: meetingId, tenantId, OR: [{ mentorUserId: userId }, { mentiUserId: userId }] },
+    select: { id: true, status: true, startsAt: true, mentorUserId: true, mentiUserId: true },
+  });
+  if (!meeting) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Görüşme bulunamadı veya yetkiniz yok.' });
+  }
+  if (meeting.status === MeetingStatus.CANCELLED) {
+    return res.json({ meeting, alreadyCancelled: true });
+  }
+  if (!CANCELLABLE_STATUSES.includes(meeting.status)) {
+    return res.status(409).json({ error: 'IPTAL_EDILEMEZ', message: 'Bu görüşme artık iptal edilemez.' });
+  }
+  if (meeting.startsAt.getTime() <= Date.now()) {
+    return res.status(409).json({ error: 'IPTAL_EDILEMEZ', message: 'Başlangıç saati geçmiş bir görüşme iptal edilemez.' });
+  }
+
+  const cancelledByMentor = meeting.mentorUserId === userId;
+  const roleLabel = cancelledByMentor ? 'mentör' : 'menti';
+  const note = reason ? `İptal (${roleLabel}): ${reason}` : `İptal edildi (${roleLabel}).`;
+
+  // Eşzamanlı onay/iptal yarışında durumu koşullu güncelle: arada statü değiştiyse dokunma.
+  const { count } = await prisma.meeting.updateMany({
+    where: {
+      id: meeting.id, tenantId,
+      status:   { in: CANCELLABLE_STATUSES },
+      startsAt: { gt: new Date() },
+    },
+    data: { status: MeetingStatus.CANCELLED, notes: note },
+  });
+  if (count === 0) {
+    return res.status(409).json({ error: 'IPTAL_EDILEMEZ', message: 'Görüşmenin durumu değişti, lütfen sayfayı yenileyin.' });
+  }
+
+  const updated = await prisma.meeting.findFirst({
+    where:  { id: meeting.id, tenantId },
+    select: { id: true, status: true, startsAt: true, endsAt: true, mentorUserId: true, mentiUserId: true },
+  });
+
+  void notifyMeetingCancelled(
+    tenantId,
+    userId,
+    cancelledByMentor ? meeting.mentiUserId : meeting.mentorUserId,
+    meeting.startsAt,
+  );
+
+  return res.json({ meeting: updated });
+}
+
+/** PILOT-B: iptal e-postası karşı tarafa — non-fatal, PII loglanmaz. */
+async function notifyMeetingCancelled(
+  tenantId: string, cancellerId: string, recipientId: string, startsAt: Date,
+): Promise<void> {
+  try {
+    const [canceller, recipient] = await Promise.all([
+      prisma.user.findFirst({ where: { id: cancellerId, tenantId }, select: USER_CONTACT_SELECT }),
+      prisma.user.findFirst({ where: { id: recipientId, tenantId }, select: USER_CONTACT_SELECT }),
+    ]);
+    if (!recipient?.email) return;
+    await sendMeetingCancelledEmail({
+      toEmail:         recipient.email,
+      recipientName:   recipient.fullName,
+      cancelledByName: canceller?.fullName ?? 'Görüşme tarafı',
+      scheduledAt:     startsAt,
+    });
+  } catch (err) {
+    logger.warn('EMAIL', 'İptal bildirimi gönderilemedi', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 const MarkNotHappenedSchema = z.object({

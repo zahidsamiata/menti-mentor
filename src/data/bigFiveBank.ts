@@ -15,8 +15,8 @@
  * kullanılmaz (havuz sırası onları atlar).
  *
  * Ağırlıklar elle yazılmaz: her şıkkın belgedeki etiketi (`tag`) tek bir sabit
- * (`BIG_FIVE_TAG_WEIGHTS`) üzerinden sayıya çevrilir. Bu dosya henüz hiçbir akışa
- * bağlı değildir (bayrak: `config.features.bigFiveTestEnabled`, varsayılan kapalı).
+ * (`BIG_FIVE_TAG_WEIGHTS`) üzerinden sayıya çevrilir. Akış: `services/bigFiveProfileService.ts`
+ * (BF-3; bayrak: `config.features.bigFiveTestEnabled`, varsayılan kapalı).
  */
 
 import type { OceanKey } from '../services/scoring.config.js';
@@ -66,8 +66,8 @@ export interface BigFiveScenario {
 }
 
 /**
- * ⚠️ ÖNERİLEN DEĞERLER — PO ONAYI BEKLİYOR.
- * Belge etiketleri sözeldir; sayıya çeviri ürün kararıdır. Önerilen:
+ * Etiket → sayı çevirisi. PO 2026-12-20: teknik karar ajana bırakıldı; değerler aşağıdaki gibi
+ * kesinleşti:
  *   yüksek +3 · orta +1 · düşük −3 · yan sinyal = seviye değeri × 0.5
  *   (yüksek yan sinyal +1.5, düşük yan sinyal −1.5, orta yan sinyal +0.5).
  * `orta` bilinçli olarak 0 DEĞİLDİR: puanlayıcı 0 ağırlığı atlar, orta şık sayılmazdı.

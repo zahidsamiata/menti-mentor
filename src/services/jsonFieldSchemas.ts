@@ -103,7 +103,23 @@ export const TemperamentResultWriteSchema = z.strictObject({
   confidence: z.enum(['HIGH', 'MEDIUM', 'LOW']),
 });
 
-export type PsychometricJsonField = 'discVector' | 'discResultCard' | 'temperamentJson';
+const oceanScore = z.number().min(0).max(100);
+
+/**
+ * BF-3 — `User.bigFiveProfile`: sunucunun 5 çekirdek senaryo bitince hesapladığı Big Five
+ * profili (`bigFiveProfileService.computeBigFiveProfile`). o/c/e/a/n 0-100; `answered` profile
+ * giren senaryo sayısı. Strict: ham cevap ya da başka alan gömülemez.
+ */
+export const BigFiveProfileWriteSchema = z.strictObject({
+  o: oceanScore,
+  c: oceanScore,
+  e: oceanScore,
+  a: oceanScore,
+  n: oceanScore,
+  answered: z.number().int().min(0),
+});
+
+export type PsychometricJsonField = 'discVector' | 'discResultCard' | 'temperamentJson' | 'bigFiveProfile';
 
 /** Yazım öncesi doğrulama hatası — değer değil, yalnız alan adı + sorunlu yollar taşır (KVKK). */
 export class JsonFieldValidationError extends Error {

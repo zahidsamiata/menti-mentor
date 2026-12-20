@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { socialUrlSchema } from '../services/socialUrl.js';
+import { fullNameSchema } from '../services/fullName.js';
 import { validateRequest } from '../middleware/validate.js';
 import {
   DiscResultCardWriteSchema,
@@ -282,6 +283,8 @@ const CompleteProfileSchema = z.object({
   sector:                SECTOR_TAG_SCHEMA,
   skills:                z.array(z.string().min(1).max(100)).max(30).default([]),
   experienceYears:       z.number().int().min(0).max(60),
+  // PILOT-A: onboarding'de ad soyad onaylanır/düzeltilir (opsiyonel — gönderilmezse dokunulmaz).
+  fullName:              fullNameSchema.optional(),
   // Rol-spesifik alanlar (opsiyonel — menti ve mentor akışları bu endpoint'i paylaşır)
   expectationCategories: z.array(z.enum(EXPECTATION_CATEGORIES)).max(6).optional(),
   // ── UserProfile skorlama alanları için opsiyonel veri toplama (Aşama 1) ──────
@@ -304,7 +307,7 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
   if (!parsed.success) return parsed.response;
 
   const {
-    sector, skills, experienceYears, expectationCategories,
+    sector, skills, experienceYears, expectationCategories, fullName,
     goals, schools, companies, communities,
   } = parsed.data;
 
@@ -332,6 +335,7 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
       selfProfile: updatedSelf,
       // Rol-spesifik alanlar: yalnızca gönderilmişse güncelle
       ...(expectationCategories !== undefined && { expectationCategories }),
+      ...(fullName !== undefined && { fullName }),
     },
     select: {
       id:                    true,
