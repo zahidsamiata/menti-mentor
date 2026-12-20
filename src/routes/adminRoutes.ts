@@ -35,6 +35,7 @@ import {
   rejectTag,
 } from '../controllers/tagController.js';
 import { listTenantReports, reviewTenantReport } from '../controllers/reportController.js';
+import { getPilotTracking } from '../controllers/pilotTrackingController.js';
 import { getStaleRequests, postDismissStaleRequest } from '../controllers/staleRequestController.js';
 
 const router = Router();
@@ -49,6 +50,8 @@ router.get('/kpi', getKpiDashboard as unknown as RequestHandler);
 router.get('/kpi/export', exportKpiReport as unknown as RequestHandler);
 // "Kimse kaynıyor mu" — mentörsüz menti / ölü eşleşme / pasif üye + arz-talep dengesi (drill-down)
 router.get('/health-metrics', getHealthMetrics as unknown as RequestHandler);
+// PILOT-C: kişi bazlı pilot ilerlemesi (test · talep · görüşme · değerlendirme · son giriş) — yalnız var/yok + sayı
+router.get('/pilot-tracking', getPilotTracking as unknown as RequestHandler);
 
 // ─── Kullanıcı Yönetimi ───────────────────────────────────────────────────────
 router.get('/users', adminListUsers as unknown as RequestHandler);
