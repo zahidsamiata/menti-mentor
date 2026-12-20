@@ -39,6 +39,9 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
     const menti = await createMenti(tenant.id, { discType: 'D', sectorTags: ['t1', 't2'] });
     const dusuk  = await createMentor(tenant.id, { discType: 'D', sectorTags: ['t1'] }); // totalScore 54
     const yuksek = await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] }); // totalScore 64
+    // PILOT-D: baraj yalnız en az MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD (5) mentör geçerse uygulanır —
+    // dışlama senaryosu için 4 ek "yüksek" aday (toplam 5 geçen).
+    for (let i = 0; i < 4; i++) await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] });
     return { menti, dusuk, yuksek };
   }
 
@@ -90,6 +93,16 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
     // yüzünden değil. Eşik kimseyi geçirmiyorsa atlanır, mevcut adaylar (soluk olsa bile) döner.
     expect(ids).toContain(dusuk.id);
     expect(ids).toContain(yuksek.id);
+  });
+
+  it('PILOT-D: 5ten az mentör barajı geçerse baraj altındakiler de görünür, geçenlerin arkasında', async () => {
+    await setThreshold(tenant, 60);
+    const menti = await createMenti(tenant.id, { discType: 'D', sectorTags: ['t1', 't2'] });
+    const dusuk  = await createMentor(tenant.id, { discType: 'D', sectorTags: ['t1'] }); // 54
+    const yuksek = await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] }); // 64
+
+    const ids = (await mentorMatchesOf(menti)).map((i) => i.mentorId);
+    expect(ids).toEqual([yuksek.id, dusuk.id]);
   });
 
   it('negatif: başka kurumun mentörü hiçbir durumda (fallback dahil) listede yok', async () => {

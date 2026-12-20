@@ -106,6 +106,11 @@ function byScoreDescThenId<T extends { totalScore: number }>(idOf: (item: T) => 
 export const MATCH_CANDIDATE_PAGE_SIZE = 500;
 export const MAX_MATCH_CANDIDATES = 5000;
 
+// PILOT-D: menti yönünde kurum barajı (minMatchScoreThreshold, varsayılan 50) ancak en az bu
+// kadar mentör barajı geçiyorsa uygulanır. Küçük pilotta (3-4 mentör) baraj menti'ye 1-2 mentör
+// bırakıyordu; az mentör geçerse baraj altındakiler de skor sırasıyla (geçenlerin ARKASINDA) gösterilir.
+export const MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD = 5;
+
 async function collectCandidatePages<T extends { id: string }>(
   fetchPage: (afterId: string | undefined) => Promise<T[]>,
 ): Promise<T[]> {
@@ -573,7 +578,10 @@ export async function rankMentorsForMenti(args: {
   // Deadlock önleme: rankMentisForMentor'daki level-3 kaçışıyla SİMETRİK (bkz. :278-280) —
   // küçük/yeni kurumda eşiği geçen HİÇ mentör yoksa eşik atlanır; menti "hiç mentör yok"
   // durumuna (PS-10 boş-liste mesajı) yalnız GERÇEKTEN mentör yokken düşer, baraj yüzünden değil.
-  const withinThreshold = aboveThreshold.length > 0 ? aboveThreshold : scored;
+  // PILOT-D: kaçış "hiç geçen yok" yerine "MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD'dan az geçen var"
+  // durumunda tetiklenir. `scored` skora göre sıralı olduğundan geçenler zaten önde kalır.
+  const withinThreshold =
+    aboveThreshold.length >= MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD ? aboveThreshold : scored;
 
   // SEKTÖR filtresi eşik/kaçış hesabından SONRA uygulanır: filtreli liste, filtresiz listenin
   // birebir alt kümesidir (aynı skor, aynı sıra, aynı baraj). Önce uygulansaydı deadlock kaçışı
