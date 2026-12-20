@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { socialUrlSchema } from '../services/socialUrl.js';
+import { fullNameSchema } from '../services/fullName.js';
 import { sendAdminNewUserNotification } from '../services/emailService.js';
 import { notifyAdminsPendingUser } from '../services/notificationService.js';
 import {
@@ -388,6 +389,8 @@ const OPTIONAL_JSON_STR = (max: number) =>
   z.preprocess((v) => (v === '' ? undefined : v), z.string().max(max).optional());
 
 const UpdateMyProfileSchema = z.object({
+  // PILOT-A: kullanıcı kendi görünen adını düzeltebilir (kayıtta yanlış girildiyse).
+  fullName:         fullNameSchema.optional(),
   // String? alanlar — null doğrudan Prisma'ya geçebilir
   bioSummary:       NULLABLE_STR(1000),
   expertiseDetails: NULLABLE_STR(1000),

@@ -25,6 +25,7 @@ import { config } from '../config.js';
 import { validateRequest } from '../middleware/validate.js';
 import { isTenantSuspended, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../middleware/tenantSuspension.js';
 import { passwordSchema } from '../services/passwordPolicy.js';
+import { fullNameSchema } from '../services/fullName.js';
 import {
   setRefreshCookie,
   clearRefreshCookie,
@@ -38,7 +39,7 @@ import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 const RegisterSchema = z.object({
   email: z.string().email('Geçerli bir e-posta adresi girin'),
   password: passwordSchema,
-  fullName: z.string().min(2, 'Ad soyad zorunlu').max(120),
+  fullName: fullNameSchema,
   role: z.enum(['MENTOR', 'MENTI'], { error: 'Rol mentör ya da menti olmalı.' }),
   tenantSlug: z.string().min(1, 'Kuruluş kodu zorunlu'),
   // KVKK Md.5 — bireysel kullanıcı açık rızası; frontend checkbox zorunlu,
@@ -742,6 +743,26 @@ type OAuthProviderKey = keyof typeof OAUTH_PROVIDERS;
 // düz nesne erişimi `constructor` gibi miras anahtarlarını da "var" sayardı.
 function isOAuthProviderKey(key: unknown): key is OAuthProviderKey {
   return typeof key === 'string' && Object.hasOwn(OAUTH_PROVIDERS, key);
+}
+
+/** Sağlayıcı yalnız istemci kimliği VE sırrı tanımlıysa kullanılabilir sayılır. */
+function isOAuthProviderConfigured(key: OAuthProviderKey): boolean {
+  const { clientId, clientSecret } = config.oauth[key];
+  return clientId.trim() !== '' && clientSecret.trim() !== '';
+}
+
+/**
+ * GET /api/auth/providers — PILOT-A: hangi OAuth sağlayıcılarının yapılandırıldığını döndürür
+ * (`{ google: boolean, linkedin: boolean }`). Public: giriş/kayıt sayfası yalnız çalışan
+ * butonları göstersin diye (yapılandırılmamış sağlayıcıya tıklayan kullanıcı ham 503 JSON
+ * görüyordu). Yalnız boolean döner — kimlik/sır bilgisi sızmaz. `/api` genel hız sınırı altında.
+ */
+export function oauthProviders(_req: Request, res: Response) {
+  const providers = Object.fromEntries(
+    (Object.keys(OAUTH_PROVIDERS) as OAuthProviderKey[]).map((key) => [key, isOAuthProviderConfigured(key)]),
+  ) as Record<OAuthProviderKey, boolean>;
+  res.set('Cache-Control', 'public, max-age=300');
+  return res.json(providers);
 }
 
 const OAuthInitSchema = z.object({
