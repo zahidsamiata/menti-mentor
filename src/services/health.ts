@@ -21,6 +21,19 @@ export interface HealthStatus {
 }
 
 /**
+ * PILOT-F: çalışan commit'i ilk dolu kaynaktan al. Dockerfile `GIT_SHA`'yı build-arg verilmezse
+ * 'unknown' olarak ENV'e yazdığı için `??` zinciri yetmez — 'unknown'/boş değer atlanır.
+ * `GIT_COMMIT` / `SOURCE_COMMIT` dağıtım aracının çalışma anında verebileceği alternatif adlardır.
+ */
+export function resolveBuildCommit(env: NodeJS.ProcessEnv): string {
+  for (const key of ['GIT_SHA', 'GIT_COMMIT', 'SOURCE_COMMIT'] as const) {
+    const value = env[key]?.trim();
+    if (value && value !== 'unknown') return value;
+  }
+  return 'unknown';
+}
+
+/**
  * Sağlık durumu — HAFİF DB canlılık kontrolü (SELECT 1) dahil. (W denetimi §4#8)
  *
  * Neden: `/health` Docker healthcheck (`docker-compose.yml`) tarafından kullanılıyor ve
@@ -49,7 +62,7 @@ export async function getHealthStatus(): Promise<HealthStatus> {
     env: config.nodeEnv,
     ts: new Date().toISOString(),
     version: process.env.npm_package_version ?? '0.1.0',
-    commit: process.env.GIT_SHA ?? 'unknown',
+    commit: resolveBuildCommit(process.env),
     uptime: Math.floor(process.uptime()),
   };
 }
