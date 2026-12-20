@@ -97,13 +97,22 @@ export async function send(to: string, subject: string, html: string): Promise<b
   }
 }
 
+// PILOT-B: görüşme saatleri e-postada Türkiye saatiyle yazılır. Eskiden `toLocaleString('tr-TR')`
+// sunucunun saat dilimini (konteynerde UTC) kullanıyordu → 14:00'lük görüşme e-postada 11:00 görünüyordu.
+const MEETING_EMAIL_TIMEZONE = 'Europe/Istanbul';
+
+/** Görüşme anını e-posta için Türkiye saatiyle biçimler (ör. "25 Eylül 2026 13:00"). Saf fonksiyon. */
+export function formatMeetingTimeForEmail(at: Date): string {
+  return at.toLocaleString('tr-TR', { timeZone: MEETING_EMAIL_TIMEZONE, dateStyle: 'long', timeStyle: 'short' });
+}
+
 export async function sendMeetingRequestEmail(args: {
   toEmail: string;
   mentorName: string;
   mentiName: string;
   scheduledAt: Date;
 }): Promise<void> {
-  const tarih = escapeHtml(args.scheduledAt.toLocaleString('tr-TR'));
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
   await send(
     args.toEmail,
     'Yeni Görüşme Talebi',
@@ -118,14 +127,36 @@ export async function sendMeetingApprovalEmail(args: {
   mentiName: string;
   mentorName: string;
   scheduledAt: Date;
-}): Promise<void> {
-  const tarih = escapeHtml(args.scheduledAt.toLocaleString('tr-TR'));
-  await send(
+}): Promise<boolean> {
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
+  // PILOT-B: görüşme bağlantısı/adresi/telefonu e-postaya BİLİNÇLİ konmaz (SMTP sağlayıcısına
+  // gereksiz veri gitmesin); menti bunları panelinde ("Yaklaşan görüşmen") ve Görüşmelerim'de görür.
+  return send(
     args.toEmail,
     'Görüşme Talebiniz Onaylandı',
     `<p>Merhaba ${escapeHtml(args.mentiName)},</p>
-     <p><strong>${escapeHtml(args.mentorName)}</strong>, <strong>${tarih}</strong> tarihli görüşme talebinizi onayladı.</p>
+     <p><strong>${escapeHtml(args.mentorName)}</strong>, <strong>${tarih}</strong> (Türkiye saati) tarihli görüşme talebinizi onayladı.</p>
+     <p>Görüşme bağlantısı ya da adresi için sisteme giriş yapıp panelinize veya Görüşmelerim sayfasına bakın.</p>
      <p>Görüşmeye hazırlıklı gelmeyi unutmayın!</p>`,
+  );
+}
+
+// PILOT-B: onaylı ya da bekleyen bir görüşme taraflardan biri tarafından iptal edildiğinde
+// KARŞI tarafa bilgi. İptal gerekçesi (serbest metin) BİLİNÇLİ olarak parametre değildir —
+// ret e-postasıyla aynı ilke (KARAR-22 B): kullanıcı yazısı e-postaya/SMTP sağlayıcısına konmaz.
+export async function sendMeetingCancelledEmail(args: {
+  toEmail: string;
+  recipientName: string;
+  cancelledByName: string;
+  scheduledAt: Date;
+}): Promise<boolean> {
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
+  return send(
+    args.toEmail,
+    'Görüşme İptal Edildi',
+    `<p>Merhaba ${escapeHtml(args.recipientName)},</p>
+     <p><strong>${escapeHtml(args.cancelledByName)}</strong>, <strong>${tarih}</strong> (Türkiye saati) tarihli görüşmeyi iptal etti.</p>
+     <p>Dilerseniz sisteme giriş yaparak yeni bir görüşme planlayabilirsiniz.</p>`,
   );
 }
 
@@ -137,7 +168,7 @@ export async function sendMeetingRejectedEmail(args: {
   mentiName: string;
   scheduledAt: Date;
 }): Promise<boolean> {
-  const tarih = escapeHtml(args.scheduledAt.toLocaleString('tr-TR'));
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
   return send(
     args.toEmail,
     'Görüşme Talebiniz Hakkında',
@@ -359,7 +390,7 @@ export async function sendFeedbackReminderEmail(args: {
   meetingId: string;
   scheduledAt: Date;
 }): Promise<boolean> {
-  const tarih = escapeHtml(args.scheduledAt.toLocaleString('tr-TR'));
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
   return send(
     args.toEmail,
     'Görüşme Geri Bildiriminizi Bekliyoruz',
