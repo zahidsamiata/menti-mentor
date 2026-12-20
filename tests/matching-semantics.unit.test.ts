@@ -4,7 +4,7 @@
  * Bu dosya "skor şu sayıya eşit mi" diye DEĞİL, "iki aday arasında hangisi önde olmalı"
  * diye sorar. İddialar kodun bugünkü çıktısından değil ÜRÜN NİYETİNDEN türetilmiştir:
  *   - Sektör ağırlığı karakterden büyük (varsayılan %60 / %40 — scoring.ts DEFAULT_*_WEIGHT).
- *   - DISC matrisi mentor satırı × menti sütunu; D→S "anti-match" (scoring.ts ANTI_MATCH_RULES).
+ *   - DISC matrisi mentor satırı × menti sütunu; D→S en düşük uyum (eleme kuralı BF-2 ile kaldırıldı).
  *   - DISC bilinmiyorsa nötr (50) — ne ödüllendirilir ne cezalandırılır.
  *   - Kötü geri bildirim alan mentorun adaylara skoru düşer, iyi alanınki artar.
  * Formül bozulur ya da ağırlıklar yanlışlıkla ters çevrilirse bu testler kırılır.
@@ -14,7 +14,7 @@
 
 import { describe, it, expect } from 'vitest';
 import type { DiscType } from '@prisma/client';
-import { computeTotalScore, isAntiMatch } from '../src/services/scoring.js';
+import { computeTotalScore } from '../src/services/scoring.js';
 
 const DISC_TYPES: DiscType[] = ['D', 'I', 'S', 'C'];
 
@@ -110,8 +110,7 @@ describe('PS-07 · Karakter (DISC) uyumu, sektör eşitken sıralamayı belirler
     expect(order).toEqual(['D', 'S']);
   });
 
-  it('anti-match çifti (D mentor → S menti), o mentorun satırındaki en düşük DISC skorudur', () => {
-    expect(isAntiMatch('D', 'S')).toBe(true);
+  it('D mentor → S menti çifti, o mentorun satırındaki en düşük DISC skorudur', () => {
     const disc = (m: DiscType) =>
       computeTotalScore({ mentiTags: ['x'], mentorTags: ['x'], mentiDisc: m, mentorDisc: 'D' }).discScore;
     for (const other of DISC_TYPES.filter((t) => t !== 'S')) {
@@ -119,13 +118,13 @@ describe('PS-07 · Karakter (DISC) uyumu, sektör eşitken sıralamayı belirler
     }
   });
 
-  it('DISC bilinmeyen aday nötrdür: uyumlu tipten geride, anti-match tipinden önde', () => {
+  it('DISC bilinmeyen aday nötrdür: uyumlu tipten geride, en düşük uyumlu tipten önde', () => {
     const order = rank({ tags: ['teknoloji'], disc: 'D' }, [
-      { id: 'anti-match-S', tags: ['teknoloji'], disc: 'S' },
+      { id: 'dusuk-uyum-S', tags: ['teknoloji'], disc: 'S' },
       { id: 'bilinmiyor', tags: ['teknoloji'], disc: null },
       { id: 'uyumlu-C', tags: ['teknoloji'], disc: 'C' },
     ]);
-    expect(order).toEqual(['uyumlu-C', 'bilinmiyor', 'anti-match-S']);
+    expect(order).toEqual(['uyumlu-C', 'bilinmiyor', 'dusuk-uyum-S']);
   });
 
   it('mentorun DISC tipi bilinmiyorsa DISC adaylar arasında fark yaratmaz', () => {

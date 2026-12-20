@@ -18,6 +18,7 @@ type ProfileRow = {
   industryCode: string | null;
   skillTags: string[];
   profileSource: string;
+  user: { discType: string | null; bigFiveProfile: unknown } | null;
 };
 
 const profilesByUser = new Map<string, ProfileRow>();
@@ -60,6 +61,7 @@ vi.mock('../src/services/algorithmTuner.js', () => ({
 
 import { rankMentorsForMenti } from '../src/services/matching.js';
 import { computeProfileCompleteness } from '../src/services/profile-completeness.service.js';
+import { config } from '../src/config.js';
 
 function mentor(id: string) {
   return {
@@ -82,6 +84,7 @@ function profile(over: Partial<ProfileRow>): ProfileRow {
     industryCode: 'TECH',
     skillTags: ['react'],
     profileSource: 'ONBOARDING',
+    user: { discType: null, bigFiveProfile: null },
     ...over,
   };
 }
@@ -92,16 +95,38 @@ describe('AJ-32 · U-19 — çekirdeği eksik profil satırı', () => {
     userFindMany.mockReset();
   });
 
-  it('computeProfileCompleteness: arketip / sektör / yetenek eksikse coreComplete:false', async () => {
+  it('computeProfileCompleteness: kişilik sonucu / yetenek eksikse coreComplete:false', async () => {
     profilesByUser.set('tam', profile({}));
     profilesByUser.set('arketipsiz', profile({ archetype: null }));
-    profilesByUser.set('sektorsuz', profile({ industryCode: null }));
     profilesByUser.set('yeteneksiz', profile({ skillTags: [] }));
 
     expect((await computeProfileCompleteness('tam', 't1')).coreComplete).toBe(true);
     expect((await computeProfileCompleteness('arketipsiz', 't1')).coreComplete).toBe(false);
-    expect((await computeProfileCompleteness('sektorsuz', 't1')).coreComplete).toBe(false);
     expect((await computeProfileCompleteness('yeteneksiz', 't1')).coreComplete).toBe(false);
+  });
+
+  it('SADE: "Diğer" sektörü (industryCode yok) çekirdeği BOZMAZ — kart kalıcı soluk kalmaz', async () => {
+    profilesByUser.set('diger', profile({ industryCode: null }));
+    expect((await computeProfileCompleteness('diger', 't1')).coreComplete).toBe(true);
+  });
+
+  it('SADE: onboarding DISC sonucu (discType) arketip yerine kişilik sonucu sayılır', async () => {
+    profilesByUser.set('disc', profile({ archetype: null, user: { discType: 'S', bigFiveProfile: null } }));
+    expect((await computeProfileCompleteness('disc', 't1')).coreComplete).toBe(true);
+  });
+
+  it('SADE: Big Five çekirdek profili yalnız bayrak AÇIKKEN kişilik sonucu sayılır', async () => {
+    const bigFive = { o: 50, c: 60, e: 40, a: 55, n: 45, answered: 5 };
+    profilesByUser.set('bf', profile({ archetype: null, user: { discType: null, bigFiveProfile: bigFive } }));
+    const original = config.features.bigFiveTestEnabled;
+    try {
+      config.features.bigFiveTestEnabled = false;
+      expect((await computeProfileCompleteness('bf', 't1')).coreComplete).toBe(false);
+      config.features.bigFiveTestEnabled = true;
+      expect((await computeProfileCompleteness('bf', 't1')).coreComplete).toBe(true);
+    } finally {
+      config.features.bigFiveTestEnabled = original;
+    }
   });
 
   it('rankMentorsForMenti: profil satırı olup çekirdeği eksik mentör SOLUK görünür, listeden düşmez', async () => {

@@ -8,7 +8,6 @@ import {
   computeDiscScore,
   computeSectorScore,
   computeTotalScore,
-  isAntiMatch,
 } from '../src/services/scoring.js';
 
 function expectClose(actual: number, expected: number, tolerance = 0.1): void {
@@ -56,8 +55,5 @@ describe('PS-09 · toplam skor (sector*0.6 + disc*0.4)', () => {
   });
 });
 
-describe('PS-09 · anti-match', () => {
-  it('D mentor S menti → anti-match', () => expect(isAntiMatch('D', 'S')).toBe(true));
-  it('D mentor C menti → normal', () => expect(isAntiMatch('D', 'C')).toBe(false));
-  it('Null DISC → no anti-match', () => expect(isAntiMatch(null, 'S')).toBe(false));
-});
+// PS-09 · anti-match vakaları BF-2 (KARAR-65 = B) ile kaldırıldı — kural artık yok;
+// yeni davranışın testi: tests/matching-ds-yasagi-kaldirildi.unit.test.ts.

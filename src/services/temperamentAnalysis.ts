@@ -80,15 +80,3 @@ export function analyzeTemperament(answers: QuestionAnswer[]): TemperamentResult
     confidence,
   };
 }
-
-export function areTimeCommitmentsCompatible(a: string, b: string): boolean {
-  // Implements the compatibility matrix from design doc
-  // a and b are TimeCommitment enum values: AYDA_1 | AYDA_2_3 | HAFTADA_1 | HAFTADA_2_PLUS
-  const matrix: Record<string, string[]> = {
-    AYDA_1:        ['AYDA_1'],
-    AYDA_2_3:      ['AYDA_2_3', 'HAFTADA_1'],
-    HAFTADA_1:     ['AYDA_2_3', 'HAFTADA_1', 'HAFTADA_2_PLUS'],
-    HAFTADA_2_PLUS:['HAFTADA_1', 'HAFTADA_2_PLUS'],
-  };
-  return matrix[a]?.includes(b) ?? false;
-}

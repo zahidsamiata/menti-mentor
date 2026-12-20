@@ -5,11 +5,18 @@ import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { resolveCrossTenantTarget } from '../services/tenantSharing.js';
 import { isPairBlockedInTenants } from '../services/pairBlockGuard.js';
-import { notifyMatchRequestReceived } from '../services/notificationService.js';
+import { notifyMatchRequestReceived, notifyConversationRejected } from '../services/notificationService.js';
 import { sendNewChatMessageEmail } from '../services/emailService.js';
 import { validateRequest } from '../middleware/validate.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { ACTIVE_MEMBERSHIP_ROLES_SELECT, roleInTenant } from '../services/membership.js';
+import {
+  MESSAGE_KIND,
+  MESSAGE_KINDS,
+  timeProposalIssues,
+  canSendKind,
+  previewPrefix,
+} from '../services/timeProposal.js';
 
 // Chat v1 — menti↔mentör talep mesajlaşma.
 // Güvenlik sınırı KATILIMCIDIR (tenant değil): shared-pool'da taraflar farklı
@@ -39,10 +46,40 @@ const MessageSchema = z.object({
     .max(MESSAGE_MAX, `Mesaj en fazla ${MESSAGE_MAX} karakter olabilir.`),
 });
 
+// AN-27: mesaj gönderme ucu yapılandırılmış "zaman önerisi"ni de taşır (yeni uç açılmadı).
+// kind yoksa davranış eskisiyle BİREBİR aynı (sıradan mesaj). kind='TIME_PROPOSAL' ise
+// message = gerekçe (reasonMin..reasonMax) + proposedStartAt zorunlu, ileri ve makul aralıkta.
+const SendMessageSchema = MessageSchema.extend({
+  kind: z.enum(MESSAGE_KINDS).optional(),
+  proposedStartAt: z.iso.datetime({ offset: true }).optional(),
+}).superRefine((v, ctx) => {
+  for (const issue of timeProposalIssues(v, new Date())) {
+    ctx.addIssue({ code: 'custom', path: [issue.path], message: issue.message });
+  }
+});
+
+/** 400 yanıtına kullanıcıya gösterilecek tek Türkçe cümle (ilk hata). */
+function firstIssueMessage(error: z.ZodError): string {
+  return error.issues[0]?.message ?? 'Geçersiz istek.';
+}
+
 const StartSchema = MessageSchema.extend({
   // Menti bir mentöre zorunlu ilk mesajla konuşma açar (hemen açık, kabul adımı yok).
   mentorUserId: z.string().min(5),
 });
+
+// U-18: ret ucu gövde ALMAZ — ret sebebi bilerek hiçbir yere yazılmaz (KARAR-22 B). `strict` →
+// gövdede `reason` vb. bir alan gönderilirse 400 (sessizce yutulmaz, istemci yanlış varsayım kurmaz).
+const RejectBodySchema = z.object({}).strict();
+const ConversationIdParamsSchema = z.object({ id: z.string().trim().min(1).max(64) });
+
+/** Reddedilmiş konuşmaya yazma girişimine verilen tek yanıt (startConversation + sendMessage). */
+function sendConversationRejected(res: Response) {
+  return res.status(409).json({
+    error: 'CONVERSATION_REJECTED',
+    message: 'Bu konuşmaya artık mesaj gönderilemiyor.',
+  });
+}
 
 type ConvoCore = {
   id: string;
@@ -175,6 +212,10 @@ export async function startConversation(req: RequestWithTenant, res: Response) {
   let convo = await prisma.conversation.findUnique({
     where: { mentorUserId_mentiUserId: { mentorUserId: mentor.id, mentiUserId: mentiId } },
   });
+  // U-18: mentör bu çifti reddettiyse konuşma kapalıdır — "yeniden başlat" ile aynı satıra mesaj
+  // eklenip ret etkisiz kılınamaz (sendMessage ile AYNI kural). KR-19 blok kontrolünden SONRA:
+  // bloklu çift ret bilgisini hiç görmez.
+  if (convo?.rejectedAt) return sendConversationRejected(res);
   let isNew = false;
   if (!convo) {
     const matchRequest = await prisma.matchRequest.create({
@@ -212,8 +253,9 @@ export async function sendMessage(req: RequestWithTenant, res: Response) {
   if (!req.auth) {
     return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI', message: 'Giriş gerekli.' });
   }
-  const parsed = validateRequest(MessageSchema, req.body, res);
+  const parsed = validateRequest(SendMessageSchema, req.body, res, { message: firstIssueMessage });
   if (!parsed.success) return parsed.response;
+  const kind = parsed.data.kind ?? null;
 
   const convo = await prisma.conversation.findUnique({ where: { id: req.params['id'] as string } });
   if (!convo) {
@@ -223,6 +265,17 @@ export async function sendMessage(req: RequestWithTenant, res: Response) {
   const side = sideOf(convo, req.auth.userId);
   if (!side) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Konuşma bulunamadı.' });
+  }
+  // U-18: reddedilen konuşma kapalıdır — ne mentör ne menti yeni mesaj yazabilir. Taraflık yukarıda
+  // doğrulandı → 409 varlık ifşa etmez.
+  if (convo.rejectedAt) return sendConversationRejected(res);
+  // AN-27: zaman önerisini yalnız konuşmanın MENTİ tarafı gönderir (KARAR-53). Taraflık yukarıda
+  // doğrulandı → 403 varlık ifşa etmez.
+  if (!canSendKind(side, kind)) {
+    return res.status(403).json({
+      error: 'YALNIZ_MENTI',
+      message: 'Zaman önerisini yalnız menti gönderebilir.',
+    });
   }
 
   // KR-19b: idari blok, blok KONMADAN ÖNCE açılmış konuşmada da mesajlaşmayı durdurur
@@ -252,7 +305,14 @@ export async function sendMessage(req: RequestWithTenant, res: Response) {
   await emailRecipientIfCaughtUp(convo, otherSide(side), req.auth.fullName);
 
   const msg = await prisma.message.create({
-    data: { conversationId: convo.id, senderUserId: req.auth.userId, content: parsed.data.message },
+    data: {
+      conversationId: convo.id,
+      senderUserId: req.auth.userId,
+      content: parsed.data.message,
+      ...(kind === MESSAGE_KIND.TIME_PROPOSAL && parsed.data.proposedStartAt
+        ? { kind, proposedStartAt: new Date(parsed.data.proposedStartAt) }
+        : {}),
+    },
   });
   const readField = side === 'mentor'
     ? { mentorLastReadAt: msg.createdAt }
@@ -263,7 +323,14 @@ export async function sendMessage(req: RequestWithTenant, res: Response) {
   });
 
   return res.status(201).json({
-    message: { id: msg.id, senderUserId: msg.senderUserId, content: msg.content, createdAt: msg.createdAt },
+    message: {
+      id: msg.id,
+      senderUserId: msg.senderUserId,
+      content: msg.content,
+      kind: msg.kind,
+      proposedStartAt: msg.proposedStartAt,
+      createdAt: msg.createdAt,
+    },
   });
 }
 
@@ -330,9 +397,9 @@ export async function listConversations(req: RequestWithTenant, res: Response) {
 
   const lastMessages = convoIds.length === 0
     ? []
-    : await prisma.$queryRaw<Array<{ conversationId: string; content: string }>>(
+    : await prisma.$queryRaw<Array<{ conversationId: string; content: string; kind: string | null }>>(
         Prisma.sql`
-          SELECT DISTINCT ON ("conversationId") "conversationId", "content"
+          SELECT DISTINCT ON ("conversationId") "conversationId", "content", "kind"
           FROM "Message"
           WHERE "conversationId" IN (${Prisma.join(convoIds)})
           ORDER BY "conversationId", "createdAt" DESC
@@ -347,9 +414,11 @@ export async function listConversations(req: RequestWithTenant, res: Response) {
     return {
       id: c.id,
       counterpart,
-      lastMessagePreview: last ? preview(last.content) : null,
+      lastMessagePreview: last ? `${previewPrefix(last.kind)}${preview(last.content)}` : null,
       lastMessageAt: c.lastMessageAt,
       unread: unreadByConvo.get(c.id) ?? 0,
+      // U-18: gelen kutusunda "kapandı" işareti için (ret sebebi yok — yalnız an).
+      rejectedAt: c.rejectedAt,
     };
   });
 
@@ -376,7 +445,7 @@ export async function getMessages(req: RequestWithTenant, res: Response) {
   const messages = await prisma.message.findMany({
     where: { conversationId: convo.id },
     orderBy: { createdAt: 'asc' },
-    select: { id: true, senderUserId: true, content: true, createdAt: true },
+    select: { id: true, senderUserId: true, content: true, kind: true, proposedStartAt: true, createdAt: true },
   });
   const side = sideOf(convo, req.auth.userId);
   const counterpart = side === 'mentor' ? convo.menti : side === 'menti' ? convo.mentor : null;
@@ -386,8 +455,60 @@ export async function getMessages(req: RequestWithTenant, res: Response) {
     mentor: convo.mentor,
     menti: convo.menti,
     counterpart,
+    rejectedAt: convo.rejectedAt,
     messages,
   });
+}
+
+// ─── POST /api/conversations/:id/reject — mentör mesaj talebini nazikçe reddeder (U-18) ─
+// KARAR-97 EVET · KARAR-22 B: ret sebebi alınmaz/saklanmaz/gösterilmez; mentiye frontend'te sabit
+// nazik metin gösterilir. "Alternatif mentör" akışı BİLEREK yok. Match satırı YAZILMAZ.
+// Yetki: kimlik OTURUMDAN (req.auth.userId), gövdeden DEĞİL. Yalnız konuşmanın MENTÖRÜ reddeder;
+// menti / admin / başka mentör / yabancı → 404 (komşu sendMessage/markRead ile AYNI desen, varlık
+// ifşası yok). Kurum sınırı: istek kurumu konuşmanın kurumu ya da mentörün ana kurumu olmalı
+// (paylaşılan havuzda mentör kendi kurumundan gelir); başka kurum bağlamından gelen istek 404.
+export async function rejectConversation(req: RequestWithTenant, res: Response) {
+  if (!req.auth) {
+    return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI', message: 'Giriş gerekli.' });
+  }
+  const params = validateRequest(ConversationIdParamsSchema, req.params, res);
+  if (!params.success) return params.response;
+  const body = validateRequest(RejectBodySchema, req.body ?? {}, res);
+  if (!body.success) return body.response;
+
+  const me = req.auth.userId;
+  const notFound = () => res.status(404).json({ error: 'NOT_FOUND', message: 'Konuşma bulunamadı.' });
+
+  const convo = await prisma.conversation.findUnique({
+    where: { id: params.data.id },
+    select: { id: true, tenantId: true, mentorUserId: true, mentiUserId: true, rejectedAt: true },
+  });
+  if (!convo || sideOf(convo, me) !== 'mentor') return notFound();
+
+  if (req.tenant.tenantId !== convo.tenantId) {
+    // eslint-disable-next-line no-restricted-syntax -- çağıran bu konuşmanın mentörü (yukarıda doğrulandı); yalnız ana kurumu okunur, kurum bağlamı kontrolü için
+    const mentorHome = await prisma.user.findUnique({ where: { id: me }, select: { tenantId: true } });
+    if (mentorHome?.tenantId !== req.tenant.tenantId) return notFound();
+  }
+
+  // Atomik + idempotent: yalnız henüz reddedilmemişse yazar (eşzamanlı iki istekte tek yazım ve
+  // tek bildirim). Zaten reddedilmişse mevcut an aynen döner (tekrar hata DEĞİL).
+  const now = new Date();
+  const { count } = await prisma.conversation.updateMany({
+    where: { id: convo.id, mentorUserId: me, rejectedAt: null },
+    data: { rejectedAt: now },
+  });
+  if (count === 0) {
+    const current = await prisma.conversation.findUnique({
+      where: { id: convo.id },
+      select: { id: true, rejectedAt: true },
+    });
+    if (!current?.rejectedAt) return notFound();
+    return res.json({ conversation: { id: current.id, rejectedAt: current.rejectedAt } });
+  }
+
+  void notifyConversationRejected(convo.mentiUserId, convo.tenantId);
+  return res.json({ conversation: { id: convo.id, rejectedAt: now } });
 }
 
 // ─── POST /api/conversations/:id/read — okundu işaretle ────────────────────────

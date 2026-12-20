@@ -19,7 +19,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant, createUser, createUserProfile, createMentor, createMenti } from './helpers/factories.js';
 import { agent, loginAs, tenantHeaders } from './helpers/request.js';
-import { anonymizeUser, hardDeleteUser } from '../src/services/gdprService.js';
+import { anonymizeUser, exportUserData, hardDeleteUser } from '../src/services/gdprService.js';
 
 describe('anonymizeUser → User PII alanları temizlenir', () => {
   let userId: string;
@@ -258,6 +258,28 @@ describe('anonymizeUser → bağlı serbest-metin PII temizlenir (madde 93)', ()
     expect(msgB!.content).toContain(SECRET); // B'nin verisi dokunulmadı
   });
 
+  // AN-27: zaman önerisinde talep edilen zaman da gönderenin girdisidir → A'nınki temizlenir, B'ninki KORUNUR.
+  it('AN-27: A\'nın zaman önerisindeki talep edilen zaman temizlenir; B\'nin önerisi KORUNUR', async () => {
+    const conversation = await testPrisma.conversation.findFirstOrThrow({ where: { mentorUserId: userA } });
+    const when = new Date('2031-01-15T10:00:00.000Z');
+    const pa = await testPrisma.message.create({
+      data: { conversationId: conversation.id, senderUserId: userA, content: `öneri ${SECRET}`, kind: 'TIME_PROPOSAL', proposedStartAt: when },
+    });
+    const pb = await testPrisma.message.create({
+      data: { conversationId: conversation.id, senderUserId: userB, content: `öneri ${SECRET}`, kind: 'TIME_PROPOSAL', proposedStartAt: when },
+    });
+
+    await anonymizeUser(userA, tenantId);
+
+    const afterA = await testPrisma.message.findUniqueOrThrow({ where: { id: pa.id } });
+    const afterB = await testPrisma.message.findUniqueOrThrow({ where: { id: pb.id } });
+    expect(afterA.content).toBe('[silindi]');
+    expect(afterA.proposedStartAt).toBeNull();
+    expect(afterA.kind).toBe('TIME_PROPOSAL');
+    expect(afterB.proposedStartAt?.toISOString()).toBe(when.toISOString());
+    expect(afterB.content).toContain(SECRET);
+  });
+
   it('tüm bağlı serbest-metin alanları temizlenir; MentorshipAgreement.mentiGoal placeholder', async () => {
     await anonymizeUser(userA, tenantId);
 
@@ -345,6 +367,40 @@ describe('anonymizeUser → oturum/token iptali (madde 39)', () => {
     await anonymizeUser(user.id, tenant.id);
     const res = await http.get('/api/users/mentor-count').set(tenantHeaders(tenant.id, accessToken));
     expect(res.status).toBe(403);
+  });
+});
+
+describe('AN-52 — ürün-içi anket cevapları KVKK muamelesi', () => {
+  it('exportUserData dışa aktarımda görünür; anonymizeUser sonrası SİLİNİR (gider)', async () => {
+    await cleanDb();
+    const tenant = await createTenant();
+    const menti = await createUser({ tenantId: tenant.id, role: 'MENTI' });
+
+    await testPrisma.productSurveyResponse.create({
+      data: {
+        userId: menti.id,
+        tenantId: tenant.id,
+        questionKey: 'S1_BEKLEME',
+        answerKey: 'ENDISELIYIM',
+        respondedAt: new Date(),
+      },
+    });
+
+    // Dışa aktarımda görünür (kendi verisi; satır anahtarı/kimlik yok)
+    const exported = await exportUserData(menti.id, tenant.id);
+    expect(exported.productSurveyResponses).toHaveLength(1);
+    expect(exported.productSurveyResponses[0]).toMatchObject({
+      tenantId: tenant.id,
+      questionKey: 'S1_BEKLEME',
+      answerKey: 'ENDISELIYIM',
+    });
+    expect(exported.productSurveyResponses[0]).not.toHaveProperty('userId');
+    expect(exported.productSurveyResponses[0]).not.toHaveProperty('id');
+
+    // Anonimleştirme sonrası gider (UserResponse/DISC ile AYNI muamele)
+    await anonymizeUser(menti.id, tenant.id);
+    const remaining = await testPrisma.productSurveyResponse.count({ where: { userId: menti.id } });
+    expect(remaining).toBe(0);
   });
 });
 

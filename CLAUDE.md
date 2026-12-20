@@ -55,7 +55,7 @@ Every request must carry `X-Tenant-Id`. The `tenant.ts` middleware validates it 
 
 ### Data Model (Prisma)
 
-**38 models** (see `schema.prisma`; `grep -c '^model ' backend/prisma/schema.prisma`). Frequently referenced: `Tenant`, `User`, `TenantMembership`, `VisibilityOptIn`, `MatchRequest`, `Match`, `Meeting`, `Feedback`, `Question`, `UserResponse`, `Conversation`/`Message`, `Club`, `JobListing`.
+**44 models** (see `schema.prisma`; `grep -c '^model ' backend/prisma/schema.prisma`). Frequently referenced: `Tenant`, `User`, `TenantMembership`, `VisibilityOptIn`, `MatchRequest`, `Match`, `Meeting`, `Feedback`, `Question`, `UserResponse`, `Conversation`/`Message`, `Club`, `JobListing`.
 
 - All tenant-scoped tables carry a `tenantId` foreign key.
 - `UserRole`: `ADMIN | MENTOR | MENTI`
@@ -104,6 +104,9 @@ All data in this system is classified into two categories. Code must never mix t
 | `FeedbackLog` | 3 years | `purgeExpiredData()` cron — weekly (G1-06) |
 | `UserResponse` | Until user anonymized/deleted | `anonymizeUser()` / `hardDeleteUser()` |
 | `VisibilityOptIn` | Until hard-delete | Cascades with user |
+| `MatchingFallbackDailyStat` | Indefinite — not personal data (tenant + day + fallback level counters, no user id; ≤4 rows/tenant/day) | Cascades with tenant (AJ-111) |
+| `ProductSurveyResponse` (AN-52) | Until user anonymized/deleted | `anonymizeUser()` (`deleteMany`, same treatment as `UserResponse`); included in KVKK export (`gdprOwnDataExport.ts`) |
+| `BigFiveResponse` + `User.bigFiveProfile` (BF-3) | Until user anonymized/deleted | `anonymizeUser()` (`deleteMany` + profile set to null, same treatment as `UserResponse`); included in KVKK export (`gdprOwnDataExport.ts`) |
 
 ### Security Invariants
 

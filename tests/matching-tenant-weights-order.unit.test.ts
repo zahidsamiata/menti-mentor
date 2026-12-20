@@ -83,8 +83,6 @@ function candidate(id: string, sectorTags: string[], discType: 'D' | 'I' | 'S' |
     discVector: null, // vektörsüz → klasik DISC matrisi (hesap yukarıdaki yorumla birebir)
     skills: [],
     avatarUrl: null,
-    timeCommitment: null,
-    interactionStyle: null,
     expectationCategories: [],
     mentorVisibilityEnabled: true,
     memberships: [],
@@ -108,8 +106,6 @@ describe('AJ-93 · kurum ağırlığı sıralamayı değiştirir — mentör →
       tenantId: args.where.tenantId,
       sectorTags: ['teknoloji'],
       discType: 'S',
-      timeCommitment: null,
-      interactionStyle: null,
       expectationCategories: [],
     }));
   });

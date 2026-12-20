@@ -58,7 +58,7 @@ function profile(id: string, tenantId: string) {
   return {
     id, tenantId, fullName: `Aday ${id}`, avatarUrl: null,
     sectorTags: ['teknoloji'], discType: 'C', discVector: null, skills: [],
-    mentorVisibilityEnabled: true, timeCommitment: null, interactionStyle: null, expectationCategories: [],
+    mentorVisibilityEnabled: true, expectationCategories: [],
     memberships: [], // AJ-66: sertifikalı üyelik yok (iç içe select şekli)
   };
 }

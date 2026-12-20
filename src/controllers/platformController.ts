@@ -16,6 +16,7 @@ import { validateRequest } from '../middleware/validate.js';
 import { invalidateTenant } from '../services/tenantCache.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { buildErrorTraceView } from '../services/errorTrace.js';
+import { userReportReviewStatusSchema, userReportStatusSchema } from '../services/statusFieldSchemas.js';
 
 export const PLATFORM_COOKIE = 'platform_token';
 export const PLATFORM_COOKIE_OPTS = {
@@ -396,7 +397,7 @@ export async function rejectTenant(req: Request, res: Response) {
   invalidateTenant(tenant.id); // Y1-B9: askı kapısı önbellekten okur
   await auditPlatformAction('REJECT_TENANT', req, { targetType: 'TENANT', targetTenantId: tenant.id });
 
-  // FAZ 3 (#37): red bildirimi (destekleyici dil) — gönderim bayrak arkasında KAPALI.
+  // FAZ 3 (#37): red bildirimi — KARAR-23 gereği e-posta GİTMEZ (notifyTenantVerification yalnız log'lar).
   void notifyTenantVerification({ tenantId: tenant.id, kind: 'REJECTED', note: note ?? undefined });
 
   return res.json({ ok: true });
@@ -553,8 +554,9 @@ export function maskUserReportRow(r: UserReportRow, tenantNameById: Map<string, 
 
 // GET /api/platform/user-reports?status=OPEN|REVIEWED|DISMISSED
 export async function listUserReports(req: Request, res: Response) {
-  const statusRaw = req.query['status'] as string | undefined;
-  const status = statusRaw && ['OPEN', 'REVIEWED', 'DISMISSED'].includes(statusRaw) ? statusRaw : undefined;
+  // Geçersiz/eksik status → filtresiz liste (önceki davranış korunur; 400 DÖNMEZ).
+  const statusParsed = userReportStatusSchema.safeParse(req.query['status']);
+  const status = statusParsed.success ? statusParsed.data : undefined;
 
   const { limit, offset } = parsePagination(req.query['limit'], req.query['offset'], REPORT_PAGE);
   const where = status ? { status } : {};
@@ -590,7 +592,7 @@ export async function listUserReports(req: Request, res: Response) {
 
 // PATCH /api/platform/user-reports/:id
 const PlatformReviewReportSchema = z.object({
-  status: z.enum(['REVIEWED', 'DISMISSED']),
+  status: userReportReviewStatusSchema,
   note: z.string().trim().max(1000).optional(),
 });
 

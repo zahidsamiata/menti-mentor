@@ -1,6 +1,7 @@
 import { Router, type RequestHandler } from 'express';
 import { requireTenant } from '../middleware/tenant.js';
 import { requireAuth, requireRole } from '../middleware/authorize.js';
+import { quarantined } from '../middleware/quarantine.js';
 import {
   createMeeting,
   listMeetings,
@@ -13,6 +14,7 @@ import {
   markFeedbackPrompted,
   approveMeetingByMentor,
   rejectMeetingByMentor,
+  cancelMeeting,
   markMeetingNotHappened,
 } from '../controllers/meetingController.js';
 import {
@@ -117,6 +119,13 @@ router.post(
 );
 // POST /:meetingId/mark-not-happened → Mentor otomatik-tamamlanmış toplantıyı düzeltir
 // (U-01, COMPLETED → CANCELLED, "gerçekleşmedi")
+// POST /:meetingId/cancel → Taraflardan biri (mentör ya da menti) bekleyen/onaylı görüşmeyi iptal eder
+// (PILOT-B). Rol kapısı yok: yetki handler'da — yalnız görüşmenin tarafı, kendi kurumunda.
+router.post(
+  '/:meetingId/cancel',
+  requireAuth(),
+  cancelMeeting as unknown as RequestHandler,
+);
 router.post(
   '/:meetingId/mark-not-happened',
   requireRole('MENTOR'),
@@ -137,9 +146,12 @@ router.get(
   getCheckIns as unknown as RequestHandler,
 );
 // GET /pair-signal?mentorId=&mentiId=  → Çift verimsizlik sinyali
+// E-4 KARANTİNA (KARAR-11 A): ikame yönetici eşleşme listesindeki "Risk" sütunu (adminController
+// aynı pairSignal.service'i kullanır). Arşiv: çatı `docs/arsiv/silinenler-2026-09-10.md`.
 router.get(
   '/pair-signal',
   requireRole('ADMIN'),
+  quarantined('meetings-pair-signal'),
   getPairEfficiencySignal as unknown as RequestHandler,
 );
 

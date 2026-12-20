@@ -37,18 +37,30 @@ function accumulate(
   }
 }
 
-/**
- * SJT yanıtlarını OCEAN kalibrasyon vektörüne dönüştürür.
- * Yalnızca yanıtlanan boyutlar için değer döner — eksik boyutlar mevcut DISC verisini korur.
- */
-export async function scoreSjtAnswers(answers: SjtAnswer[]): Promise<Partial<OceanVector>> {
-  if (!Array.isArray(answers) || answers.length === 0) return {};
+/** DB'siz puanlamada kullanılan asgari soru biçimi (Prisma `SjtQuestion` + `options` buna uyar). */
+export interface ScorableSjtQuestion {
+  code: string;
+  /** 'SINGLE' dışındaki her değer (ve verilmemesi) MOST_LEAST olarak puanlanır. */
+  answerFormat?: string;
+  options: ReadonlyArray<{ key: string; weights: unknown }>;
+}
 
-  const codes = [...new Set(answers.map((a) => a.questionCode))];
-  const questions = await prisma.sjtQuestion.findMany({
-    where: { code: { in: codes }, isActive: true },
-    include: { options: true },
-  });
+/** "En az ben" seçiminin katsayısı: "en çok ben"in yarı ağırlığı, ters yönde. */
+const LEAST_COEFFICIENT = -0.5;
+/** Ağırlık ölçeğinin üst sınırı (|ağırlık| ≤ 3) — ortalama 0-100'e bu değerle normalize edilir. */
+const WEIGHT_SCALE = 3;
+
+/**
+ * Saf puanlayıcı (DB'siz): soru listesi + yanıtlar → OCEAN kalibrasyon vektörü.
+ * MOST_LEAST: "en çok ben" ×1.0, "en az ben" ×−0.5 (aynı şık iki kez seçilirse "en az" yok sayılır).
+ * SINGLE: seçilen şık ×1.0. 0 ağırlık "bu boyutu ölçmüyor" demektir ve sayılmaz.
+ * Yalnızca sinyal gelen boyutlar döner — eksik boyutlar mevcut veriyi korur.
+ */
+export function scoreMostLeast(
+  questions: ReadonlyArray<ScorableSjtQuestion>,
+  answers: ReadonlyArray<SjtAnswer>,
+): Partial<OceanVector> {
+  if (!Array.isArray(answers) || answers.length === 0) return {};
 
   const byCode = new Map(questions.map((q) => [q.code, q]));
   const sum: Record<OceanKey, number> = { o: 0, c: 0, e: 0, a: 0, n: 0 };
@@ -69,7 +81,7 @@ export async function scoreSjtAnswers(answers: SjtAnswer[]): Promise<Partial<Oce
 
       if (ans.leastKey && ans.leastKey !== ans.mostKey) {
         const leastOpt = findOption(ans.leastKey);
-        if (leastOpt) accumulate(parseWeights(leastOpt.weights), -0.5, sum, hits);
+        if (leastOpt) accumulate(parseWeights(leastOpt.weights), LEAST_COEFFICIENT, sum, hits);
       }
     }
   }
@@ -77,8 +89,24 @@ export async function scoreSjtAnswers(answers: SjtAnswer[]): Promise<Partial<Oce
   const result: Partial<OceanVector> = {};
   for (const key of OCEAN_KEYS) {
     if (hits[key] === 0) continue;
-    const raw = 50 + ((sum[key] / hits[key]) / 3) * 50;
+    const raw = 50 + ((sum[key] / hits[key]) / WEIGHT_SCALE) * 50;
     result[key] = Math.max(0, Math.min(100, Math.round(raw * 100) / 100));
   }
   return result;
+}
+
+/**
+ * SJT yanıtlarını OCEAN kalibrasyon vektörüne dönüştürür (DB'den aktif soruları okur).
+ * Puanlama mantığı `scoreMostLeast`'tedir; bu fonksiyon yalnız soruları getirir.
+ */
+export async function scoreSjtAnswers(answers: SjtAnswer[]): Promise<Partial<OceanVector>> {
+  if (!Array.isArray(answers) || answers.length === 0) return {};
+
+  const codes = [...new Set(answers.map((a) => a.questionCode))];
+  const questions = await prisma.sjtQuestion.findMany({
+    where: { code: { in: codes }, isActive: true },
+    include: { options: true },
+  });
+
+  return scoreMostLeast(questions, answers);
 }
