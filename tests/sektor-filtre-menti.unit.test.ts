@@ -32,7 +32,7 @@ vi.mock('../src/services/algorithmTuner.js', () => ({
   getAlgorithmWeights: vi.fn().mockResolvedValue({ sectorWeight: 0.6, discWeight: 0.4 }),
 }));
 
-import { rankMentorsForMenti, matchesSector } from '../src/services/matching.js';
+import { rankMentorsForMenti, matchesSector, summarizeAvailableSectors } from '../src/services/matching.js';
 import { normalizeSectorTag } from '../src/services/mask.js';
 
 function mentor(id: string, sectorTags: string[]) {
@@ -106,5 +106,39 @@ describe('SEKTÖR · rankMentorsForMenti sektör filtresi (birim)', () => {
     const r = await rankMentorsForMenti({ mentiId: 'menti', mentiTenantId: 't1', limit: 50, sector: '   ' });
     expect(r.total).toBe(5);
     expect(r.sector).toBeNull();
+  });
+});
+
+describe('PILOT-D · availableSectors — sektör çipleri tam listeden (birim)', () => {
+  beforeEach(() => {
+    userFindMany.mockReset();
+    userFindMany.mockResolvedValue(pool);
+  });
+
+  it('saf: özgün yazım korunur, normalize edilerek gruplanır, sayıya göre sıralanır', () => {
+    expect(summarizeAvailableSectors([['Finans '], ['finans', 'Sağlık'], ['FINANS', 'finans']])).toEqual([
+      { sector: 'Finans', count: 3 },
+      { sector: 'Sağlık', count: 1 },
+    ]);
+    expect(summarizeAvailableSectors([['a'], ['b'], ['c']], 2)).toHaveLength(2);
+    expect(summarizeAvailableSectors([['  '], []])).toEqual([]);
+  });
+
+  it('k-anonim maske YOK: tek mentörlü sektör de çip olur; sayfa boyundan bağımsız (limit 1)', async () => {
+    const r = await rankMentorsForMenti({ mentiId: 'menti', mentiTenantId: 't1', limit: 1 });
+    expect(r.items).toHaveLength(1);
+    // Etiket, en üst sıradaki mentörün yazımıyla gelir (skor sırasına bağlı) → harf farkı yok sayılır.
+    expect(r.availableSectors.map((s) => ({ ...s, sector: s.sector.toLowerCase() }))).toEqual([
+      { sector: 'finans', count: 3 },
+      { sector: 'teknoloji', count: 2 },
+      { sector: 'egitim', count: 1 },
+      { sector: 'saglik', count: 1 },
+    ]);
+  });
+
+  it('sektör filtresi uygulanınca da çipler filtresiz listeden gelir (çip şeridi kaybolmaz)', async () => {
+    const r = await rankMentorsForMenti({ mentiId: 'menti', mentiTenantId: 't1', limit: 50, sector: 'egitim' });
+    expect(r.total).toBe(1);
+    expect(r.availableSectors.map((s) => s.sector.toLowerCase())).toContain('finans');
   });
 });

@@ -147,6 +147,7 @@ export async function getRankedMentorsForMenti(req: RequestWithTenant, res: Resp
     offset: result.offset,
     sector: result.sector,
     noMentorsInSector: result.noMentorsInSector,
+    availableSectors: result.availableSectors,
   });
 }
 
