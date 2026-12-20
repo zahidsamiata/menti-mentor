@@ -106,6 +106,18 @@ export function formatMeetingTimeForEmail(at: Date): string {
   return at.toLocaleString('tr-TR', { timeZone: MEETING_EMAIL_TIMEZONE, dateStyle: 'long', timeStyle: 'short' });
 }
 
+/** PILOT-F: e-postadaki eylem bağlantısı. Kök adres çalışma anındaki `FRONTEND_URL`'den (config.frontendBaseUrl)
+ *  gelir; "sisteme giriş yapın" deyip bağlantı vermeyen e-postalar kullanıcıyı kendi aramaya bırakıyordu. */
+export function buildAppUrl(path: string): string {
+  return `${config.frontendBaseUrl.replace(/\/+$/, '')}${path}`;
+}
+
+function emailButton(path: string, label: string): string {
+  const url = escapeHtml(buildAppUrl(path));
+  return `<p><a href="${url}" style="background:#6366f1;color:#fff;padding:10px 20px;text-decoration:none;border-radius:6px;display:inline-block">${escapeHtml(label)}</a></p>
+     <p style="font-size:12px;color:#6b7280">Düğme çalışmazsa bu adresi tarayıcınıza yapıştırın: ${url}</p>`;
+}
+
 export async function sendMeetingRequestEmail(args: {
   toEmail: string;
   mentorName: string;
@@ -117,8 +129,9 @@ export async function sendMeetingRequestEmail(args: {
     args.toEmail,
     'Yeni Görüşme Talebi',
     `<p>Merhaba ${escapeHtml(args.mentorName)},</p>
-     <p><strong>${escapeHtml(args.mentiName)}</strong> sizinle <strong>${tarih}</strong> tarihinde bir görüşme talep etti.</p>
-     <p>Lütfen sisteme giriş yaparak talebi onaylayın veya reddedin.</p>`,
+     <p><strong>${escapeHtml(args.mentiName)}</strong> sizinle <strong>${tarih}</strong> (Türkiye saati) tarihinde bir görüşme talep etti.</p>
+     <p>Talebi panelinizden onaylayabilir veya reddedebilirsiniz.</p>
+     ${emailButton('/mentor', 'Talebi Görüntüle')}`,
   );
 }
 
@@ -215,7 +228,8 @@ export async function sendAdminNewUserNotification(args: {
     `<p>Merhaba ${escapeHtml(args.adminName)},</p>
      <p><strong>${escapeHtml(args.newUserFullName)}</strong> adlı yeni bir <strong>${escapeHtml(roleLabel(args.newUserRole))}</strong> kaydı sisteme girdi.</p>
      <p>Kullanıcı eşleşme havuzuna dahil edilebilmesi için onayınızı bekliyor.</p>
-     <p>Lütfen admin panelinizden inceleyip onaylayın veya reddedin.</p>`,
+     <p>Lütfen yönetici panelinizden inceleyip onaylayın veya reddedin.</p>
+     ${emailButton('/admin/approvals', 'Onay Bekleyenleri Gör')}`,
   );
 }
 
@@ -232,7 +246,7 @@ export async function sendUserApprovalNotification(args: {
       ? `<p><strong>Güncellenmesi gerekenler:</strong> ${escapeHtml(args.rejectionReason)}</p>`
       : '';
   const body = args.approved
-    ? `<p>Merhaba ${escapeHtml(args.userName)},</p><p>Kaydınız onaylandı. Artık mentorluk eşleşme havuzuna dahilsiniz. Sisteme giriş yapabilirsiniz.</p>`
+    ? `<p>Merhaba ${escapeHtml(args.userName)},</p><p>Kaydınız onaylandı. Artık mentorluk eşleşme havuzuna dahilsiniz. Sisteme giriş yapabilirsiniz.</p>${emailButton('/login', 'Giriş Yap')}`
     : `<p>Merhaba ${escapeHtml(args.userName)},</p>` +
       `<p>Başvurunuz şu an onaylanmadı. Aşağıdaki notu dikkate alarak <strong>dilerseniz tekrar başvurabilirsiniz</strong> — daha önce doldurduğunuz test ve profil bilgileriniz korunur, baştan yapmanız gerekmez.</p>` +
       reasonBlock +
@@ -396,8 +410,9 @@ export async function sendFeedbackReminderEmail(args: {
     args.toEmail,
     'Görüşme Geri Bildiriminizi Bekliyoruz',
     `<p>Merhaba ${escapeHtml(args.recipientName)},</p>
-     <p>${tarih} tarihli görüşme için henüz geri bildirim vermediniz.</p>
-     <p>Birkaç dakikanızı ayırarak değerlendirmenizi tamamlamanız, eşleşme kalitesini artırmaktadır.</p>`,
+     <p>${tarih} (Türkiye saati) tarihli görüşme için henüz geri bildirim vermediniz.</p>
+     <p>Birkaç dakikanızı ayırarak değerlendirmenizi tamamlamanız, eşleşme kalitesini artırmaktadır.</p>
+     ${emailButton(`/meeting-checkin?meetingId=${encodeURIComponent(args.meetingId)}`, 'Değerlendirme Yap')}`,
   );
 }
 

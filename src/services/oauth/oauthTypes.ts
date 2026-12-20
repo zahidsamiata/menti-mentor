@@ -71,6 +71,13 @@ export interface OAuthStatePayload {
    * mevcut hesabın girişi (giriş sayfası) bunu gerektirmez.
    */
   kvkkConsent?: true;
+  /**
+   * GUV-2: akışı başlatan tarayıcıya bağlama. Başlangıçta tarayıcıya kısa ömürlü HttpOnly çerezle
+   * rastgele bir değer verilir; state yalnız onun SHA-256 özetini taşır (state adreste görünür,
+   * çerez değeri görünmez). Dönüşte çerez yoksa ya da özet tutmazsa akış reddedilir → başkasının
+   * başlattığı akış kurbanın tarayıcısında tamamlanamaz (giriş CSRF'i).
+   */
+  browserBindingHash?: string;
 }
 
 /** oauthService.handleOAuthCallback'in dönüş tipi. */

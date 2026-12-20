@@ -211,8 +211,8 @@ describe('AJ-87 · OAuth state doğrulayıcısı', () => {
 
   it('negatif: erişim anahtarı state yerine OAuth geri çağrısına verilince → GECERSIZ_STATE', async () => {
     let location = '';
-    const req = { params: { provider: 'google' }, query: { code: 'kod', state: accessToken() } } as unknown as Request;
-    const res = { redirect: (url: string) => { location = url; }, cookie: vi.fn() } as unknown as Response;
+    const req = { params: { provider: 'google' }, query: { code: 'kod', state: accessToken() }, headers: {} } as unknown as Request;
+    const res = { redirect: (url: string) => { location = url; }, cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
     await oauthCallback(req, res);
     expect(new URL(location).searchParams.get('error')).toBe('GECERSIZ_STATE');
   });

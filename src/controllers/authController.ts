@@ -12,7 +12,13 @@ import { hashResetToken, issuePasswordResetToken } from '../services/passwordRes
 import { notifyAdminsPendingUser } from '../services/notificationService.js';
 import { GoogleOAuthProvider, OAuthProviderError } from '../services/oauth/googleProvider.js';
 import { LinkedInOAuthProvider } from '../services/oauth/linkedinProvider.js';
-import { createOAuthState, verifyOAuthState } from '../services/oauth/oauthStateService.js';
+import {
+  createOAuthState,
+  verifyOAuthState,
+  generateBrowserBinding,
+  isStateBoundToBrowser,
+  STATE_EXPIRY_SECONDS,
+} from '../services/oauth/oauthStateService.js';
 import { handleOAuthCallback, OAuthConflictError, OAUTH_CONSENT_REQUIRED_CODE } from '../services/oauth/oauthService.js';
 import { ensureUserProfile } from '../services/userProfile.service.js';
 import { ensureMembershipSafe, findTenantAdminUsers, getActiveMembershipRole } from '../services/membership.js';
@@ -30,6 +36,9 @@ import {
   setRefreshCookie,
   clearRefreshCookie,
   getRefreshTokenFromCookie,
+  setOAuthBindingCookie,
+  clearOAuthBindingCookie,
+  getOAuthBindingFromCookie,
   refreshTokenExpiresAt,
 } from '../utils/authCookies.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
@@ -746,6 +755,11 @@ function isOAuthProviderKey(key: unknown): key is OAuthProviderKey {
 }
 
 /** Sağlayıcı yalnız istemci kimliği VE sırrı tanımlıysa kullanılabilir sayılır. */
+/** GUV-2: bağlama çerezinin yolu — tarayıcının gördüğü sağlayıcı dönüş adresinin yolu. */
+function oauthCallbackPath(key: OAuthProviderKey): string {
+  return new URL(config.oauth[key].redirectUri).pathname;
+}
+
 function isOAuthProviderConfigured(key: OAuthProviderKey): boolean {
   const { clientId, clientSecret } = config.oauth[key];
   return clientId.trim() !== '' && clientSecret.trim() !== '';
@@ -800,11 +814,17 @@ export async function oauthRedirect(req: Request, res: Response) {
   const parsed = validateRequest(OAuthInitSchema, req.query, res);
   if (!parsed.success) return parsed.response;
 
+  // GUV-2: akışı bu tarayıcıya bağla (giriş CSRF'i). Kalan risk: kurbanın KENDİ tıkladığı hazır bir
+  // `consent=1` bağlantısı akışı kurbanın tarayıcısında başlattığı için çerez de orada kurulur ve
+  // geçerli olur — kullanıcı yine sağlayıcının hesap seçme/izin ekranını görür; pilot için kabul edildi.
+  const browserBinding = generateBrowserBinding();
+  setOAuthBindingCookie(res, browserBinding, oauthCallbackPath(providerKey), STATE_EXPIRY_SECONDS);
   const state = createOAuthState(
     parsed.data.tenantSlug,
     parsed.data.role,
     parsed.data.inviteToken,
     parsed.data.consent === '1',
+    browserBinding,
   );
   const authUrl = provider.buildAuthUrl(state);
 
@@ -841,9 +861,12 @@ export async function oauthCallback(req: Request, res: Response) {
     return redirectWithError(res, 'GECERSIZ_CALLBACK');
   }
 
-  // CSRF koruması: state JWT'yi doğrula
+  // CSRF koruması: state JWT'yi doğrula + akışı bu tarayıcının başlattığını çerezle kanıtla (GUV-2).
+  // Çerez tek kullanımlıktır: sonuç ne olursa olsun burada silinir.
+  const browserBinding = getOAuthBindingFromCookie(req);
+  clearOAuthBindingCookie(res, oauthCallbackPath(providerKey));
   const statePayload = verifyOAuthState(state);
-  if (!statePayload) {
+  if (!statePayload || !isStateBoundToBrowser(statePayload, browserBinding)) {
     return redirectWithError(res, 'GECERSIZ_STATE');
   }
 
