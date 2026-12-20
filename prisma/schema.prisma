@@ -550,6 +550,11 @@ model Conversation {
   mentorLastReadAt DateTime?
   mentiLastReadAt  DateTime?
 
+  // U-18 (KARAR-97 EVET · KARAR-22 B): mentör mesaj talebini nazikçe reddedebilir.
+  // Dolu olunca konuşma kapanır — hiçbir taraf yeni mesaj yazamaz (sendMessage/startConversation 409).
+  // Ret sebebi hiçbir yere yazılmaz; mentiye yalnız jenerik nazik metin gösterilir. Match satırı YAZILMAZ.
+  rejectedAt DateTime?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

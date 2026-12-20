@@ -279,13 +279,15 @@ export const AGREEMENT_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
   // NOT: mentiGoal yalnız MENTİ tarafına, onay anları yalnız kendi tarafına verilir (karşı tarafın verisi).
 };
 
-/** Katıldığı konuşmalar — yalnız id/tarih + KENDİ okuma anı (karşı tarafın kimliği/okuma izi yok). */
+/** Katıldığı konuşmalar — yalnız id/tarih + KENDİ okuma anı (karşı tarafın kimliği/okuma izi yok).
+ * U-18: rejectedAt (mesaj talebinin reddedildiği an) iki tarafa da verilir — konuşmanın ortak
+ * durumu; mentör için kendi eylemi, menti için kendisi hakkında karar. Ret sebebi saklanmaz. */
 export const EXPORT_CONVERSATION_AS_MENTOR_SELECT = {
-  id: true, tenantId: true, lastMessageAt: true, mentorLastReadAt: true, createdAt: true, updatedAt: true,
+  id: true, tenantId: true, lastMessageAt: true, mentorLastReadAt: true, rejectedAt: true, createdAt: true, updatedAt: true,
 } as const satisfies Prisma.ConversationSelect;
 
 export const EXPORT_CONVERSATION_AS_MENTI_SELECT = {
-  id: true, tenantId: true, lastMessageAt: true, mentiLastReadAt: true, createdAt: true, updatedAt: true,
+  id: true, tenantId: true, lastMessageAt: true, mentiLastReadAt: true, rejectedAt: true, createdAt: true, updatedAt: true,
 } as const satisfies Prisma.ConversationSelect;
 
 export const CONVERSATION_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
