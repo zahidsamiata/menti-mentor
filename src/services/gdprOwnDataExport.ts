@@ -18,6 +18,7 @@
  *     gerekçesi / mentör notu → (b), eklenmez.
  *   - FeedbackLog: yalnız MENTOR/ADMIN yazar → goalAchieved yalnız kişinin MENTÖR olduğu satırlarda.
  *   - VisibilityOptIn: yazan taraf `initiatedBy` → yalnız kişinin başlattığı satırlar.
+ *   - ProductSurveyResponse (AN-52): satırı kişi kendisi üretir → tüm cevap alanları kendi verisi.
  * Karşı tarafın kimliği (id) ya da kişisel verisi (ad, e-posta, okuma izi, onay anı) HİÇBİR
  * satırda seçilmez.
  *
@@ -279,13 +280,15 @@ export const AGREEMENT_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
   // NOT: mentiGoal yalnız MENTİ tarafına, onay anları yalnız kendi tarafına verilir (karşı tarafın verisi).
 };
 
-/** Katıldığı konuşmalar — yalnız id/tarih + KENDİ okuma anı (karşı tarafın kimliği/okuma izi yok). */
+/** Katıldığı konuşmalar — yalnız id/tarih + KENDİ okuma anı (karşı tarafın kimliği/okuma izi yok).
+ * U-18: rejectedAt (mesaj talebinin reddedildiği an) iki tarafa da verilir — konuşmanın ortak
+ * durumu; mentör için kendi eylemi, menti için kendisi hakkında karar. Ret sebebi saklanmaz. */
 export const EXPORT_CONVERSATION_AS_MENTOR_SELECT = {
-  id: true, tenantId: true, lastMessageAt: true, mentorLastReadAt: true, createdAt: true, updatedAt: true,
+  id: true, tenantId: true, lastMessageAt: true, mentorLastReadAt: true, rejectedAt: true, createdAt: true, updatedAt: true,
 } as const satisfies Prisma.ConversationSelect;
 
 export const EXPORT_CONVERSATION_AS_MENTI_SELECT = {
-  id: true, tenantId: true, lastMessageAt: true, mentiLastReadAt: true, createdAt: true, updatedAt: true,
+  id: true, tenantId: true, lastMessageAt: true, mentiLastReadAt: true, rejectedAt: true, createdAt: true, updatedAt: true,
 } as const satisfies Prisma.ConversationSelect;
 
 export const CONVERSATION_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
@@ -304,6 +307,20 @@ export const EXPORT_MESSAGE_SELECT = {
 export const MESSAGE_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
   id: ROW_KEY,
   senderUserId: SELF_ID,
+};
+
+/**
+ * AN-52 — kişinin ürün-içi anket cevapları (ProductSurveyResponse.userId = kişi). Satırı kişi
+ * kendisi üretir (cevapladı ya da kapattı) → tümü kendi verisi. Kurum kolonu `tenantId`, yönetici
+ * yolunda filtre için kullanılır ve diğer kurum-içi kayıtlarla aynı şekilde dışa aktarılır.
+ */
+export const EXPORT_PRODUCT_SURVEY_RESPONSE_SELECT = {
+  tenantId: true, questionKey: true, answerKey: true, shownAt: true, respondedAt: true, dismissedAt: true,
+} as const satisfies Prisma.ProductSurveyResponseSelect;
+
+export const PRODUCT_SURVEY_RESPONSE_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
+  id: ROW_KEY,
+  userId: SELF_ID,
 };
 
 // ─── Şema-kapsam kaydı (birim testi okur) ───────────────────────────────────────
@@ -348,4 +365,8 @@ export const OWN_DATA_EXPORT_COVERAGE: Readonly<Record<string, Coverage>> = {
     excluded: CONVERSATION_EXPORT_EXCLUDED,
   },
   Message: { selects: [EXPORT_MESSAGE_SELECT], excluded: MESSAGE_EXPORT_EXCLUDED },
+  ProductSurveyResponse: {
+    selects: [EXPORT_PRODUCT_SURVEY_RESPONSE_SELECT],
+    excluded: PRODUCT_SURVEY_RESPONSE_EXPORT_EXCLUDED,
+  },
 };

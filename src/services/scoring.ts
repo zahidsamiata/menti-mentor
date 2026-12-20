@@ -48,16 +48,9 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-const ANTI_MATCH_RULES: Array<{ mentorDisc: DiscType; mentiDisc: DiscType }> = [
-  { mentorDisc: 'D', mentiDisc: 'S' },
-];
-
-export function isAntiMatch(mentorDisc?: DiscType | null, mentiDisc?: DiscType | null): boolean {
-  if (!mentorDisc || !mentiDisc) return false;
-  return ANTI_MATCH_RULES.some(
-    (r) => r.mentorDisc === mentorDisc && r.mentiDisc === mentiDisc,
-  );
-}
+// BF-2 (KARAR-65 = B, PO 2026-12-19): "D mentör + S menti" eleme kuralı (ANTI_MATCH_RULES /
+// isAntiMatch) iki yönde de kaldırıldı. Bu çift artık elenmez; DISC matrisindeki düşük uyum
+// skoru (D→S 30) sıralamada yine geride tutar. Arşiv: çatı repo docs/arsiv/silinenler-2026-12-20.md.
 
 export function computeSectorScore(mentiTags: string[], mentorTags: string[]): number {
   // Menti etiketi yoksa uyum ölçülemez → 0 döndür (fallback katmanı bunu yakalar)

@@ -62,7 +62,7 @@ export async function notifyVisibilityApproved(
   tenantId: string,
 ): Promise<NotificationResult> {
   return sendPushNotification(mentiId, {
-    title: 'Mentorünüz Sizi Onayladı',
+    title: 'Mentörünüz Sizi Onayladı',
     body: 'Profiliniz mentor tarafından onaylandı. Artık eşleşme isteği gönderebilirsiniz.',
     data: { action: 'OPEN_MATCHES', tenantId },
   });
@@ -133,6 +133,22 @@ export async function notifyAdminsMentorCertLapsed(args: {
     title: 'Bir mentör sertifika hazırlığına başlamadı',
     body: `${args.mentorName} mentör sertifika hazırlığını henüz tamamlamadı. Uygun bir anda kişisel olarak hatırlatmanız yardımcı olabilir.`,
     data: { action: 'OPEN_MENTOR_LIST', tenantId: args.tenantId },
+  });
+}
+
+/**
+ * U-18 (KARAR-97 · KARAR-22 B): mentör bir mesaj talebini (konuşmayı) reddettiğinde mentiye gider.
+ * Ret sebebi TAŞINMAZ; metin jenerik kalır. Henüz eşleşme olmadığı için "Mentörünüz" DENMEZ.
+ * Not: sendPushNotification bugün stub'dır (yalnız log) — menti reddi thread ekranında görür.
+ */
+export async function notifyConversationRejected(
+  mentiId: string,
+  tenantId: string,
+): Promise<NotificationResult> {
+  return sendPushNotification(mentiId, {
+    title: 'Bir eşleşme gerçekleşmedi',
+    body: 'Mentör bu konuşmayı şu an yanıtlayamıyor. Bu, profilinizle ilgili değil.',
+    data: { action: 'OPEN_MESSAGES', tenantId },
   });
 }
 

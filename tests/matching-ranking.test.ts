@@ -77,14 +77,17 @@ describe('PS-07 · Mentor → menti aday sıralaması', () => {
     expectBefore(ids, sectorOnly.id, discOnly.id);
   });
 
-  it('uyumlu adaylar varken anti-match menti (D mentor → S menti) listede yer almaz', async () => {
+  // BF-2 (KARAR-65 = B): "D mentör + S menti" eleme kuralı kaldırıldı — S menti artık listede,
+  // ama DISC uyumu düşük (D→S 30) olduğu için uyumlu adayın ARKASINDA.
+  it('D mentörün listesinde S menti de yer alır, uyumlu adayın arkasında', async () => {
     const mentor = await createMentor(tenant.id, { discType: 'D', sectorTags: ['teknoloji'] });
-    const antiMatch = await createMenti(tenant.id, { discType: 'S', sectorTags: ['teknoloji'] });
+    const lowCompat = await createMenti(tenant.id, { discType: 'S', sectorTags: ['teknoloji'] });
     const compatible = await createMenti(tenant.id, { discType: 'C', sectorTags: ['teknoloji'] });
 
     const ids = (await candidatesOf(mentor)).map((i) => i.mentiId);
     expect(ids).toContain(compatible.id);
-    expect(ids).not.toContain(antiMatch.id);
+    expect(ids).toContain(lowCompat.id);
+    expectBefore(ids, compatible.id, lowCompat.id);
   });
 
   it('dönen liste skora göre azalan sırada ve en az iki aday içeriyor', async () => {
