@@ -561,6 +561,13 @@ model Conversation {
   // Ret sebebi hiçbir yere yazılmaz; mentiye yalnız jenerik nazik metin gösterilir. Match satırı YAZILMAZ.
   rejectedAt DateTime?
 
+  // PN-16 (KARAR-98 EVET): yanıtsız talep hatırlatma/yönetici uyarısı — her aşama bir kez.
+  // Hatırlatma/bildirim işaretleri YALNIZ e-posta gerçekten gittiyse yazılır (U-16). null = gönderilmedi.
+  mentorReminder1SentAt DateTime? // 3. gün — mentöre 1. hatırlatma
+  mentorReminder2SentAt DateTime? // 7. gün — mentöre 2. hatırlatma
+  adminEscalatedAt      DateTime? // 10. gün — kurum yöneticisine e-posta
+  adminDismissedAt      DateTime? // yönetici panelde "yoksay" dedi → uyarı listesinden çıkar
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

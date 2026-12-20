@@ -22,6 +22,7 @@ import { CERT_CONFIG } from './certification.service.js';
 import { logger } from './logger.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { findTenantAdminUsers } from './membership.js';
+import { runMentorResponseReminderCron } from './mentorResponseReminder.js';
 
 /**
  * Cron etkinleştirme koşulları (AND mantığı):
@@ -510,6 +511,12 @@ export function startCronScheduler(): void {
   // Her gün 11:00 UTC — Mentör sertifika yönetici bildirimi (geride kalan mentörler)
   cron.schedule('0 11 * * *', () => {
     void runMentorCertAdminNotifyCron();
+  }, { timezone: 'UTC' });
+
+  // Her gün 12:00 UTC (15:00 TR) — yanıtsız mesaj talebi: mentöre 3./7. gün hatırlatma,
+  // 10. gün kurum yöneticisine e-posta (PN-16, KARAR-98). Mantık: mentorResponseReminder.ts.
+  cron.schedule('0 12 * * *', () => {
+    void runMentorResponseReminderCron();
   }, { timezone: 'UTC' });
 
   console.log('[CRON] Haftalık görevler zamanlandı: Pazar 02:00 (tuning) + 03:00 (purge) UTC');

@@ -152,6 +152,23 @@ export async function notifyConversationRejected(
   });
 }
 
+/**
+ * PN-16 (KARAR-98): menti mesaj talebi 3/7 gündür yanıtsız → mentöre uygulama içi hatırlatma.
+ * Menti adı / mesaj içeriği TAŞINMAZ. Not: sendPushNotification bugün stub'dır (yalnız log) —
+ * AN-09 (uygulama içi bildirim) gelince gerçek kanal olur; e-posta hatırlatması ayrıca gider.
+ */
+export async function notifyMentorResponseReminder(
+  mentorId: string,
+  tenantId: string,
+  conversationId: string,
+): Promise<NotificationResult> {
+  return sendPushNotification(mentorId, {
+    title: 'Bir menti yanıtınızı bekliyor',
+    body: 'Size gelen bir mesaj talebi birkaç gündür yanıt bekliyor. Kısa bir yanıt bile çok değerli.',
+    data: { action: 'OPEN_CONVERSATION', tenantId, conversationId },
+  });
+}
+
 /** Rematch talebi oluşturulduğunda mentora bildirim gönderilir. */
 export async function notifyRematchRequested(
   targetId: string,

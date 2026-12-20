@@ -282,9 +282,13 @@ export const AGREEMENT_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
 
 /** Katıldığı konuşmalar — yalnız id/tarih + KENDİ okuma anı (karşı tarafın kimliği/okuma izi yok).
  * U-18: rejectedAt (mesaj talebinin reddedildiği an) iki tarafa da verilir — konuşmanın ortak
- * durumu; mentör için kendi eylemi, menti için kendisi hakkında karar. Ret sebebi saklanmaz. */
+ * durumu; mentör için kendi eylemi, menti için kendisi hakkında karar. Ret sebebi saklanmaz.
+ * PN-16: hatırlatma/yönetici uyarısı anları (mentorReminder1/2SentAt, adminEscalatedAt, adminDismissedAt)
+ * MENTÖRE verilir — mentöre gönderilen hatırlatmalar ve mentörün yanıtsızlığı hakkında kurum kaydıdır.
+ * Menti tarafına verilmez: mentiyle ilgili değil, karşı tarafın (mentörün) verisidir. */
 export const EXPORT_CONVERSATION_AS_MENTOR_SELECT = {
   id: true, tenantId: true, lastMessageAt: true, mentorLastReadAt: true, rejectedAt: true, createdAt: true, updatedAt: true,
+  mentorReminder1SentAt: true, mentorReminder2SentAt: true, adminEscalatedAt: true, adminDismissedAt: true,
 } as const satisfies Prisma.ConversationSelect;
 
 export const EXPORT_CONVERSATION_AS_MENTI_SELECT = {
