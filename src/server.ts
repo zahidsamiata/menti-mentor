@@ -25,6 +25,7 @@ import { requireAuth } from './middleware/authorize.js';
 import { notFoundHandler, globalErrorHandler } from './middleware/errorHandler.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { generalRateLimiter } from './middleware/rateLimiter.js';
+import { applyTrustProxy } from './utils/trustProxy.js';
 import { startCronScheduler } from './services/cronScheduler.js';
 import { ensureUploadDir } from './services/avatarStorage.js';
 import { getHealthStatus } from './services/health.js';
@@ -45,6 +46,9 @@ import type { RequestHandler } from 'express';
 void initErrorMonitor();
 
 const app = express();
+
+// AJ-29: Traefik arkasında gerçek istemci IP'si (IP bazlı sınırlar herkesi tek kovada saymasın).
+applyTrustProxy(app);
 
 /**
  * Helmet: production HTTP güvenlik başlıklarını otomatik ekler.
