@@ -351,8 +351,12 @@ describe('AJ-126 — dışa aktarmada kişinin kendi verisi', () => {
     expect(body.conversations).toHaveLength(2);
     const convMenti = body.conversations.find((c) => c.side === 'MENTI')!;
     expect(convMenti.lastReadAt).toBeTruthy();
+    const baseConvKeys = ['createdAt', 'id', 'lastMessageAt', 'lastReadAt', 'rejectedAt', 'side', 'tenantId', 'updatedAt'];
+    // PN-16: hatırlatma/yönetici uyarısı anları yalnız MENTÖR tarafına verilir.
+    const mentorOnlyConvKeys = ['adminDismissedAt', 'adminEscalatedAt', 'mentorReminder1SentAt', 'mentorReminder2SentAt'];
     for (const c of body.conversations) {
-      expect(Object.keys(c).sort()).toEqual(['createdAt', 'id', 'lastMessageAt', 'lastReadAt', 'rejectedAt', 'side', 'tenantId', 'updatedAt']);
+      const expected = c.side === 'MENTOR' ? [...baseConvKeys, ...mentorOnlyConvKeys] : baseConvKeys;
+      expect(Object.keys(c).sort()).toEqual([...expected].sort());
     }
     expect(body.messagesSent.map((m) => m.content).sort()).toEqual([OWN_A.message, OWN_B.message]);
 

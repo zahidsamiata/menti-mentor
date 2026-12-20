@@ -35,6 +35,7 @@ import {
   rejectTag,
 } from '../controllers/tagController.js';
 import { listTenantReports, reviewTenantReport } from '../controllers/reportController.js';
+import { getStaleRequests, postDismissStaleRequest } from '../controllers/staleRequestController.js';
 
 const router = Router();
 
@@ -61,6 +62,9 @@ router.post('/users/:id/request-correction', requestCorrection as unknown as Req
 router.post('/users/:id/rematch', triggerRematch as unknown as RequestHandler);
 // Yönetici elle dürtme (pasif üye / ölü eşleşme re-engagement) — spam-limitli, loglu
 router.post('/users/:id/nudge', nudgeUser as unknown as RequestHandler);
+// PN-16 (KARAR-98): 10+ gündür yanıtsız mesaj talepleri uyarı listesi + "yoksay"
+router.get('/stale-requests', getStaleRequests as unknown as RequestHandler);
+router.post('/stale-requests/:conversationId/dismiss', postDismissStaleRequest as unknown as RequestHandler);
 // GET /api/admin/users/:id/coaching-suggestions — kural bazlı aksiyon önerileri
 router.get('/users/:id/coaching-suggestions', getCoachingSuggestions as unknown as RequestHandler);
 
