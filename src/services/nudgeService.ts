@@ -18,6 +18,8 @@ import { sendNudgeReminderEmail } from './emailService.js';
 
 export const NUDGE_COOLDOWN_HOURS = 24;
 const NUDGE_LOG_MESSAGE = 'NUDGE_SENT';
+/** GUV: gönderilemeyen dürtme ayrı mesajla loglanır → spam limitine SAYILMAZ (limit NUDGE_SENT'e bakar). */
+const NUDGE_FAILED_LOG_MESSAGE = 'NUDGE_FAILED';
 
 /** Bu hedefe COOLDOWN içinde daha önce dürtme yapıldı mı? (spam limiti — SystemLog'dan) */
 export async function wasRecentlyNudged(tenantId: string, targetUserId: string): Promise<boolean> {
@@ -39,7 +41,11 @@ export async function wasRecentlyNudged(tenantId: string, targetUserId: string):
   return existing !== null;
 }
 
-/** Dürtme e-postasını gönderir ve denetim kaydını yazar. */
+/**
+ * Dürtme e-postasını gönderir ve denetim kaydını yazar.
+ * @returns e-posta gerçekten gönderildiyse true. GUV: gönderilemeyen dürtme 24 saatlik limite
+ * sayılmaz (yönetici e-posta sunucusu düzelince yeniden deneyebilsin); denetim izi yine yazılır.
+ */
 export async function sendNudge(args: {
   tenantId: string;
   targetUserId: string;
@@ -49,8 +55,8 @@ export async function sendNudge(args: {
   tenantName: string;
   kind: 'PASSIVE' | 'DEAD_MATCH' | 'GENERIC';
   message?: string;
-}): Promise<void> {
-  await sendNudgeReminderEmail({
+}): Promise<boolean> {
+  const delivered = await sendNudgeReminderEmail({
     toEmail: args.targetEmail,
     recipientName: args.targetName,
     tenantName: args.tenantName,
@@ -58,10 +64,11 @@ export async function sendNudge(args: {
   });
 
   // Denetim izi + spam-limit kaynağı. KVKK: e-posta/isim loglanmaz, yalnızca ID'ler.
-  await logger.info('AUDIT', NUDGE_LOG_MESSAGE, {
+  await logger.info('AUDIT', delivered ? NUDGE_LOG_MESSAGE : NUDGE_FAILED_LOG_MESSAGE, {
     tenantId: args.tenantId,
     targetUserId: args.targetUserId,
     byUserId: args.byUserId,
     kind: args.kind,
   });
+  return delivered;
 }

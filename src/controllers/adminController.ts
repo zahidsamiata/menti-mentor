@@ -145,6 +145,7 @@ const NudgeSchema = z.object({
  * POST /api/admin/users/:id/nudge
  * Yönetici, kendi tenant'ındaki bir üyeye (MENTOR/MENTI) re-engagement hatırlatması gönderir.
  * Güvenlik: tenant-scoped + ADMIN (route middleware) + spam limiti (24s) + denetim logu.
+ * Yanıt: 200 `{ delivered: true, … }` · e-posta gönderilemezse 502 `{ error: 'EPOSTA_GONDERILEMEDI', delivered: false }`.
  * Ham PII log'a yazılmaz. Otomatik toplu dürtme KAPSAM DIŞI (KVKK/rıza — bkz. nudgeService notu).
  */
 export async function nudgeUser(req: RequestWithTenant, res: Response) {
@@ -182,7 +183,7 @@ export async function nudgeUser(req: RequestWithTenant, res: Response) {
   const tenantRecord = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, displayName: true } });
   const tenantName = tenantRecord?.displayName ?? tenantRecord?.name ?? 'Mentörlük Programı';
 
-  await sendNudge({
+  const delivered = await sendNudge({
     tenantId,
     targetUserId: target.id,
     targetEmail: target.email,
@@ -193,7 +194,17 @@ export async function nudgeUser(req: RequestWithTenant, res: Response) {
     message: parsed.data.message,
   });
 
-  return res.json({ ok: true, targetUserId: target.id, sentAt: new Date().toISOString() });
+  // GUV: e-posta gitmediyse başarı DÖNMEZ (eskiden sonuç yok sayılıp "gönderildi" gösteriliyordu).
+  // 502: istek geçerli, dış e-posta sunucusu teslim etmedi. Limit harcanmaz (nudgeService).
+  if (!delivered) {
+    return res.status(502).json({
+      error: 'EPOSTA_GONDERILEMEDI',
+      message: 'Mesaj gönderilemedi — e-posta sunucusu yanıt vermedi.',
+      delivered: false,
+    });
+  }
+
+  return res.json({ ok: true, delivered: true, targetUserId: target.id, sentAt: new Date().toISOString() });
 }
 
 // ─── Kullanıcı Listesi (Admin) ────────────────────────────────────────────────
