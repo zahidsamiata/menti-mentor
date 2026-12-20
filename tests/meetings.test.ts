@@ -234,8 +234,7 @@ describe('bookMeeting — haftalık görüşme limiti (maxMeetingsPerWeek)', () 
     expect(res.status).toBe(201);
   });
 
-  it('limitte (2. görüşme, aynı hafta) → 409 limit mesajı', async () => {
-    // 1. görüşme — geçer.
+  it('KARAR-56 B: aynı hafta 2. TALEP serbest (bekleyen talep sayılmaz) → 201', async () => {
     const first = await http
       .post('/api/meetings/book')
       .set(tenantHeaders(tenant.id, mentiToken))
@@ -247,8 +246,27 @@ describe('bookMeeting — haftalık görüşme limiti (maxMeetingsPerWeek)', () 
         requestMessage: VALID_MSG,
       });
     expect(first.status).toBe(201);
+    const second = await http
+      .post('/api/meetings/book')
+      .set(tenantHeaders(tenant.id, mentiToken))
+      .send({
+        mentorUserId:   mentor.id,
+        format:         'ONLINE',
+        startsAt:       isoUtc(FUTURE_DATE, 12, 0),
+        endsAt:         isoUtc(FUTURE_DATE, 13, 0),
+        requestMessage: VALID_MSG,
+      });
+    expect(second.status).toBe(201);
+  });
 
-    // 2. görüşme — aynı gün farklı saat (çakışma yok, aynı hafta) → limit aşımı.
+  it('limitte (aynı hafta ONAYLI görüşme varken) yeni talep → 409 limit mesajı', async () => {
+    await testPrisma.meeting.create({
+      data: {
+        tenantId: tenant.id, mentorUserId: mentor.id, mentiUserId: menti.id,
+        status: 'SCHEDULED', format: 'ONLINE',
+        startsAt: new Date(isoUtc(FUTURE_DATE, 9, 0)), endsAt: new Date(isoUtc(FUTURE_DATE, 10, 0)),
+      },
+    });
     const second = await http
       .post('/api/meetings/book')
       .set(tenantHeaders(tenant.id, mentiToken))
@@ -263,6 +281,28 @@ describe('bookMeeting — haftalık görüşme limiti (maxMeetingsPerWeek)', () 
     expect((second.body as { error: string }).error).toBe(
       'Bu hafta için görüşme limitinize ulaştınız.',
     );
+  });
+
+  it('KARAR-56 B: sınır onay anında — 2. bekleyen talep, 1. onaylanınca onaylanamaz (409)', async () => {
+    const { accessToken: mentorToken } = await loginAs(http, mentor.email, mentor.rawPassword);
+    const mk = (h: number) => testPrisma.meeting.create({
+      data: {
+        tenantId: tenant.id, mentorUserId: mentor.id, mentiUserId: menti.id,
+        status: 'PENDING', format: 'ONLINE',
+        startsAt: new Date(isoUtc(FUTURE_DATE, h, 0)), endsAt: new Date(isoUtc(FUTURE_DATE, h + 1, 0)),
+      },
+    });
+    const a = await mk(9);
+    const b = await mk(12);
+    const approve = (id: string) => http.post(`/api/meetings/${id}/approve`)
+      .set(tenantHeaders(tenant.id, mentorToken))
+      .send({ locationUrl: 'https://meet.google.com/abc-defg-hij' });
+    expect((await approve(a.id)).status).toBe(200);
+    const res = await approve(b.id);
+    expect(res.status).toBe(409);
+    expect((res.body as { error: string }).error).toMatch(/onaylı görüşme sınırı dolu/);
+    const after = await testPrisma.meeting.findUnique({ where: { id: b.id }, select: { status: true } });
+    expect(after?.status).toBe('PENDING');
   });
 
   it('iptal edilmiş (CANCELLED) görüşme sayıma dahil değil → yeni görüşme açılır 201', async () => {
