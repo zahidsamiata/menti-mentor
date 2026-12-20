@@ -61,7 +61,16 @@ export interface PublicBigFiveScenario {
 
 export type BigFiveStatus =
   | { enabled: false }
-  | { enabled: true; progress: BigFiveProgress; next: PublicBigFiveScenario | null };
+  | {
+      enabled: true;
+      progress: BigFiveProgress;
+      next: PublicBigFiveScenario | null;
+      /**
+       * SADE: 5 çekirdeğin bittiği an (son çekirdek cevabının zamanı, ISO) — bitmediyse null.
+       * Ön yüz "günün senaryosu" penceresini kişinin ilk gününde (çekirdeği bitirdiği gün) göstermez.
+       */
+      coreCompletedAt: string | null;
+    };
 
 // ─── Saf fonksiyonlar ──────────────────────────────────────────────────────────
 
@@ -150,23 +159,33 @@ type AnswerReader = { bigFiveResponse: Pick<typeof prisma.bigFiveResponse, 'find
 async function readAnswers(userId: string, db: AnswerReader = prisma) {
   return db.bigFiveResponse.findMany({
     where: { userId },
-    select: { scenarioCode: true, mostKey: true, leastKey: true },
+    select: { scenarioCode: true, mostKey: true, leastKey: true, createdAt: true },
   });
 }
 
-function statusFrom(answeredCodes: ReadonlySet<string>): BigFiveStatus {
+type AnswerWithTime = { scenarioCode: string; createdAt: Date };
+
+/** Çekirdek bittiyse son çekirdek cevabının zamanı; bitmediyse null (saf). */
+export function findCoreCompletedAt(answers: ReadonlyArray<AnswerWithTime>): Date | null {
+  const core = answers.filter((a) => CORE_CODES.has(a.scenarioCode));
+  if (new Set(core.map((a) => a.scenarioCode)).size < BIG_FIVE_CORE_TOTAL) return null;
+  return core.reduce<Date>((latest, a) => (a.createdAt > latest ? a.createdAt : latest), core[0]!.createdAt);
+}
+
+function statusFrom(answers: ReadonlyArray<AnswerWithTime>): BigFiveStatus {
+  const answeredCodes = new Set(answers.map((a) => a.scenarioCode));
   const next = findNextScenario(answeredCodes);
   return {
     enabled: true,
     progress: buildProgress(answeredCodes),
     next: next ? toPublicScenario(next) : null,
+    coreCompletedAt: findCoreCompletedAt(answers)?.toISOString() ?? null,
   };
 }
 
 /** Kişinin kendi durumu (ilerleme + sıradaki senaryo). Bayrak kontrolü çağıranda. */
 export async function getBigFiveStatus(userId: string): Promise<BigFiveStatus> {
-  const answers = await readAnswers(userId);
-  return statusFrom(new Set(answers.map((a) => a.scenarioCode)));
+  return statusFrom(await readAnswers(userId));
 }
 
 /**
@@ -178,22 +197,23 @@ export async function submitBigFiveAnswer(args: { userId: string } & BigFiveAnsw
   if (!isKnownScenario(args.scenarioCode)) throw new BigFiveScenarioUnknownError();
 
   try {
-    const answeredCodes = await prisma.$transaction(async (tx) => {
+    const answers = await prisma.$transaction(async (tx) => {
       const existing = await readAnswers(args.userId, tx);
       const codes = new Set(existing.map((a) => a.scenarioCode));
       if (codes.has(args.scenarioCode)) throw new BigFiveAlreadyAnsweredError();
       if (findNextScenario(codes)?.code !== args.scenarioCode) throw new BigFiveOutOfOrderError();
 
-      await tx.bigFiveResponse.create({
+      const created = await tx.bigFiveResponse.create({
         data: {
           userId: args.userId,
           scenarioCode: args.scenarioCode,
           mostKey: args.mostKey,
           leastKey: args.leastKey,
         },
+        select: { scenarioCode: true, mostKey: true, leastKey: true, createdAt: true },
       });
 
-      const all = [...existing, { scenarioCode: args.scenarioCode, mostKey: args.mostKey, leastKey: args.leastKey }];
+      const all = [...existing, created];
       const profile = computeBigFiveProfile(all);
       if (profile) {
         await tx.user.update({
@@ -202,10 +222,9 @@ export async function submitBigFiveAnswer(args: { userId: string } & BigFiveAnsw
           select: { id: true },
         });
       }
-      codes.add(args.scenarioCode);
-      return codes;
+      return all;
     });
-    return statusFrom(answeredCodes);
+    return statusFrom(answers);
   } catch (err) {
     // İki sekmeden aynı anda gönderim: benzersiz indeks yakalar.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {

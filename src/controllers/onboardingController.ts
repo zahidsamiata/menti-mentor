@@ -281,8 +281,10 @@ const EXPECTATION_CATEGORIES = [
 
 const CompleteProfileSchema = z.object({
   sector:                SECTOR_TAG_SCHEMA,
-  skills:                z.array(z.string().min(1).max(100)).max(30).default([]),
-  experienceYears:       z.number().int().min(0).max(60),
+  // SADE (sade kayıt): onboarding artık yalnız ad + sektör (+ mentörde beceri) sorar. Diğer alanlar
+  // opsiyoneldir ve YALNIZ gönderilirse yazılır — gönderilmeyen alan mevcut veriyi SİLMEZ (null'lamaz).
+  skills:                z.array(z.string().min(1).max(100)).max(30).optional(),
+  experienceYears:       z.number().int().min(0).max(60).optional(),
   // PILOT-A: onboarding'de ad soyad onaylanır/düzeltilir (opsiyonel — gönderilmezse dokunulmaz).
   fullName:              fullNameSchema.optional(),
   // Rol-spesifik alanlar (opsiyonel — menti ve mentor akışları bu endpoint'i paylaşır)
@@ -323,16 +325,15 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
   // Sektörü mevcut etiket listesine ekle (tekrar varsa seti temizle)
   const mergedTags = [...new Set([...user.sectorTags, sector])];
 
-  // experienceYears → selfProfile JSON bloğuna yaz (User modelinde ayrı alan yok)
+  // experienceYears → selfProfile JSON bloğuna yaz (User modelinde ayrı alan yok) — yalnız gönderildiyse.
   const existingSelf = (user.selfProfile as Record<string, unknown>) ?? {};
-  const updatedSelf  = { ...existingSelf, experienceYears };
 
   const updated = await prisma.user.update({
     where: { id: user.id },
     data: {
       sectorTags:  mergedTags,
-      skills,
-      selfProfile: updatedSelf,
+      ...(skills !== undefined && { skills }),
+      ...(experienceYears !== undefined && { selfProfile: { ...existingSelf, experienceYears } }),
       // Rol-spesifik alanlar: yalnızca gönderilmişse güncelle
       ...(expectationCategories !== undefined && { expectationCategories }),
       ...(fullName !== undefined && { fullName }),
@@ -353,17 +354,16 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
   // değiştirmez. Yukarıdaki User.* yazımı olduğu gibi korunur.
   // Eşlemeler: skills→skillTags, goals→goalTags, sector→industryCode,
   //            experienceYears→yearsExp, schools/companies/communities→PII bağlam alanları.
-  const skillTags   = sanitizeTags(skills, 60);
-  const goalTags    = sanitizeTags(goals, 60);
-  const industryCode = SECTOR_TO_INDUSTRY_CODE.get(sector) ?? null;
+  // Sektör her istekte zorunlu → industryCode her zaman yazılır ('diğer' → null, nötr).
+  // Diğer alanlar yalnız gönderildiyse yazılır (SADE: mevcut veri korunur).
   const profileSectorData = {
-    skillTags,
-    goalTags,
-    industryCode,
-    yearsExp:    experienceYears,
-    schools:     sanitizeTags(schools, 120),
-    companies:   sanitizeTags(companies, 120),
-    communities: sanitizeTags(communities, 120),
+    industryCode: SECTOR_TO_INDUSTRY_CODE.get(sector) ?? null,
+    ...(skills          !== undefined && { skillTags:   sanitizeTags(skills, 60) }),
+    ...(goals           !== undefined && { goalTags:    sanitizeTags(goals, 60) }),
+    ...(experienceYears !== undefined && { yearsExp:    experienceYears }),
+    ...(schools         !== undefined && { schools:     sanitizeTags(schools, 120) }),
+    ...(companies       !== undefined && { companies:   sanitizeTags(companies, 120) }),
+    ...(communities     !== undefined && { communities: sanitizeTags(communities, 120) }),
   };
   await prisma.userProfile.upsert({
     where:  { userId: user.id },

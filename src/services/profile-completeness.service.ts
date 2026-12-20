@@ -1,21 +1,31 @@
 import { prisma } from '../db.js';
+import { config } from '../config.js';
+import { parseBigFiveProfile } from './bigFiveProfileService.js';
 
 const CORE_BASE        = 60;
 const CONTRIB_FOLLOWUP = 5;
 const CONTRIB_FEEDBACK = 2;
 const MAX_PERCENT      = 98;
 
+/**
+ * Çekirdek profil = kişilik sonucu + en az bir beceri etiketi.
+ *
+ * SADE (2026-12-20):
+ *  - Kişilik sonucu artık onboarding'in GERÇEKTEN ürettiği sinyallerden okunur: SJT arketipi
+ *    (UserProfile.archetype) VEYA onboarding DISC sonucu (User.discType) VEYA — bayrak açıkken —
+ *    Big Five çekirdek profili (User.bigFiveProfile). Eskiden yalnız arketip aranıyordu; normal
+ *    onboarding arketip yazmadığı için mentör kartı kalıcı "Sınırlı" görünüyordu.
+ *  - Sektör kodu (industryCode) şartı kaldırıldı: "Diğer" sektörü bilinçli bir cevaptır ve kod
+ *    üretmez (taksonomi bileşeni nötr kalır). Şart dururken "Diğer" seçen mentör kalıcı soluk kalıyordu.
+ */
 function isCoreComplete(p: {
   archetype: string | null;
-  industryCode: string | null;
   skillTags: string[];
+  user: { discType: string | null; bigFiveProfile: unknown } | null;
 }): boolean {
-  return (
-    !!p.archetype &&
-    !!p.industryCode &&
-    Array.isArray(p.skillTags) &&
-    p.skillTags.length > 0
-  );
+  const hasBigFive = config.features.bigFiveTestEnabled && parseBigFiveProfile(p.user?.bigFiveProfile ?? null) !== null;
+  const hasPersonality = !!p.archetype || !!p.user?.discType || hasBigFive;
+  return hasPersonality && Array.isArray(p.skillTags) && p.skillTags.length > 0;
 }
 
 export interface CompletenessResult {
@@ -33,7 +43,10 @@ export async function computeProfileCompleteness(
   // UserProfile'da doğrudan tenantId yoktur; user ilişkisi üzerinden izolasyon sağlanır.
   const profile = await prisma.userProfile.findFirst({
     where:  { userId, user: { tenantId } },
-    select: { id: true, archetype: true, industryCode: true, skillTags: true, profileSource: true },
+    select: {
+      id: true, archetype: true, skillTags: true, profileSource: true,
+      user: { select: { discType: true, bigFiveProfile: true } },
+    },
   });
   if (!profile) throw new Error(`UserProfile not found: ${userId}`);
 
