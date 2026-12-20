@@ -48,6 +48,18 @@ describe('KR-06: profil sosyal bağlantıları', () => {
     expect(res.body).not.toHaveProperty('linkedinUrl');
     expect(res.body).not.toHaveProperty('instagramUrl');
   });
+
+  it('SADE: üç soru cevapları (eşleşme tercihi) yalnız kendi kaydında döner', async () => {
+    await testPrisma.user.update({ where: { id: menti.id }, data: { supportApproach: 'DINLEME', priorityValue: 'LEARNING' } });
+    const own = await http.get(`/api/users/${menti.id}`).set(tenantHeaders(tenantId, tokenFor(menti))).expect(200);
+    expect(own.body.supportApproach).toBe('DINLEME');
+    expect(own.body.priorityValue).toBe('LEARNING');
+
+    const mentor = await createMentor(tenantId);
+    const peer = await http.get(`/api/users/${menti.id}`).set(tenantHeaders(tenantId, tokenFor(mentor)));
+    expect(peer.body).not.toHaveProperty('supportApproach');
+    expect(peer.body).not.toHaveProperty('priorityValue');
+  });
 });
 
 describe('K-08: sosyal bağlantı yalnız ilgili platformun adresi olabilir', () => {

@@ -208,6 +208,10 @@ const USER_FULL_SELECT = {
   // kayıtta null gönderilerek bağlantılar siliniyordu. Yalnız kendi kaydı / yönetici görür.
   linkedinUrl: true,
   instagramUrl: true,
+  // SADE: "Eşleşmeni güçlendir" paneli kartı (üç soru) cevaplandıysa gizlenir — kişi kendi
+  // cevabını görür; yalnız kendi kaydı / yönetici (peer seçiminde YOK).
+  supportApproach: true,
+  priorityValue: true,
   updatedAt: true,
 } as const;
 
