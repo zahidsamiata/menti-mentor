@@ -7,11 +7,18 @@
  * Senaryo: kişi home tenant'ı A olan MENTOR (User.role = MENTOR), B kurumunda ise aktif MENTI üyeliği var.
  * A'da mentör, B'de menti olarak görünmeli; ilgisiz C kurumunun üyesi A/B sayımına girmemeli.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { agent, loginAs, tenantHeaders, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant, createAdminUser, createMentor, createMenti } from './helpers/factories.js';
 import type { Tenant, User } from '@prisma/client';
+
+// Hatırlatma e-postası test dışına gitmesin; gönderim başarılı sayılır (GUV: başarısız gönderim
+// 502 döner ve limite sayılmaz — bkz. tests/guv-nudge-teslim.test.ts).
+vi.mock('../src/services/emailService.js', async (orig) => ({
+  ...(await orig<typeof import('../src/services/emailService.js')>()),
+  sendNudgeReminderEmail: vi.fn(async () => true),
+}));
 
 type SeededUser = User & { rawPassword: string };
 type ListedUser = { id: string; role: string };
@@ -302,7 +309,7 @@ describe('AJ-56: misafir üye — bu kuruma özgü okuma/hatırlatma üyelikten'
       .set(tenantHeaders(tenantB.id, token))
       .send({ kind: 'PASSIVE' })
       .expect(200);
-    expect(res.body).toMatchObject({ ok: true, targetUserId: guest.id });
+    expect(res.body).toMatchObject({ ok: true, delivered: true, targetUserId: guest.id });
     const logs = await testPrisma.systemLog.findMany({
       where: { category: 'AUDIT', message: 'NUDGE_SENT', meta: { path: ['targetUserId'], equals: guest.id } },
       select: { meta: true },

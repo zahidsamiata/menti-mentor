@@ -202,7 +202,7 @@ describe('Y1-B9: askıdaki kuruma yeni üye alınmaz', () => {
     await expect(
       handleOAuthCallback(
         { providerUserId: `g-${email}`, email, fullName: 'OAuth Üye', provider: 'GOOGLE' },
-        { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', inviteToken: inviteFor(tenant.id, 'MENTI') },
+        { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', kvkkConsent: true, inviteToken: inviteFor(tenant.id, 'MENTI') },
       ),
     ).rejects.toMatchObject({ code: 'KURUM_KAYDA_KAPALI' });
     expect(await testPrisma.user.findUnique({ where: { email } })).toBeNull();

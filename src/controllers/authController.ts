@@ -13,7 +13,7 @@ import { notifyAdminsPendingUser } from '../services/notificationService.js';
 import { GoogleOAuthProvider, OAuthProviderError } from '../services/oauth/googleProvider.js';
 import { LinkedInOAuthProvider } from '../services/oauth/linkedinProvider.js';
 import { createOAuthState, verifyOAuthState } from '../services/oauth/oauthStateService.js';
-import { handleOAuthCallback, OAuthConflictError } from '../services/oauth/oauthService.js';
+import { handleOAuthCallback, OAuthConflictError, OAUTH_CONSENT_REQUIRED_CODE } from '../services/oauth/oauthService.js';
 import { ensureUserProfile } from '../services/userProfile.service.js';
 import { ensureMembershipSafe, findTenantAdminUsers, getActiveMembershipRole } from '../services/membership.js';
 import { recordSignupConsent, hasCurrentSignupConsent } from '../services/consentService.js';
@@ -770,6 +770,8 @@ const OAuthInitSchema = z.object({
   role: z.enum(['MENTOR', 'MENTI'], { error: 'Rol mentör ya da menti olmalı.' }),
   // U-06: kayıt sayfasındaki davet token'ı — callback'te doğrulanır (burada yalnız biçim sınırı).
   inviteToken: z.string().min(1).max(2048).optional(),
+  // GUV: kayıt sayfasında KVKK kutusu işaretliyse `1`. Yoksa yalnız mevcut hesap giriş yapabilir.
+  consent: z.literal('1').optional(),
 });
 
 /**
@@ -798,7 +800,12 @@ export async function oauthRedirect(req: Request, res: Response) {
   const parsed = validateRequest(OAuthInitSchema, req.query, res);
   if (!parsed.success) return parsed.response;
 
-  const state = createOAuthState(parsed.data.tenantSlug, parsed.data.role, parsed.data.inviteToken);
+  const state = createOAuthState(
+    parsed.data.tenantSlug,
+    parsed.data.role,
+    parsed.data.inviteToken,
+    parsed.data.consent === '1',
+  );
   const authUrl = provider.buildAuthUrl(state);
 
   return res.redirect(authUrl);
@@ -849,6 +856,9 @@ export async function oauthCallback(req: Request, res: Response) {
     return res.redirect(`${config.oauth.frontendCallbackUrl}?${params.toString()}`);
   } catch (err) {
     if (err instanceof OAuthConflictError) {
+      if (err.code === OAUTH_CONSENT_REQUIRED_CODE) {
+        return redirectToRegisterWithError(res, err.code, statePayload.inviteToken);
+      }
       return redirectWithError(res, err.code);
     }
     if (err instanceof OAuthProviderError) {
@@ -857,6 +867,17 @@ export async function oauthCallback(req: Request, res: Response) {
     // Beklenmeyen hata — genel hata kodu
     return redirectWithError(res, 'SUNUCU_HATASI');
   }
+}
+
+/**
+ * GUV: KVKK onayı olmadan yeni hesap istendi → kayıt sayfasına (ön yüzle aynı köken) dön; davet
+ * bağlantısı varsa korunur ki kullanıcı kutuyu işaretleyip aynı sayfadan yeniden denesin.
+ */
+function redirectToRegisterWithError(res: Response, errorCode: string, inviteToken?: string): void {
+  const target = new URL('/register', config.oauth.frontendCallbackUrl);
+  if (inviteToken) target.searchParams.set('token', inviteToken);
+  target.searchParams.set('error', errorCode);
+  res.redirect(target.toString());
 }
 
 /** Hata durumunda frontend callback URL'ine error kodu ile yönlendir. */

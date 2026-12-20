@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { handleOAuthCallback } from '../src/services/oauth/oauthService.js';
+import { handleOAuthCallback, OAUTH_CONSENT_REQUIRED_CODE } from '../src/services/oauth/oauthService.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant } from './helpers/factories.js';
 import type { Tenant } from '@prisma/client';
@@ -26,7 +26,7 @@ describe('OAuth — yeni kullanıcıda kvkkConsentAt set edilir (K2)', () => {
 
     const result = await handleOAuthCallback(
       { providerUserId: 'g-123', email, fullName: 'OAuth Test', provider: 'GOOGLE' },
-      { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'test-nonce' },
+      { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'test-nonce', kvkkConsent: true },
     );
     expect(result.isNewUser).toBe(true);
 
@@ -48,7 +48,7 @@ describe('OAuth — yeni kullanıcıda kvkkConsentAt set edilir (K2)', () => {
 
     await handleOAuthCallback(
       { providerUserId: 'g-456', email, fullName: 'OAuth Pending', provider: 'GOOGLE' },
-      { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'test-nonce' },
+      { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'test-nonce', kvkkConsent: true },
     );
 
     const user = await testPrisma.user.findUnique({
@@ -56,5 +56,29 @@ describe('OAuth — yeni kullanıcıda kvkkConsentAt set edilir (K2)', () => {
       select: { approvalStatus: true },
     });
     expect(user?.approvalStatus).toBe('PENDING');
+  });
+
+  // GUV: onay kayıt sayfasındaki KVKK kutusundan imzalı state'e gelir; yoksa YENİ hesap açılmaz.
+  it('KVKK onayı olmayan state ile yeni kullanıcı OLUŞMAZ (KVKK_ONAYI_GEREKLI), hesap açılmaz', async () => {
+    const email = `oauth-onaysiz-${Date.now()}@test.local`;
+
+    await expect(
+      handleOAuthCallback(
+        { providerUserId: 'g-789', email, fullName: 'OAuth Onaysiz', provider: 'GOOGLE' },
+        { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'test-nonce' },
+      ),
+    ).rejects.toMatchObject({ code: OAUTH_CONSENT_REQUIRED_CODE });
+
+    expect(await testPrisma.user.count({ where: { email } })).toBe(0);
+  });
+
+  it('mevcut OAuth hesabı KVKK onayı olmadan da giriş yapar (giriş sayfası)', async () => {
+    const email = `oauth-mevcut-${Date.now()}@test.local`;
+    const p = { providerUserId: 'g-321', email, fullName: 'OAuth Mevcut', provider: 'GOOGLE' as const };
+    await handleOAuthCallback(p, { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n1', kvkkConsent: true });
+
+    const res = await handleOAuthCallback(p, { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n2' });
+    expect(res.isNewUser).toBe(false);
+    expect(res.accessToken).toBeTruthy();
   });
 });
