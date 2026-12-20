@@ -23,7 +23,7 @@ describe('PILOT-C — pilot takibi (yönetici)', () => {
     const admin = await createAdminUser(tenantId);
     adminToken = (await loginAs(http, admin.email, admin.rawPassword)).accessToken;
     mentor = await createMentor(tenantId, { discType: 'D' });
-    menti = await createMenti(tenantId);
+    menti = await createMenti(tenantId, { discType: undefined }); // testi bitirmemiş menti
 
     await testPrisma.availabilityBlock.create({
       data: { userId: mentor.id, tenantId, weekday: 'MON', startTime: '10:00', endTime: '12:00' },
