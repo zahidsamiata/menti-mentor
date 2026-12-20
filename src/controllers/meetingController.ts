@@ -135,11 +135,11 @@ async function isAdminBlockedPair(tenantId: string, userIdA: string, userIdB: st
 // birlikte sayar; takvim-haftası saat-dilimi/hafta-başı belirsizliği yoktur (saf UTC ms aritmetiği).
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
-// Limit sayımına DAHİL edilen statüler — aktif/planlı görüşmeler.
-// CANCELLED (iptal) ve COMPLETED (tamamlanmış geçmiş görüşme) HARİÇ:
+// Limit sayımına DAHİL edilen statüler — ONAYLI görüşmeler.
+// KARAR-56 → B (PO NOTU 2026-12-19): onay BEKLEYEN talepler sayılmaz; menti istediği kadar talep
+// gönderir, sınır onay anında uygulanır (approveMeetingByMentor). CANCELLED ve COMPLETED de hariç:
 // iptal edilen kotayı tüketmemeli, tamamlanan geçmiş yeni haftayı bloklamamalı.
 const LIMIT_COUNTED_STATUSES = [
-  MeetingStatus.PENDING,
   MeetingStatus.SCHEDULED,
   MeetingStatus.IN_PROGRESS,
   MeetingStatus.APPROVED,
@@ -157,8 +157,10 @@ async function checkWeeklyMeetingLimit(
   tenantId: string,
   mentiUserId: string,
   newStart: Date,
+  opts: { db?: Pick<typeof prisma, 'tenant' | 'meeting'>; excludeMeetingId?: string } = {},
 ): Promise<{ exceeded: boolean; limit: number }> {
-  const tenant = await prisma.tenant.findUnique({
+  const db = opts.db ?? prisma;
+  const tenant = await db.tenant.findUnique({
     where:  { id: tenantId },
     select: { maxMeetingsPerWeek: true },
   });
@@ -175,10 +177,11 @@ async function checkWeeklyMeetingLimit(
   const bucketStart = new Date(Math.floor(newStart.getTime() / WEEK_MS) * WEEK_MS);
   const bucketEnd = new Date(bucketStart.getTime() + WEEK_MS);
 
-  const existing = await prisma.meeting.count({
+  const existing = await db.meeting.count({
     where: {
       tenantId,
       mentiUserId,
+      ...(opts.excludeMeetingId ? { id: { not: opts.excludeMeetingId } } : {}),
       status:   { in: [...LIMIT_COUNTED_STATUSES] },
       startsAt: { gte: bucketStart, lt: bucketEnd },
     },
@@ -846,6 +849,7 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
     | { kind: 'missing_link' }
     | { kind: 'expired' }
     | { kind: 'conflict' }
+    | { kind: 'weekly_limit' }
     | {
         kind: 'ok';
         updated: Awaited<ReturnType<typeof prisma.meeting.update>>;
@@ -884,6 +888,13 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
         select: { id: true },
       });
       if (clash) return { kind: 'conflict' as const };
+
+      // KARAR-56 → B: haftalık sınır onay anında — mentinin bu haftaki ONAYLI görüşmeleri dolduysa
+      // bu talep onaylanamaz (talep beklemede kalır; menti başka haftaya yeni talep açabilir).
+      const weekly = await checkWeeklyMeetingLimit(tenantId, meeting.mentiUserId, meeting.startsAt, {
+        db: tx, excludeMeetingId: meeting.id,
+      });
+      if (weekly.exceeded) return { kind: 'weekly_limit' as const };
 
       const updated = await tx.meeting.update({
         where: { id: meeting.id },
@@ -936,6 +947,11 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   }
   if (outcome.kind === 'conflict') {
     return res.status(409).json({ error: 'Bu saatte sizin ya da mentinin onaylanmış başka bir görüşmesi var.' });
+  }
+  if (outcome.kind === 'weekly_limit') {
+    return res.status(409).json({
+      error: 'Mentinin bu hafta için onaylı görüşme sınırı dolu. Talebi başka bir haftaya almasını isteyebilirsiniz.',
+    });
   }
   const { updated } = outcome;
   const meeting = { mentiUserId: outcome.mentiUserId };
