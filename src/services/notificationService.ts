@@ -62,7 +62,7 @@ export async function notifyVisibilityApproved(
   tenantId: string,
 ): Promise<NotificationResult> {
   return sendPushNotification(mentiId, {
-    title: 'Mentorünüz Sizi Onayladı',
+    title: 'Mentörünüz Sizi Onayladı',
     body: 'Profiliniz mentor tarafından onaylandı. Artık eşleşme isteği gönderebilirsiniz.',
     data: { action: 'OPEN_MATCHES', tenantId },
   });
