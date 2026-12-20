@@ -1,0 +1,110 @@
+/**
+ * SEKTÖR filtresi (KARAR-103) — menti mentör listesi, DB'siz birim.
+ * Filtre eşik/sıralama hesabından SONRA uygulanır: filtreli liste filtresiz listenin birebir alt
+ * kümesidir (aynı sıra); total filtreli sayıdır; boş sonuçta noMentorsInSector bayrağı döner.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const userFindMany = vi.fn();
+
+vi.mock('../src/db.js', () => ({
+  prisma: {
+    user: {
+      findFirst: vi.fn(async (args: { where: { id: string } }) => ({
+        id: args.where.id,
+        tenantId: 't1',
+        sectorTags: ['teknoloji'],
+        discType: 'C',
+        discVector: null,
+      })),
+      findMany: (...a: unknown[]) => userFindMany(...a),
+    },
+    tenant: {
+      findUnique: vi.fn().mockResolvedValue({ minMatchScoreThreshold: 0, blockedPairs: [] }),
+      findMany: vi.fn().mockResolvedValue([]),
+    },
+    availabilityBlock: { groupBy: vi.fn().mockResolvedValue([]) },
+    userProfile: { findFirst: vi.fn().mockResolvedValue(null) },
+  },
+}));
+
+vi.mock('../src/services/algorithmTuner.js', () => ({
+  getAlgorithmWeights: vi.fn().mockResolvedValue({ sectorWeight: 0.6, discWeight: 0.4 }),
+}));
+
+import { rankMentorsForMenti, matchesSector } from '../src/services/matching.js';
+import { normalizeSectorTag } from '../src/services/mask.js';
+
+function mentor(id: string, sectorTags: string[]) {
+  return {
+    id, fullName: `Kişi ${id}`, tenantId: 't1', sectorTags, discType: 'D', discVector: null,
+    skills: [], avatarUrl: null, mentorVisibilityEnabled: true, memberships: [],
+  };
+}
+
+const pool = [
+  mentor('m1', ['teknoloji']),
+  mentor('m2', ['Finans ']),
+  mentor('m3', ['saglik', 'finans']),
+  mentor('m4', ['teknoloji', 'finans']),
+  mentor('m5', ['egitim']),
+];
+
+describe('SEKTÖR · matchesSector / normalizeSectorTag (saf)', () => {
+  it('büyük/küçük harf ve boşluk farkını yok sayar', () => {
+    expect(normalizeSectorTag('  Finans ')).toBe('finans');
+    expect(matchesSector(['Finans '], 'finans')).toBe(true);
+    expect(matchesSector(['saglik'], 'finans')).toBe(false);
+  });
+  it('boş/undefined/null sektör = filtre yok', () => {
+    expect(matchesSector([], undefined)).toBe(true);
+    expect(matchesSector([], null)).toBe(true);
+    expect(matchesSector([], '')).toBe(true);
+  });
+});
+
+describe('SEKTÖR · rankMentorsForMenti sektör filtresi (birim)', () => {
+  beforeEach(() => {
+    userFindMany.mockReset();
+    userFindMany.mockResolvedValue(pool);
+  });
+
+  it('filtre yok → tümü, sector null, bayrak false (geriye uyum)', async () => {
+    const r = await rankMentorsForMenti({ mentiId: 'menti', mentiTenantId: 't1', limit: 50 });
+    expect(r.total).toBe(5);
+    expect(r.sector).toBeNull();
+    expect(r.noMentorsInSector).toBe(false);
+  });
+
+  it('filtreli liste, filtresiz sıranın alt kümesidir; total filtreli sayıdır', async () => {
+    const full = await rankMentorsForMenti({ mentiId: 'menti', mentiTenantId: 't1', limit: 50 });
+    const r = await rankMentorsForMenti({ mentiId: 'menti', mentiTenantId: 't1', limit: 50, sector: 'FINANS' });
+    const expected = full.items.map((m) => m.mentorId).filter((id) => ['m2', 'm3', 'm4'].includes(id));
+    expect(r.items.map((m) => m.mentorId)).toEqual(expected);
+    expect(r.total).toBe(3);
+    expect(r.sector).toBe('finans');
+    expect(r.noMentorsInSector).toBe(false);
+  });
+
+  it('sayfalama filtreli liste üzerinde çalışır', async () => {
+    const p1 = await rankMentorsForMenti({ mentiId: 'menti', mentiTenantId: 't1', limit: 2, offset: 0, sector: 'finans' });
+    const p2 = await rankMentorsForMenti({ mentiId: 'menti', mentiTenantId: 't1', limit: 2, offset: 2, sector: 'finans' });
+    expect(p1.items).toHaveLength(2);
+    expect(p2.items).toHaveLength(1);
+    expect(p1.total).toBe(3);
+    expect(new Set([...p1.items, ...p2.items].map((m) => m.mentorId)).size).toBe(3);
+  });
+
+  it('o sektörde mentör yoksa boş liste + noMentorsInSector', async () => {
+    const r = await rankMentorsForMenti({ mentiId: 'menti', mentiTenantId: 't1', limit: 50, sector: 'hukuk' });
+    expect(r.items).toEqual([]);
+    expect(r.total).toBe(0);
+    expect(r.noMentorsInSector).toBe(true);
+  });
+
+  it('yalnız boşluktan oluşan sektör filtre sayılmaz', async () => {
+    const r = await rankMentorsForMenti({ mentiId: 'menti', mentiTenantId: 't1', limit: 50, sector: '   ' });
+    expect(r.total).toBe(5);
+    expect(r.sector).toBeNull();
+  });
+});
