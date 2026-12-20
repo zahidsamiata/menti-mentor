@@ -37,30 +37,30 @@ describe('U-06: OAuth davetli kullanıcı onayı', () => {
 
   it('geçerli davet (doğru kurum + rol) ile OAuth kaydı APPROVED olur', async () => {
     const email = `oauth-davet-${Date.now()}@test.local`;
-    await handleOAuthCallback(profile(email), { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', inviteToken: inviteFor(tenant.id, 'MENTI') });
+    await handleOAuthCallback(profile(email), { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', kvkkConsent: true, inviteToken: inviteFor(tenant.id, 'MENTI') });
     expect(await approvalOf(email)).toBe('APPROVED');
   });
 
   it('negatif: başka kurumun daveti PENDING bırakır', async () => {
     const other = await createTenant();
     const email = `oauth-baska-${Date.now()}@test.local`;
-    await handleOAuthCallback(profile(email), { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', inviteToken: inviteFor(other.id, 'MENTI') });
+    await handleOAuthCallback(profile(email), { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', kvkkConsent: true, inviteToken: inviteFor(other.id, 'MENTI') });
     expect(await approvalOf(email)).toBe('PENDING');
   });
 
   it('negatif: başka rolün daveti PENDING bırakır', async () => {
     const email = `oauth-rol-${Date.now()}@test.local`;
-    await handleOAuthCallback(profile(email), { tenantSlug: tenant.slug, role: 'MENTOR', nonce: 'n', inviteToken: inviteFor(tenant.id, 'MENTI') });
+    await handleOAuthCallback(profile(email), { tenantSlug: tenant.slug, role: 'MENTOR', nonce: 'n', kvkkConsent: true, inviteToken: inviteFor(tenant.id, 'MENTI') });
     expect(await approvalOf(email)).toBe('PENDING');
   });
 
   it('negatif: imzası geçersiz ya da davet olmayan token PENDING bırakır', async () => {
     const e1 = `oauth-sahte-${Date.now()}@test.local`;
-    await handleOAuthCallback(profile(e1), { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', inviteToken: 'sahte.token.degeri' });
+    await handleOAuthCallback(profile(e1), { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', kvkkConsent: true, inviteToken: 'sahte.token.degeri' });
     expect(await approvalOf(e1)).toBe('PENDING');
     const e2 = `oauth-tip-${Date.now()}@test.local`;
     const notInvite = jwt.sign({ tenantId: tenant.id, role: 'MENTI' }, process.env['JWT_SECRET'] as string);
-    await handleOAuthCallback(profile(e2), { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', inviteToken: notInvite });
+    await handleOAuthCallback(profile(e2), { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', kvkkConsent: true, inviteToken: notInvite });
     expect(await approvalOf(e2)).toBe('PENDING');
   });
 });
@@ -74,7 +74,7 @@ describe('U-06: incelemedeki kuruma OAuth kaydı (form kaydıyla aynı kapı)', 
     await expect(
       handleOAuthCallback(
         { providerUserId: 'g-inc', email, fullName: 'OAuth İnceleme', provider: 'GOOGLE' },
-        { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', inviteToken: inviteFor(tenant.id, 'MENTI') },
+        { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', kvkkConsent: true, inviteToken: inviteFor(tenant.id, 'MENTI') },
       ),
     ).rejects.toMatchObject({ code: 'TENANT_ONAY_BEKLENIYOR' });
     expect(await testPrisma.user.count({ where: { email } })).toBe(0);

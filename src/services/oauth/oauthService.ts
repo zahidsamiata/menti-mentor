@@ -39,6 +39,9 @@ const REFRESH_TOKEN_EXPIRY_DAYS = 7;
  */
 export const OAUTH_ACCOUNT_MISMATCH_CODE = 'OAUTH_GIRIS_YAPILAMADI';
 const OAUTH_ACCOUNT_MISMATCH_MESSAGE = 'Bu yöntemle giriş yapılamadı.';
+/** GUV: KVKK onayı olmadan sosyal girişle YENİ hesap açılmaz (dönüş kodu). */
+export const OAUTH_CONSENT_REQUIRED_CODE = 'KVKK_ONAYI_GEREKLI';
+const OAUTH_CONSENT_REQUIRED_MESSAGE = 'Google ile kayıt için önce KVKK onayını işaretle.';
 
 /** Ana giriş noktası: profil + state → access/refresh token çifti */
 export async function handleOAuthCallback(
@@ -88,6 +91,12 @@ async function handleNewUser(
   profile: OAuthUserProfile,
   state: OAuthStatePayload,
 ): Promise<OAuthCallbackResult> {
+  // GUV: açık rıza kayıt sayfasındaki KVKK kutusundan gelir (imzalı state'te). Giriş sayfasından ya
+  // da doğrudan başlatılan akışta onay yok → hesap AÇILMAZ (mevcut hesabın girişi etkilenmez).
+  if (state.kvkkConsent !== true) {
+    throw new OAuthConflictError(OAUTH_CONSENT_REQUIRED_CODE, OAUTH_CONSENT_REQUIRED_MESSAGE);
+  }
+
   const tenant = await prisma.tenant.findUnique({
     where: { slug: state.tenantSlug },
     select: { id: true, name: true, displayName: true, verificationStatus: true, isActive: true },
@@ -131,8 +140,8 @@ async function handleNewUser(
         approvalStatus,
         avatarUrl: profile.avatarUrl ?? null,
         // password null — OAuth kullanıcıları şifre kullanmaz
-        // KVKK Md.5 (ispat yükü): OAuth ile katılım da açık rıza anlamına gelir —
-        // kullanıcı OAuth başlatırken davet/kayıt bağlamında KVKK'yı kabul eder.
+        // KVKK Md.5 (ispat yükü): rıza anı. Buraya yalnız kayıt sayfasında KVKK kutusu
+        // işaretlenip imzalı state'e `kvkkConsent` yazıldıysa gelinir (bkz. fonksiyon başı, GUV).
         // Local register (authController) new Date() deseniyle aynı; legacy dual-write.
         kvkkConsentAt: new Date(),
       },

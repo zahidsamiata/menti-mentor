@@ -369,11 +369,12 @@ export async function sendNudgeReminderEmail(args: {
   recipientName: string;
   tenantName: string;
   message?: string; // yöneticinin eklediği kısa kişisel not (opsiyonel)
-}): Promise<void> {
+}): Promise<boolean> {
   const extra = args.message
     ? `<p style="padding:12px;border-left:3px solid #ccc;color:#444;">${escapeHtml(args.message)}</p>`
     : '';
-  await send(
+  // GUV: gönderim sonucu çağırana döner — "gönderildi" yalanı üretilmesin (U-16 deseni).
+  return send(
     args.toEmail,
     `${args.tenantName} — seni aramızda görmek isteriz`,
     `<p>Merhaba ${escapeHtml(args.recipientName)},</p>
