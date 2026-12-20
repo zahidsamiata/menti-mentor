@@ -1,6 +1,8 @@
 /**
  * KR-17 — mentör aynı saatteki ikinci görüşme talebini onaylayamaz.
- * Onay anında çakışma yeniden kontrol edilir; çakışan talep 409 alır ve PENDING kalır.
+ * COKLU (PO 2026-12-20): aynı saate birden fazla talep gelebilir; mentör birini onaylayınca
+ * aynı saatteki diğer bekleyen talepler otomatik reddedilir (CANCELLED) → ikinci onay 404.
+ * Onaylı görüşmeyle çakışma kontrolü (409) aynen sürer.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import { agent, tenantHeaders, type TestAgent } from './helpers/request.js';
@@ -45,13 +47,35 @@ describe('KR-17: onayda çakışma kontrolü', () => {
       .set(tenantHeaders(tenantId, tokenFor(mentor)))
       .send({ locationUrl: 'https://meet.google.com/abc-defg-hij' });
 
-  it('ilk talep onaylanır; aynı saatteki ikinci talep 409 alır ve PENDING kalır (negatif)', async () => {
+  it('ilk talep onaylanır; aynı saatteki ikinci talep otomatik reddedilir, artık onaylanamaz', async () => {
     const a = await pending(mentiA.id);
     const b = await pending(mentiB.id);
-    await approve(a.id).expect(200);
-    const res = await approve(b.id);
-    expect(res.status).toBe(409);
+    const ok = await approve(a.id).expect(200);
+    expect(ok.body.autoDeclinedCount).toBe(1);
     const after = await testPrisma.meeting.findUnique({ where: { id: b.id }, select: { status: true } });
+    expect(after?.status).toBe('CANCELLED');
+    expect((await approve(b.id)).status).toBe(404);
+  });
+
+  it('onaylı görüşmeyle çakışan (sonradan yazılmış) bekleyen talep 409 alır ve PENDING kalır', async () => {
+    await testPrisma.meeting.create({
+      data: { tenantId, mentorUserId: mentor.id, mentiUserId: mentiA.id, status: 'SCHEDULED', format: 'ONLINE', startsAt: slotStart, endsAt: slotEnd },
+    });
+    const b = await pending(mentiB.id);
+    expect((await approve(b.id)).status).toBe(409);
+    const after = await testPrisma.meeting.findUnique({ where: { id: b.id }, select: { status: true } });
+    expect(after?.status).toBe('PENDING');
+  });
+
+  it('başka mentörün aynı saatteki talebi otomatik reddedilmez', async () => {
+    const mentor2 = await createMentor(tenantId);
+    const a = await pending(mentiA.id);
+    const other = await testPrisma.meeting.create({
+      data: { tenantId, mentorUserId: mentor2.id, mentiUserId: mentiB.id, status: 'PENDING', format: 'ONLINE', startsAt: slotStart, endsAt: slotEnd },
+    });
+    const ok = await approve(a.id).expect(200);
+    expect(ok.body.autoDeclinedCount).toBe(0);
+    const after = await testPrisma.meeting.findUnique({ where: { id: other.id }, select: { status: true } });
     expect(after?.status).toBe('PENDING');
   });
 

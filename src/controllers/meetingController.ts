@@ -73,10 +73,14 @@ function rangesOverlap(aS: number, aE: number, bS: number, bE: number): boolean 
   return aS < bE && bS < aE;
 }
 
-// PILOT-E: mentörün o saatini dolu sayan statüler (randevu çakışması + slot listesindeki `busy`).
+// PILOT-E → COKLU (PO 2026-12-20): mentörün o saatini DOLU sayan statüler — yalnız ONAYLI görüşmeler.
+// PO kararı: aynı saate birden fazla menti talep gönderebilir, mentör uygun gördüğünü onaylar;
+// onay anında aynı saatteki diğer bekleyen talepler otomatik reddedilir (approveMeetingByMentor).
 const MENTOR_BUSY_STATUSES: MeetingStatus[] = [
-  MeetingStatus.PENDING, MeetingStatus.SCHEDULED, MeetingStatus.IN_PROGRESS, MeetingStatus.APPROVED,
+  MeetingStatus.SCHEDULED, MeetingStatus.IN_PROGRESS, MeetingStatus.APPROVED,
 ];
+/** Onaylanan talep yüzünden otomatik reddedilen taleplerin notu (iç kayıt; e-postaya girmez). */
+const AUTO_DECLINED_NOTE = 'Mentör bu saat için başka bir talebi onayladı.';
 /** Müsaitlik yanıtındaki `busy` aralıkları kaç gün ileriyi kapsar (slot takvimi bu pencereyi gösterir). */
 const BUSY_LOOKAHEAD_MS = 90 * 24 * 60 * 60 * 1000;
 /** Özet ucu: menti güncellemelerinde en fazla bu kadar geriye bakılır. */
@@ -692,11 +696,10 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
   }
 
   // Çakışma kontrolü — hem mentör hem menti.
-  // PILOT-E: mentörün ONAY BEKLEYEN (PENDING) talepleri de dolu sayılır. Eskiden yalnız onaylı
-  // görüşmelere bakılıyordu; aynı saate iki menti talep açabiliyor, mentör birini onaylayınca
-  // diğeri onaylanamaz hale geliyordu (KR-17 onay kontrolü). Saati geçmiş PENDING sayılmaz —
-  // onaylanamaz (PILOT-B) ve cron onu kapatır. Mentinin kendi PENDING'leri bilinçli olarak
-  // sayılmaz: farklı mentörlere aynı saat için talep açmak meşru (biri onaylarsa diğeri düşer).
+  // COKLU (PO 2026-12-20): mentörün BAŞKA mentilerden gelen bekleyen talepleri çakışma SAYILMAZ —
+  // aynı saate birden fazla talep gidebilir, mentör birini onaylar, diğerleri onayla otomatik
+  // reddedilir. Yalnız onaylı görüşmeler dolu sayılır. Aynı mentinin AYNI mentöre aynı saat için
+  // ikinci talebi ise mükerrer sayılır (409). Mentinin başka mentörlere PENDING'leri engel değil.
   const now = new Date();
   const overlapping = await prisma.meeting.findMany({
     where: {
@@ -705,6 +708,7 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
       endsAt:   { gt: start },
       OR: [
         { mentorUserId, status: { in: MENTOR_BUSY_STATUSES }, endsAt: { gt: now } },
+        { mentorUserId, mentiUserId: userId, status: MeetingStatus.PENDING, endsAt: { gt: now } },
         { mentiUserId: userId, status: { in: [MeetingStatus.SCHEDULED, MeetingStatus.IN_PROGRESS] } },
       ],
     },
@@ -715,12 +719,12 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
     rangesOverlap(start.getTime(), end.getTime(), m.startsAt.getTime(), m.endsAt.getTime())
   );
   if (clashing.length > 0) {
-    const mentorPendingOnly = clashing.every(
+    const ownDuplicateOnly = clashing.every(
       (m) => m.mentorUserId === mentorUserId && m.status === MeetingStatus.PENDING,
     );
     return res.status(409).json({
-      error: mentorPendingOnly
-        ? 'Bu saat için mentöre başka bir talep iletilmiş. Lütfen başka bir saat seçin.'
+      error: ownDuplicateOnly
+        ? 'Bu saat için bu mentöre zaten bir talebin var.'
         : 'Bu saatte taraflardan birinin başka görüşmesi var.',
     });
   }
@@ -842,7 +846,12 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
     | { kind: 'missing_link' }
     | { kind: 'expired' }
     | { kind: 'conflict' }
-    | { kind: 'ok'; updated: Awaited<ReturnType<typeof prisma.meeting.update>>; mentiUserId: string };
+    | {
+        kind: 'ok';
+        updated: Awaited<ReturnType<typeof prisma.meeting.update>>;
+        mentiUserId: string;
+        autoDeclined: { mentiUserId: string; startsAt: Date }[];
+      };
   let outcome: ApproveOutcome;
   try {
     outcome = await prisma.$transaction(async (tx) => {
@@ -883,7 +892,29 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
           ...(meeting.format === MeetingFormat.ONLINE ? { locationUrl } : {}),
         },
       });
-      return { kind: 'ok' as const, updated, mentiUserId: meeting.mentiUserId };
+      // COKLU (PO 2026-12-20): aynı saate gelen diğer bekleyen talepler otomatik reddedilir —
+      // aynı işlemde, böylece mentör ikinciyi onaylayamaz ve menti beklemede kalmaz.
+      const rivals = await tx.meeting.findMany({
+        where: {
+          tenantId,
+          mentorUserId: userId,
+          id:       { not: meeting.id },
+          status:   MeetingStatus.PENDING,
+          startsAt: { lt: meeting.endsAt },
+          endsAt:   { gt: meeting.startsAt },
+        },
+        select: { id: true, mentiUserId: true, startsAt: true },
+      });
+      if (rivals.length > 0) {
+        await tx.meeting.updateMany({
+          where: { id: { in: rivals.map((r) => r.id) }, tenantId, status: MeetingStatus.PENDING },
+          data:  { status: MeetingStatus.CANCELLED, notes: AUTO_DECLINED_NOTE },
+        });
+      }
+      return {
+        kind: 'ok' as const, updated, mentiUserId: meeting.mentiUserId,
+        autoDeclined: rivals.map((r) => ({ mentiUserId: r.mentiUserId, startsAt: r.startsAt })),
+      };
     }, { isolationLevel: 'Serializable' });
   } catch (err) {
     // Eşzamanlı onay → Postgres serileştirme hatası (Prisma P2034): diğeri kazandı, çakışma say.
@@ -919,7 +950,29 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   // Ret yoluyla simetrik: yanıtı bekletmez, SMTP kapalı/başarısızsa onay yine tamamlanır.
   void notifyMeetingApproved(tenantId, userId, meeting.mentiUserId, updated.startsAt);
 
-  return res.json({ meeting: updated });
+  // COKLU: otomatik reddedilen mentilere ret yoluyla AYNI nazik bildirim + e-posta (non-fatal).
+  if (outcome.autoDeclined.length > 0) {
+    const { notifyMeetingRequestDeclined } = await import('../services/notificationService.js');
+    for (const d of outcome.autoDeclined) {
+      void notifyMeetingRequestDeclined(d.mentiUserId, tenantId);
+      void notifyAutoDeclined(tenantId, d.mentiUserId, d.startsAt);
+    }
+  }
+
+  return res.json({ meeting: updated, autoDeclinedCount: outcome.autoDeclined.length });
+}
+
+/** COKLU: otomatik ret e-postası — elle retle aynı şablon; non-fatal, PII loglanmaz. */
+async function notifyAutoDeclined(tenantId: string, mentiUserId: string, startsAt: Date): Promise<void> {
+  try {
+    const menti = await prisma.user.findFirst({ where: { id: mentiUserId, tenantId }, select: USER_CONTACT_SELECT });
+    if (!menti?.email) return;
+    await sendMeetingRejectedEmail({ toEmail: menti.email, mentiName: menti.fullName, scheduledAt: startsAt });
+  } catch (err) {
+    logger.warn('EMAIL', 'Otomatik ret bildirimi gönderilemedi', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 /** PILOT-B: onay e-postası — non-fatal, PII loglanmaz. */

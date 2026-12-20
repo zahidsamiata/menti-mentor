@@ -1,7 +1,9 @@
 /**
  * PILOT-E — çift randevu önleme + üst çubuk özeti + süresi geçen talep e-postası.
  *
- * 1) POST /api/meetings/book: mentörün PENDING ve SCHEDULED görüşmesiyle çakışan talep 409.
+ * 1) POST /api/meetings/book: mentörün ONAYLI görüşmesiyle çakışan talep 409. COKLU (PO 2026-12-20):
+ *    başka mentinin bekleyen talebi engel DEĞİL (aynı saate birden fazla talep); aynı mentinin aynı
+ *    mentöre mükerrer talebi 409.
  *    İptal edilmiş görüşme çakışma sayılmaz. Mentinin başka mentöre PENDING talebi engel değil.
  * 2) GET /api/meetings/availability: `busy` yalnız zaman aralığı döner (kimlik/durum/id SIZMAZ),
  *    CANCELLED ve başka kurumun görüşmesi girmez.
@@ -103,12 +105,18 @@ describe('PILOT-E — çift randevu / dolu saatler / özet', () => {
   });
 
   // ── 1) Çakışma ──────────────────────────────────────────────────────────────
-  it('mentörün BEKLEYEN talebiyle çakışan saat → 409, görüşme yazılmaz', async () => {
+  it('COKLU: mentörün BAŞKA mentiden bekleyen talebi olan saate de talep gider → 201', async () => {
     await meeting('PENDING', atUtc(9));
     const res = await book(atUtc(9, 30));
+    expect(res.status).toBe(201);
+    expect(await testPrisma.meeting.count({ where: { mentiUserId: menti.id } })).toBe(1);
+  });
+
+  it('COKLU: aynı mentinin aynı mentöre aynı saat için ikinci talebi → 409', async () => {
+    await meeting('PENDING', atUtc(9), { mentiUserId: menti.id });
+    const res = await book(atUtc(9));
     expect(res.status).toBe(409);
-    expect(res.body.error).toMatch(/başka bir talep/);
-    expect(await testPrisma.meeting.count({ where: { mentiUserId: menti.id } })).toBe(0);
+    expect(res.body.error).toBe('Bu saat için bu mentöre zaten bir talebin var.');
   });
 
   it('mentörün ONAYLI görüşmesiyle çakışan saat → 409', async () => {
@@ -136,7 +144,7 @@ describe('PILOT-E — çift randevu / dolu saatler / özet', () => {
   });
 
   // ── 2) Dolu saatler ─────────────────────────────────────────────────────────
-  it('availability `busy` yalnız zaman aralığı döner; CANCELLED, geçmiş ve başka kurum girmez', async () => {
+  it('availability `busy` yalnız ONAYLI aralıkları döner; PENDING, CANCELLED, geçmiş ve başka kurum girmez', async () => {
     const pending = await meeting('PENDING', atUtc(9));
     const scheduled = await meeting('SCHEDULED', atUtc(12));
     await meeting('CANCELLED', atUtc(14));
@@ -148,7 +156,6 @@ describe('PILOT-E — çift randevu / dolu saatler / özet', () => {
       .set(tenantHeaders(tenantId, tokenFor(menti)));
     expect(res.status).toBe(200);
     expect(res.body.busy).toEqual([
-      { startsAt: pending.startsAt.toISOString(),   endsAt: pending.endsAt.toISOString() },
       { startsAt: scheduled.startsAt.toISOString(), endsAt: scheduled.endsAt.toISOString() },
     ]);
     const raw = JSON.stringify(res.body.busy);
