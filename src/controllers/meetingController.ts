@@ -13,6 +13,7 @@ import { isPairBlocked } from '../services/blockList.js';
 import { isPairBlockedInTenants } from '../services/pairBlockGuard.js';
 import { USER_CONTACT_SELECT, USER_IDENTITY_SELECT } from '../utils/userSelect.js';
 import { activeMemberRoleWhere } from '../services/membership.js';
+import { buildCancelNote, classifyMenteeUpdate } from '../services/meetingNotes.js';
 
 // ─── Yardımcılar ─────────────────────────────────────────────────────────────
 
@@ -71,6 +72,16 @@ export function zonedWeekdayAndMinutes(
 function rangesOverlap(aS: number, aE: number, bS: number, bE: number): boolean {
   return aS < bE && bS < aE;
 }
+
+// PILOT-E: mentörün o saatini dolu sayan statüler (randevu çakışması + slot listesindeki `busy`).
+const MENTOR_BUSY_STATUSES: MeetingStatus[] = [
+  MeetingStatus.PENDING, MeetingStatus.SCHEDULED, MeetingStatus.IN_PROGRESS, MeetingStatus.APPROVED,
+];
+/** Müsaitlik yanıtındaki `busy` aralıkları kaç gün ileriyi kapsar (slot takvimi bu pencereyi gösterir). */
+const BUSY_LOOKAHEAD_MS = 90 * 24 * 60 * 60 * 1000;
+/** Özet ucu: menti güncellemelerinde en fazla bu kadar geriye bakılır. */
+const SUMMARY_MAX_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
+const SUMMARY_MAX_ROWS = 200;
 
 // req.auth + req.tenant bağlamını güvenli oku
 function getCtx(req: RequestWithTenant): { userId: string; tenantId: string } | null {
@@ -496,12 +507,80 @@ export async function getAvailability(req: RequestWithTenant, res: Response) {
     return res.status(404).json({ error: "Bu tenant'ta böyle bir mentör bulunamadı." });
   }
 
-  const blocks = await prisma.availabilityBlock.findMany({
-    where:   { tenantId, userId: mentorUserId, isActive: true },
-    orderBy: [{ weekday: 'asc' }, { startTime: 'asc' }],
-  });
+  const now = new Date();
+  const [blocks, busyMeetings] = await Promise.all([
+    prisma.availabilityBlock.findMany({
+      where:   { tenantId, userId: mentorUserId, isActive: true },
+      orderBy: [{ weekday: 'asc' }, { startTime: 'asc' }],
+    }),
+    // PILOT-E: dolu saatler — slot listesi bunları gizler (bookMeeting aynı kuralla 409 verir).
+    // YALNIZ zaman aralığı döner: görüşmenin kimle olduğu, durumu, id'si bu yanıta GİRMEZ.
+    prisma.meeting.findMany({
+      where: {
+        tenantId,
+        mentorUserId,
+        status:   { in: MENTOR_BUSY_STATUSES },
+        endsAt:   { gt: now },
+        startsAt: { lt: new Date(now.getTime() + BUSY_LOOKAHEAD_MS) },
+      },
+      orderBy: { startsAt: 'asc' },
+      select:  { startsAt: true, endsAt: true },
+    }),
+  ]);
 
-  return res.status(200).json({ mentorUserId, blocks });
+  const busy = busyMeetings.map((m) => ({
+    startsAt: m.startsAt.toISOString(),
+    endsAt:   m.endsAt.toISOString(),
+  }));
+
+  return res.status(200).json({ mentorUserId, blocks, busy });
+}
+
+// PILOT-E: GET /api/meetings/summary — üst çubuk göstergeleri için YALNIZ sayılar.
+// Kimlik oturumdan, kurum requireTenant'tan; her sorgu `tenantId` + kendi userId ile sınırlı.
+// - pendingRequests: mentör olarak bekleyen (saati gelmemiş) talep sayısı.
+// - updates: menti olarak `since`'ten beri değişen taleplerin türlere göre sayısı.
+//   `since` yoksa/çok eskiyse SUMMARY_MAX_LOOKBACK_MS ile sınırlanır.
+const MeetingSummaryQuerySchema = z.object({
+  since: z.string().datetime({ offset: true }).optional(),
+});
+
+export async function getMeetingSummary(req: RequestWithTenant, res: Response) {
+  const ctx = getCtx(req);
+  if (!ctx) return res.status(401).json({ error: 'Kimlik veya tenant bağlamı yok.' });
+  const { userId, tenantId } = ctx;
+
+  const parsed = validateRequest(MeetingSummaryQuerySchema, req.query, res);
+  if (!parsed.success) return parsed.response;
+
+  const now = new Date();
+  const floor = now.getTime() - SUMMARY_MAX_LOOKBACK_MS;
+  const requested = parsed.data.since ? new Date(parsed.data.since).getTime() : floor;
+  const since = new Date(Math.min(Math.max(requested, floor), now.getTime()));
+
+  const [pendingRequests, changed] = await Promise.all([
+    prisma.meeting.count({
+      where: { tenantId, mentorUserId: userId, status: MeetingStatus.PENDING, startsAt: { gt: now } },
+    }),
+    prisma.meeting.findMany({
+      where: {
+        tenantId,
+        mentiUserId: userId,
+        updatedAt:   { gt: since },
+        status:      { in: [MeetingStatus.SCHEDULED, MeetingStatus.CANCELLED] },
+      },
+      select: { status: true, notes: true, endsAt: true, updatedAt: true },
+      take:   SUMMARY_MAX_ROWS,
+    }),
+  ]);
+
+  const updates = { approved: 0, declined: 0, cancelled: 0, expired: 0 };
+  for (const m of changed) {
+    const kind = classifyMenteeUpdate(m);
+    if (kind) updates[kind] += 1;
+  }
+
+  return res.json({ pendingRequests, updates });
 }
 
 const BookMeetingSchema = z.object({
@@ -612,21 +691,38 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
     return res.status(409).json({ error: 'Seçilen format veya süre, mentörün bu saatteki müsaitlik tanımına uymuyor.' });
   }
 
-  // Çakışma kontrolü — hem mentör hem menti
+  // Çakışma kontrolü — hem mentör hem menti.
+  // PILOT-E: mentörün ONAY BEKLEYEN (PENDING) talepleri de dolu sayılır. Eskiden yalnız onaylı
+  // görüşmelere bakılıyordu; aynı saate iki menti talep açabiliyor, mentör birini onaylayınca
+  // diğeri onaylanamaz hale geliyordu (KR-17 onay kontrolü). Saati geçmiş PENDING sayılmaz —
+  // onaylanamaz (PILOT-B) ve cron onu kapatır. Mentinin kendi PENDING'leri bilinçli olarak
+  // sayılmaz: farklı mentörlere aynı saat için talep açmak meşru (biri onaylarsa diğeri düşer).
+  const now = new Date();
   const overlapping = await prisma.meeting.findMany({
     where: {
       tenantId,
-      status: { in: [MeetingStatus.SCHEDULED, MeetingStatus.IN_PROGRESS] },
-      OR: [{ mentorUserId }, { mentiUserId: userId }],
       startsAt: { lt: end },
       endsAt:   { gt: start },
+      OR: [
+        { mentorUserId, status: { in: MENTOR_BUSY_STATUSES }, endsAt: { gt: now } },
+        { mentiUserId: userId, status: { in: [MeetingStatus.SCHEDULED, MeetingStatus.IN_PROGRESS] } },
+      ],
     },
+    select: { startsAt: true, endsAt: true, status: true, mentorUserId: true },
   });
 
-  if (overlapping.some((m) =>
+  const clashing = overlapping.filter((m) =>
     rangesOverlap(start.getTime(), end.getTime(), m.startsAt.getTime(), m.endsAt.getTime())
-  )) {
-    return res.status(409).json({ error: 'Bu saatte taraflardan birinin başka görüşmesi var.' });
+  );
+  if (clashing.length > 0) {
+    const mentorPendingOnly = clashing.every(
+      (m) => m.mentorUserId === mentorUserId && m.status === MeetingStatus.PENDING,
+    );
+    return res.status(409).json({
+      error: mentorPendingOnly
+        ? 'Bu saat için mentöre başka bir talep iletilmiş. Lütfen başka bir saat seçin.'
+        : 'Bu saatte taraflardan birinin başka görüşmesi var.',
+    });
   }
 
   // Haftalık görüşme limiti — menti başına (create'den ÖNCE).
@@ -687,14 +783,14 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
     },
   });
 
-  // Mentore bildirim: yeni görüşme talebi var
-  const { notifyMatchRequestReceived } = await import('../services/notificationService.js');
-  void notifyMatchRequestReceived(mentorUserId, tenantId);
+  // Mentöre bildirim kaydı. DİKKAT: notificationService bugün stub'dır (yalnız log yazar) —
+  // gerçek bir uygulama-içi/push bildirimi GİTMEZ. Mentör yeni talebi (1) aşağıdaki e-postadan,
+  // (2) üst çubuktaki bekleyen talep sayacından (GET /api/meetings/summary, PILOT-E) öğrenir.
+  const { notifyMeetingRequestReceived } = await import('../services/notificationService.js');
+  void notifyMeetingRequestReceived(mentorUserId, tenantId);
 
-  // P-10: mentöre e-posta bildirimi de gönder — canlı booking yolu (menti self-service)
-  // önceden yalnız uygulama-içi (çan) bildirim gönderiyordu; createMeeting (admin yolu)
-  // zaten e-posta atıyordu. Aynı deseni buraya taşıdık. SMTP kapalıysa sessizce loglanır
-  // (fire-and-forget, ana akışı bloklamaz).
+  // P-10: mentöre e-posta bildirimi — createMeeting (admin yolu) ile aynı desen.
+  // SMTP kapalıysa sessizce loglanır (fire-and-forget, ana akışı bloklamaz).
   const [mentorUser, mentiUser] = await Promise.all([
     prisma.user.findFirst({
       where:  { id: mentorUserId, tenantId },
@@ -813,9 +909,10 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   const { updated } = outcome;
   const meeting = { mentiUserId: outcome.mentiUserId };
 
-  // Mentiye onay bildirimi
-  const { notifyVisibilityApproved } = await import('../services/notificationService.js');
-  void notifyVisibilityApproved(meeting.mentiUserId, tenantId);
+  // Mentiye onay bildirimi (stub — yalnız log). PILOT-E: eskiden yanlışlıkla "profiliniz
+  // onaylandı" (görünürlük) mesajı çağrılıyordu; artık görüşme onayı mesajı.
+  const { notifyMeetingRequestApproved } = await import('../services/notificationService.js');
+  void notifyMeetingRequestApproved(meeting.mentiUserId, tenantId);
 
   // PILOT-B: canlı onay yolu (mentör paneli) mentiye e-posta GÖNDERMİYORDU — onay maili yalnız
   // arayüzü olmayan PATCH /:id yolundaydı; menti onaylandığını hiçbir yerden öğrenemiyordu.
@@ -921,8 +1018,8 @@ const CANCELLABLE_STATUSES: MeetingStatus[] = [MeetingStatus.PENDING, MeetingSta
 // — komşu approve/reject uçlarıyla aynı desen, yabancı görüşme varlığı sızdırmadan 404.
 // Kurallar: yalnız PENDING/SCHEDULED ve başlangıcı gelecekte olan görüşme (409); zaten
 // CANCELLED ise idempotent 200 (durum/e-posta tekrarlanmaz). Slot ayrıca "serbest bırakılmaz":
-// müsaitlik bloklardan türetilir, çakışma yalnız SCHEDULED/IN_PROGRESS'e bakar → CANCELLED
-// görüşmenin saati kendiliğinden yeniden alınabilir olur. Görüşme değişiklikleri için ayrı bir
+// müsaitlik bloklardan türetilir, çakışma CANCELLED'a bakmaz (PENDING/SCHEDULED/IN_PROGRESS) →
+// iptal edilen görüşmenin saati kendiliğinden yeniden alınabilir olur. Görüşme değişiklikleri için ayrı bir
 // denetim kaydı (audit) tutulmuyor (approve/reject de tutmuyor) — `notes` + updatedAt iz bırakır.
 export async function cancelMeeting(req: RequestWithTenant, res: Response) {
   const ctx = getCtx(req);
@@ -953,7 +1050,7 @@ export async function cancelMeeting(req: RequestWithTenant, res: Response) {
 
   const cancelledByMentor = meeting.mentorUserId === userId;
   const roleLabel = cancelledByMentor ? 'mentör' : 'menti';
-  const note = reason ? `İptal (${roleLabel}): ${reason}` : `İptal edildi (${roleLabel}).`;
+  const note = buildCancelNote(roleLabel, reason);
 
   // Eşzamanlı onay/iptal yarışında durumu koşullu güncelle: arada statü değiştiyse dokunma.
   const { count } = await prisma.meeting.updateMany({

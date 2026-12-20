@@ -24,6 +24,8 @@ import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { findTenantAdminUsers } from './membership.js';
 import { runMentorResponseReminderCron } from './mentorResponseReminder.js';
 import { feedbackReminderRecipients, runUpcomingMeetingReminderCron } from './meetingReminder.js';
+import { EXPIRED_PENDING_NOTE } from './meetingNotes.js';
+import { sendMeetingRequestExpiredEmail } from './meetingExpiryEmail.js';
 
 /**
  * Cron etkinleştirme koşulları (AND mantığı):
@@ -335,18 +337,43 @@ export async function runAutoCompleteMeetingsCron(): Promise<{ completed: number
 // CANCELLED'a çekilir (menti'ye "Gerçekleşmedi" olarak görünür — ret ile aynı nötr etiket).
 // Yeni bir EXPIRED enum değeri EKLENMEDİ (migration yok): CANCELLED zaten "bu görüşme sayılmaz"
 // anlamında; ayırt etmek için `notes`'a sabit metin yazılır (yalnız mentör + ADMIN görür).
-export const EXPIRED_PENDING_NOTE = 'Süresi geçti: görüşme saatine kadar yanıtlanmadı.';
+// PILOT-E: not metni meetingNotes.ts'te tek kaynak (özet ucu da aynı ayrımı yapıyor).
+export { EXPIRED_PENDING_NOTE };
 
+// PILOT-E: kapanan talep için mentiye e-posta. Önce adaylar okunur, sonra HER talep koşullu
+// (hâlâ PENDING + saati geçmiş) güncellenir: arada mentör onayladıysa/iptal edildiyse dokunulmaz
+// ve e-posta gitmez. Gönderim non-fatal — SMTP hatası cron'u durdurmaz; log PII'siz.
 export async function runExpirePendingMeetingsCron(): Promise<{ expired: number }> {
   try {
-    const result = await prisma.meeting.updateMany({
-      where: { status: 'PENDING', startsAt: { lt: new Date() } },
-      data:  { status: 'CANCELLED', notes: EXPIRED_PENDING_NOTE },
+    const now = new Date();
+    const candidates = await prisma.meeting.findMany({
+      where:  { status: 'PENDING', startsAt: { lt: now } },
+      select: { id: true, startsAt: true, menti: { select: USER_CONTACT_SELECT } },
     });
-    if (result.count > 0) {
-      void logger.info('SYSTEM', 'Cron: Süresi geçen görüşme talepleri kapatıldı', { expired: result.count });
+    let expired = 0;
+    for (const m of candidates) {
+      const { count } = await prisma.meeting.updateMany({
+        where: { id: m.id, status: 'PENDING', startsAt: { lt: now } },
+        data:  { status: 'CANCELLED', notes: EXPIRED_PENDING_NOTE },
+      });
+      if (count === 0) continue;
+      expired++;
+      if (m.menti.email) {
+        await sendMeetingRequestExpiredEmail({
+          toEmail:     m.menti.email,
+          mentiName:   m.menti.fullName,
+          scheduledAt: m.startsAt,
+        }).catch((err: unknown) =>
+          logger.warn('EMAIL', 'Süresi geçen talep bildirimi gönderilemedi', {
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
     }
-    return { expired: result.count };
+    if (expired > 0) {
+      void logger.info('SYSTEM', 'Cron: Süresi geçen görüşme talepleri kapatıldı', { expired });
+    }
+    return { expired };
   } catch (err) {
     void logger.error('SYSTEM', 'Cron: Süresi geçen talepleri kapatma başarısız', { error: String(err) });
     return { expired: 0 };
