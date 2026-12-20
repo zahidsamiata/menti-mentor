@@ -31,7 +31,7 @@ async function registerApproveLogin(
   role: 'MENTI' | 'MENTOR',
 ): Promise<string> {
   await http.post('/api/auth/register')
-    .send({ email, password: PW, fullName: 'E2E User', role, tenantSlug: tenant.slug, kvkkConsent: true })
+    .send({ email, password: PW, fullName: 'Uctan Uca Kullanici', role, tenantSlug: tenant.slug, kvkkConsent: true })
     .expect(201);
   // Admin onayı SİMÜLE (login PENDING'i 403 blokluyor; register token vermiyor).
   await testPrisma.user.update({ where: { email }, data: { approvalStatus: 'APPROVED' } });
@@ -53,7 +53,7 @@ describe('E2E kayıt akışı — form turu sonrası', () => {
 
     // 1. KAYIT (KVKK+18 tek kutu) → User + Consent dual-write
     await http.post('/api/auth/register')
-      .send({ email, password: PW, fullName: 'Menti E2E', role: 'MENTI', tenantSlug: tenant.slug, kvkkConsent: true })
+      .send({ email, password: PW, fullName: 'Menti Uctan Uca', role: 'MENTI', tenantSlug: tenant.slug, kvkkConsent: true })
       .expect(201);
 
     const u0 = await testPrisma.user.findUnique({ where: { email }, select: { id: true, kvkkConsentAt: true } });
