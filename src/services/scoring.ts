@@ -1,10 +1,13 @@
 import type { DiscType } from '@prisma/client';
+import type { OceanKey, OceanVector } from './scoring.config.js';
 
 export type ScoreBreakdown = {
   sectorScore: number;   // 0-100
-  discScore: number;     // 0-100
+  discScore: number;     // 0-100 — kişilik bileşeni (BF-3: iki tarafta Big Five profili varsa ondan)
   totalScore: number;    // 0-100
   confidence: number;    // 0-1: profil bütünlüğü (vektör varsa), 1=tam, 0.5=kısmi
+  /** BF-3: kişilik bileşeninin kaynağı — iki tarafta Big Five profili yoksa her zaman 'DISC'. */
+  personalitySource: 'DISC' | 'BIG_FIVE';
 };
 
 // Kesirli DISC vektörü: progressive profiling'den türetilir.
@@ -107,6 +110,41 @@ export function computeDiscScore(
   return DISC_COMPATIBILITY[mentorDisc][mentiDisc];
 }
 
+// ─── BF-3 — Big Five kişilik uyumu ───────────────────────────────────────────
+//
+// Formül: boyut başına BENZERLİK (100 − |mentör − menti|), ağırlıklı ortalama → 0-100.
+// Neden benzerlik (tümleyicilik değil): mentorluk araştırmalarında ilişki kalitesini en tutarlı
+// yordayan şey "derin düzey benzerlik"tir (değer, çalışma biçimi, tutum) — yüzey benzerliği
+// (yaş, cinsiyet) değil. Tümleyicilik (ör. içedönük menti + dışadönük mentör) tartışmalıdır ve
+// yönü belirsizdir; belirsiz bir hipotezi formüle gömmek yerine basit, açıklanabilir,
+// test edilebilir benzerlik seçildi. Ağırlıklar:
+//   · sorumluluk (c) ve uyumluluk (a) 0.25 — iş birliği ve söz tutma ilişkinin omurgası
+//     (randevuya gelme, ödev, geri bildirimi kabul) → en yüksek ağırlık.
+//   · açıklık (o) 0.20 — merak/yenilik tarzı ortaklığı konuşmanın akışını belirler.
+//   · dışadönüklük (e) ve duygusal denge (n) 0.15 — iletişim temposu ve stres tepkisi;
+//     etkisi var ama yukarıdakilerden zayıf.
+// Profilin tamamı 0-100 ölçeğinde (`scoreMostLeast` çıktısı); sinyal gelmeyen boyut profil
+// yazılırken 50'ye (nötr) sabitlenir. Teknik karar ajana bırakıldı (PO 2026-12-20).
+export const BIG_FIVE_SIMILARITY_WEIGHTS: Readonly<Record<OceanKey, number>> = {
+  c: 0.25,
+  a: 0.25,
+  o: 0.2,
+  e: 0.15,
+  n: 0.15,
+};
+
+/** İki Big Five profili arasındaki kişilik uyumu (0-100, bir ondalık). Saf fonksiyon. */
+export function computeBigFiveScore(mentee: OceanVector, mentor: OceanVector): number {
+  let weighted = 0;
+  let weightSum = 0;
+  for (const [key, weight] of Object.entries(BIG_FIVE_SIMILARITY_WEIGHTS) as Array<[OceanKey, number]>) {
+    const distance = Math.min(100, Math.abs(mentee[key] - mentor[key]));
+    weighted += weight * (100 - distance);
+    weightSum += weight;
+  }
+  return Math.round((weighted / weightSum) * 10) / 10;
+}
+
 // Varsayılan skor ağırlıkları — tenant'ta kayıtlı ağırlık yoksa bu değerler kullanılır.
 // algorithmTuner.DEFAULT_WEIGHTS ile aynı taban (0.60/0.40); burada saf-fonksiyon tarafında
 // da tekrar tanımlı ki DB bağımsız birim test edilebilsin.
@@ -124,15 +162,24 @@ export function computeTotalScore(args: {
   sectorWeight?: number;
   /** Tenant'a kayıtlı DISC ağırlığı (0-1). Verilmezse varsayılan 0.4 — eski davranış birebir. */
   discWeight?: number;
+  /**
+   * BF-3: Big Five profilleri. YALNIZ bayrak açıkken çağıran doldurur; İKİSİ de varsa kişilik
+   * bileşeni (discWeight payı) Big Five'tan hesaplanır, biri bile yoksa DISC skoru — eski davranış.
+   */
+  mentiBigFive?: OceanVector | null;
+  mentorBigFive?: OceanVector | null;
 }): ScoreBreakdown {
   const sectorScore = computeSectorScore(args.mentiTags, args.mentorTags);
-  const discScore = computeDiscScore(args.mentiDisc, args.mentorDisc, args.mentiVector);
+  const useBigFive = Boolean(args.mentiBigFive && args.mentorBigFive);
+  const discScore = useBigFive
+    ? computeBigFiveScore(args.mentiBigFive!, args.mentorBigFive!)
+    : computeDiscScore(args.mentiDisc, args.mentorDisc, args.mentiVector);
   const sectorWeight = args.sectorWeight ?? DEFAULT_SECTOR_WEIGHT;
   const discWeight = args.discWeight ?? DEFAULT_DISC_WEIGHT;
   const base = sectorScore * sectorWeight + discScore * discWeight;
   const totalScore = Math.min(100, Math.round(base * (args.qualityMultiplier ?? 1.0) * 10) / 10);
   const confidence = args.mentiVector?.confidence ?? (args.mentiDisc ? 1 : 0.5);
-  return { sectorScore, discScore, totalScore, confidence };
+  return { sectorScore, discScore, totalScore, confidence, personalitySource: useBigFive ? 'BIG_FIVE' : 'DISC' };
 }
 
 // ─── Mentor kalite katsayısı (feedback döngüsü) ──────────────────────────────

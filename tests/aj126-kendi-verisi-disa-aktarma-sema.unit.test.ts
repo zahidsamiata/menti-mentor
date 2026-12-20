@@ -67,7 +67,7 @@ describe('AJ-126 — kişinin kendi verisi: şema kapsamı', () => {
       'User', 'FeedbackLog', 'MatchRequest', 'UserProfile', 'MentorFilter', 'AvailabilityBlock',
       'ClubMembership', 'PendingTag', 'VisibilityOptIn', 'Meeting', 'Feedback', 'MeetingCheckIn',
       'MatchFeedback', 'UserReport', 'MentorshipAgreement', 'Conversation', 'Message',
-      'ProductSurveyResponse',
+      'ProductSurveyResponse', 'BigFiveResponse',
     ]));
   });
 

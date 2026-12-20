@@ -18,6 +18,8 @@
  *   - discType (kişilik verisi — hassas kategori)
  *   - UserProfile.schools, UserProfile.companies, UserProfile.communities (bağlam/PII)
  *   - UserProfile.discD/I/S/C, oceanO..N, archetype (kişilik verisi — hassas kategori)
+ *   - User.bigFiveProfile + BigFiveResponse (BF-3 — Big Five profili ve senaryo cevapları;
+ *     kişilik verisi — hassas kategori, anonimleşince SİLİNİR)
  *   - ProductSurveyResponse.answerKey (AN-52 — ürün-içi anket cevabı, kişiye bağlı öznel/duygusal
  *     beyan; hassas kategori DEĞİL ama sıradan PII muamelesi görür — anonimleşince SİLİNİR)
  *
@@ -62,6 +64,7 @@ import {
   EXPORT_CONVERSATION_AS_MENTI_SELECT,
   EXPORT_MESSAGE_SELECT,
   EXPORT_PRODUCT_SURVEY_RESPONSE_SELECT,
+  EXPORT_BIG_FIVE_RESPONSE_SELECT,
 } from './gdprOwnDataExport.js';
 
 const JsonNull = Prisma.JsonNull;
@@ -140,6 +143,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
         discType: null,           // Kişilik verisi — hassas kategori
         temperamentJson: JsonNull,
         discResultCard: JsonNull, // Kişilik "aha" kartı — hassas kategori (madde 93 kapsamında eklendi)
+        bigFiveProfile: JsonNull, // BF-3 — Big Five profili, kişilik verisi — hassas kategori
         enneagramWing: null,      // Kişilik verisi — hassas kategori
         avatarUrl: null,          // PII: profil fotoğrafı bağlantısı (fiziksel dosya aşağıda silinir)
         linkedinUrl: null,        // PII: sosyal medya (doğrudan tanımlayıcı)
@@ -154,6 +158,9 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
 
     // Kullanıcı yanıtlarını sil (DISC soruları — kişilik profili)
     await tx.userResponse.deleteMany({ where: { userId } });
+
+    // BF-3 — Big Five senaryo cevaplarını sil (kişilik verisi, UserResponse ile AYNI muamele).
+    await tx.bigFiveResponse.deleteMany({ where: { userId } });
 
     // AN-52 — ürün-içi anket cevaplarını sil (kişiye bağlı öznel/duygusal beyan,
     // UserResponse ile AYNI muamele — anonimleştirme sonrası korunacak bir "analitik" değeri yok,
@@ -258,7 +265,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     'volunteerHistory', 'pastProjects', 'education', 'selfProfile',
     'discVector', 'discType', 'temperamentJson', 'discResultCard', 'enneagramWing',
     'avatarUrl', 'avatarFile', 'linkedinUrl', 'instagramUrl', 'password', 'rejectionReason',
-    'userResponses', 'sessions', 'productSurveyResponses',
+    'userResponses', 'sessions', 'productSurveyResponses', 'bigFiveProfile', 'bigFiveResponses',
     'userProfile.schools', 'userProfile.companies', 'userProfile.communities',
     'userProfile.disc', 'userProfile.ocean', 'userProfile.archetype',
     'message.content', 'message.proposedStartAt', 'meeting.notes', 'meeting.requestMessage', 'meeting.phoneNumber',
@@ -385,6 +392,8 @@ export type UserDataExport = {
   messagesSent: ExportRow[];
   /** AN-52 — kişinin ürün-içi anket cevapları (cevapladığı/kapattığı sorular; başkasınınki YOK). */
   productSurveyResponses: ExportRow[];
+  /** BF-3 — kişinin Big Five senaryo cevapları (kişi-geneli, kurum kolonu yok). */
+  bigFiveResponses: ExportRow[];
 };
 
 /** Kurum-filtreli (src/db.ts TENANT_SCOPED) kendi kayıtlarının kişi-ilişkisi seçimleri. */
@@ -556,7 +565,7 @@ export async function exportUserData(
   tenantId: string,
   membershipScope: MembershipExportScope = 'requestTenant',
 ): Promise<UserDataExport> {
-  const [subject, unscoped, responses, consents, messageCount] = await Promise.all([
+  const [subject, unscoped, responses, consents, messageCount, bigFiveResponses] = await Promise.all([
     findExportSubject(userId, tenantId, membershipScope),
     findOwnUnscopedRecords(userId, tenantId, membershipScope),
     prisma.userResponse.findMany({
@@ -571,6 +580,12 @@ export async function exportUserData(
     }),
     // Geriye uyum: gönderilen mesaj sayısı (frontend özet kartı okur).
     prisma.message.count({ where: { senderUserId: userId } }),
+    // BF-3 — Big Five senaryo cevapları: kişi-geneli (UserResponse gibi), kurum filtresi yok.
+    prisma.bigFiveResponse.findMany({
+      where: { userId },
+      select: EXPORT_BIG_FIVE_RESPONSE_SELECT,
+      orderBy: { createdAt: 'asc' },
+    }),
   ]);
 
   if (!subject) {
@@ -612,6 +627,7 @@ export async function exportUserData(
     conversations: normalizeConversations(unscoped.conversationsAsMentor, unscoped.conversationsAsMenti),
     messagesSent: unscoped.messagesSent,
     productSurveyResponses: unscoped.productSurveyResponses,
+    bigFiveResponses,
   };
 }
 

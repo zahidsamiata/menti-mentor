@@ -1,6 +1,8 @@
 import type { DiscType } from '@prisma/client';
 import { prisma } from '../db.js';
 import { computeTotalScore, computeMentorQualityMultiplier, parseDiscVector } from './scoring.js';
+import { parseBigFiveProfile } from './bigFiveProfileService.js';
+import { config } from '../config.js';
 import { getAlgorithmWeights } from './algorithmTuner.js';
 import { computeProfileCompleteness } from './profile-completeness.service.js';
 import { buildListBlockedSet } from './blockList.js';
@@ -143,6 +145,7 @@ export async function rankMentisForMentor(args: {
         tenantId: true,
         sectorTags: true,
         discType: true,
+        bigFiveProfile: true, // BF-3 — yalnız bayrak açıkken okunur (readBigFive)
         expectationCategories: true,
       },
     }),
@@ -218,6 +221,7 @@ export async function rankMentisForMentor(args: {
       sectorTags: true,
       discType: true,
       discVector: true,   // progressive profiling vektörü
+      bigFiveProfile: true, // BF-3 — yalnız bayrak açıkken okunur (readBigFive)
       skills: true,
       avatarUrl: true,    // kart gösterimi — public profil görseli
       expectationCategories: true,
@@ -280,6 +284,14 @@ export async function rankMentisForMentor(args: {
   };
 }
 
+/**
+ * BF-3: Big Five profilini YALNIZ bayrak açıkken okur. Bayrak kapalı → her zaman null → kişilik
+ * payı eski DISC formülüyle hesaplanır (davranış birebir aynı). Bozuk Json → null (DISC'e düşer).
+ */
+function readBigFive(raw: unknown) {
+  return config.features.bigFiveTestEnabled ? parseBigFiveProfile(raw) : null;
+}
+
 type Candidate = {
   id: string;
   fullName: string;
@@ -287,6 +299,7 @@ type Candidate = {
   sectorTags: string[];
   discType: string | null;
   discVector: unknown;          // DB'den gelen JSON — parseDiscVector ile doğrulanır (AJ-94)
+  bigFiveProfile: unknown;      // BF-3 — parseBigFiveProfile ile doğrulanır
   skills: string[];
   avatarUrl: string | null;
   expectationCategories: string[];
@@ -295,7 +308,7 @@ type Candidate = {
 // Senkron filtre — DB çağrısı yok (N+1 sorunu giderildi)
 function scoreAndFilter(
   candidates: Candidate[],
-  mentor: { id: string; tenantId: string; sectorTags: string[]; discType: string | null },
+  mentor: { id: string; tenantId: string; sectorTags: string[]; discType: string | null; bigFiveProfile: unknown },
   opts: {
     mentorTenantId: string;
     mentorExpectations: string[];
@@ -326,6 +339,10 @@ function scoreAndFilter(
     // AJ-94: kesirli vektör doğrulanarak okunur — bozuk kayıt (eksik anahtar, metin, NaN) null →
     // vektörsüz adayla aynı yol (matris). Geçerli vektörde skor birebir aynı.
     const mentiVector = opts.sectorOnly ? null : parseDiscVector(c.discVector);
+    // BF-3: iki tarafta da Big Five profili varsa kişilik payı ondan hesaplanır; bayrak kapalıysa
+    // ya da sectorOnly kademesindeyse null → eski DISC yolu birebir.
+    const mentiBigFive = opts.sectorOnly ? null : readBigFive(c.bigFiveProfile);
+    const mentorBigFive = opts.sectorOnly ? null : readBigFive(mentor.bigFiveProfile);
 
     const breakdown = computeTotalScore({
       mentiTags: c.sectorTags,
@@ -336,6 +353,8 @@ function scoreAndFilter(
       qualityMultiplier: opts.qualityMultiplier ?? 1.0,
       sectorWeight: opts.sectorWeight,
       discWeight: opts.discWeight,
+      mentiBigFive,
+      mentorBigFive,
     });
 
     const totalScore = Math.min(100, Math.round(breakdown.totalScore * 10) / 10);
@@ -420,7 +439,7 @@ export async function rankMentorsForMenti(args: {
       isActive: true,
       memberships: { some: { tenantId: args.mentiTenantId, role: 'MENTI', isActive: true } },
     },
-    select: { id: true, tenantId: true, sectorTags: true, discType: true, discVector: true },
+    select: { id: true, tenantId: true, sectorTags: true, discType: true, discVector: true, bigFiveProfile: true },
   });
   if (!menti) return { items: [], total: 0, limit, offset };
 
@@ -466,6 +485,7 @@ export async function rankMentorsForMenti(args: {
       avatarUrl: true,
       sectorTags: true,
       discType: true,
+      bigFiveProfile: true, // BF-3 — yalnız bayrak açıkken okunur (readBigFive)
       skills: true,
       mentorVisibilityEnabled: true,
       // AJ-66 · KARAR 4 (sertifika rozeti herkese görünür, yalnız pozitif): sertifika kişi-GENELİDİR —
@@ -496,6 +516,7 @@ export async function rankMentorsForMenti(args: {
 
   // AJ-94: doğrulamalı okuma — bozuk vektör null → vektörsüz menti yolu (matris).
   const mentiVector = parseDiscVector(menti.discVector);
+  const mentiBigFive = readBigFive(menti.bigFiveProfile);
 
   // Tenant-özel skor ağırlığını .map() döngüsünden ÖNCE bir kez oku (N+1 yasak).
   // Hata → varsayılan 0.6/0.4 (patlama yok).
@@ -512,6 +533,8 @@ export async function rankMentorsForMenti(args: {
       mentiVector,
       sectorWeight,
       discWeight,
+      mentiBigFive,
+      mentorBigFive: readBigFive(m.bigFiveProfile),
     });
     return { mentor: m, breakdown, totalScore: breakdown.totalScore };
   });

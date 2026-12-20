@@ -19,6 +19,7 @@
  *   - FeedbackLog: yalnız MENTOR/ADMIN yazar → goalAchieved yalnız kişinin MENTÖR olduğu satırlarda.
  *   - VisibilityOptIn: yazan taraf `initiatedBy` → yalnız kişinin başlattığı satırlar.
  *   - ProductSurveyResponse (AN-52): satırı kişi kendisi üretir → tüm cevap alanları kendi verisi.
+ *   - BigFiveResponse (BF-3): satırı kişi kendisi üretir (senaryo cevabı) → tümü kendi verisi.
  * Karşı tarafın kimliği (id) ya da kişisel verisi (ad, e-posta, okuma izi, onay anı) HİÇBİR
  * satırda seçilmez.
  *
@@ -43,6 +44,7 @@ export const EXPORT_PROFILE_SELECT = {
   id: true, tenantId: true, role: true, email: true, authProvider: true, fullName: true, isActive: true,
   sectorTags: true, skills: true,
   discType: true, discVector: true, discResultCard: true, temperamentJson: true, enneagramWing: true,
+  bigFiveProfile: true,
   discAssessmentCompletedAt: true,
   volunteerHistory: true, pastProjects: true, education: true, selfProfile: true,
   bioSummary: true, expertiseDetails: true, targetAudience: true,
@@ -327,6 +329,19 @@ export const PRODUCT_SURVEY_RESPONSE_EXPORT_EXCLUDED: Readonly<Record<string, st
   userId: SELF_ID,
 };
 
+/**
+ * BF-3 — kişinin Big Five senaryo cevapları (BigFiveResponse.userId = kişi). Kişi-geneli veri
+ * (tenantId kolonu yok, UserResponse ile aynı ilke) → hangi yoldan istenirse istensin tümü.
+ */
+export const EXPORT_BIG_FIVE_RESPONSE_SELECT = {
+  scenarioCode: true, mostKey: true, leastKey: true, createdAt: true,
+} as const satisfies Prisma.BigFiveResponseSelect;
+
+export const BIG_FIVE_RESPONSE_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
+  id: ROW_KEY,
+  userId: SELF_ID,
+};
+
 // ─── Şema-kapsam kaydı (birim testi okur) ───────────────────────────────────────
 
 type Coverage = { selects: ReadonlyArray<Record<string, unknown>>; excluded: Readonly<Record<string, string>> };
@@ -372,5 +387,9 @@ export const OWN_DATA_EXPORT_COVERAGE: Readonly<Record<string, Coverage>> = {
   ProductSurveyResponse: {
     selects: [EXPORT_PRODUCT_SURVEY_RESPONSE_SELECT],
     excluded: PRODUCT_SURVEY_RESPONSE_EXPORT_EXCLUDED,
+  },
+  BigFiveResponse: {
+    selects: [EXPORT_BIG_FIVE_RESPONSE_SELECT],
+    excluded: BIG_FIVE_RESPONSE_EXPORT_EXCLUDED,
   },
 };
