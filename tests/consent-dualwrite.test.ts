@@ -58,7 +58,7 @@ describe('Dual-write — kayıt akışları Consent + kvkkConsentAt yazar', () =
     const email = `oauth-${Date.now()}@test.local`;
     const res = await handleOAuthCallback(
       { providerUserId: 'g-1', email, fullName: 'OAuth User', provider: 'GOOGLE' },
-      { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n' },
+      { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n', kvkkConsent: true },
     );
     expect(res.isNewUser).toBe(true);
 
@@ -72,13 +72,14 @@ describe('Dual-write — kayıt akışları Consent + kvkkConsentAt yazar', () =
     const email = `oauth-ex-${Date.now()}@test.local`;
     await handleOAuthCallback(
       { providerUserId: 'g-2', email, fullName: 'OAuth User', provider: 'GOOGLE' },
-      { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n1' },
+      { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n1', kvkkConsent: true },
     );
     const user = await testPrisma.user.findUnique({ where: { email }, select: { id: true } });
     const before = await testPrisma.consent.count({ where: { userId: user!.id } });
 
     const res2 = await handleOAuthCallback(
       { providerUserId: 'g-2', email, fullName: 'OAuth User', provider: 'GOOGLE' },
+      // GUV: mevcut hesabın girişi KVKK onayı (consent=1) gerektirmez.
       { tenantSlug: tenant.slug, role: 'MENTI', nonce: 'n2' },
     );
     expect(res2.isNewUser).toBe(false);

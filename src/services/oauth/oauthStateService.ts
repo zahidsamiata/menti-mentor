@@ -14,13 +14,22 @@ import type { OAuthStatePayload } from './oauthTypes.js';
 
 const STATE_EXPIRY_SECONDS = 600; // 10 dakika — authorization flow için yeterli
 
-/** Tenant, rol ve (varsa) davet token'ını imzalanmış bir state string'ine dönüştürür. */
-export function createOAuthState(tenantSlug: string, role: 'MENTOR' | 'MENTI', inviteToken?: string): string {
+/**
+ * Tenant, rol, (varsa) davet token'ı ve KVKK onayını imzalanmış bir state string'ine dönüştürür.
+ * `kvkkConsent` yalnız kayıt sayfasında kutu işaretlendiyse true gelir (GUV).
+ */
+export function createOAuthState(
+  tenantSlug: string,
+  role: 'MENTOR' | 'MENTI',
+  inviteToken?: string,
+  kvkkConsent = false,
+): string {
   const payload: OAuthStatePayload = {
     tenantSlug,
     role,
     nonce: crypto.randomBytes(16).toString('hex'),
     ...(inviteToken ? { inviteToken } : {}),
+    ...(kvkkConsent ? { kvkkConsent: true as const } : {}),
   };
   // AJ-87: tür bilgisi — state anahtarı erişim anahtarı yerine (ya da tersi) kullanılamasın.
   return jwt.sign({ ...payload, typ: TOKEN_TYPES.OAUTH_STATE }, config.jwt.secret, { expiresIn: STATE_EXPIRY_SECONDS });
@@ -43,6 +52,7 @@ export function verifyOAuthState(state: string): OAuthStatePayload | null {
       role: decoded.role,
       nonce: decoded.nonce,
       ...(typeof decoded.inviteToken === 'string' ? { inviteToken: decoded.inviteToken } : {}),
+      ...(decoded.kvkkConsent === true ? { kvkkConsent: true as const } : {}),
     };
   } catch {
     return null;

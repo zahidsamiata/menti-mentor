@@ -65,6 +65,12 @@ export interface OAuthStatePayload {
    * callback'te form kaydıyla aynı kuralla doğrulanır (doğru kurum + doğru rol → APPROVED).
    */
   inviteToken?: string;
+  /**
+   * GUV: kayıt sayfasında KVKK kutusu işaretlendiyse true (başlangıç adresindeki `consent=1`).
+   * İmzalı state içinde taşınır → istemci dönüşte değiştiremez. YENİ hesap yalnız bununla açılır;
+   * mevcut hesabın girişi (giriş sayfası) bunu gerektirmez.
+   */
+  kvkkConsent?: true;
 }
 
 /** oauthService.handleOAuthCallback'in dönüş tipi. */
