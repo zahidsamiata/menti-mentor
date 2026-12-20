@@ -189,6 +189,8 @@ export const MEETING_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
   mentiUserId: COUNTERPART_ID,
   notes: `Görüşme notu / iptal gerekçesi — mentöre özel, menti tarafına gizli. ${KARAR_138}`,
   feedbackPrompted: 'Sistem bayrağı (değerlendirme hatırlatması gönderildi mi); kişinin verisi değil.',
+  reminder24hSentAt: 'Sistem bayrağı (yaklaşan görüşme hatırlatması ~24 saat önce gönderildi mi); kişinin verisi değil.',
+  reminder1hSentAt: 'Sistem bayrağı (yaklaşan görüşme hatırlatması ~1 saat önce gönderildi mi); kişinin verisi değil.',
 };
 
 /** Kişinin kendi yazdığı değerlendirme (Feedback) — MENTÖR tarafı (KARAR 1 bölümlemesi). */

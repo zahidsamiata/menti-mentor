@@ -8,6 +8,7 @@ import { logger } from '../services/logger.js';
 import { validateRequest } from '../middleware/validate.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { activeMemberRoleWhere } from '../services/membership.js';
+import { feedbackReminderRecipients } from '../services/meetingReminder.js';
 
 const FeedbackSchema = z.object({
   // Menti → Mentor (1-5)
@@ -241,13 +242,16 @@ export function resetFeedbackReminderCooldown(): void {
 
 // Geri bildirim bekleyen tamamlanmış toplantıları sorgula ve hatırlatma e-postası gönder
 export async function sendPendingFeedbackReminders(req: RequestWithTenant, res: Response) {
-  const pendingMeetings = await prisma.meeting.findMany({
+  const candidateMeetings = await prisma.meeting.findMany({
     where: { tenantId: req.tenant.tenantId, status: 'COMPLETED', hasFeedback: false },
     include: {
       mentor: { select: USER_CONTACT_SELECT },
       menti: { select: USER_CONTACT_SELECT },
+      // AJ-38: check-in yapmış taraf "değerlendir" e-postası almaz (check-in hasFeedback'i değiştirmez).
+      checkIns: { select: { userId: true } },
     },
   });
+  const pendingMeetings = candidateMeetings.filter((m) => feedbackReminderRecipients(m).length > 0);
 
   const batchLimit = Number(process.env['FEEDBACK_REMINDER_BATCH_LIMIT'] ?? 100);
   const cooldownMs = Number(process.env['FEEDBACK_REMINDER_COOLDOWN_MS'] ?? 20 * 60 * 60 * 1000); // 20 saat
@@ -267,22 +271,20 @@ export async function sendPendingFeedbackReminders(req: RequestWithTenant, res: 
   let attempted = 0;
   let delivered = 0;
   for (const m of batch) {
-    const mentorOk = await sendFeedbackReminderEmail({
-      toEmail: m.mentor.email,
-      recipientName: m.mentor.fullName,
-      meetingId: m.id,
-      scheduledAt: m.startsAt,
-    }).catch(() => false);
-    const mentiOk = await sendFeedbackReminderEmail({
-      toEmail: m.menti.email,
-      recipientName: m.menti.fullName,
-      meetingId: m.id,
-      scheduledAt: m.startsAt,
-    }).catch(() => false);
+    const results = await Promise.all(
+      feedbackReminderRecipients(m).map((r) =>
+        sendFeedbackReminderEmail({
+          toEmail: r.email,
+          recipientName: r.fullName,
+          meetingId: m.id,
+          scheduledAt: m.startsAt,
+        }).catch(() => false),
+      ),
+    );
     // Cooldown işleme anında kurulur (anti-spam: aynı oturumda tekrar tetikleme kesilir).
     lastReminderByMeeting.set(m.id, now);
     attempted++;
-    if (mentorOk || mentiOk) delivered++;
+    if (results.some(Boolean)) delivered++;
   }
 
   const failed = attempted - delivered;

@@ -11,6 +11,7 @@ import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { MeetingStatus } from '@prisma/client';
 import { maskNpsSample } from '../services/mask.js';
+import { maskRatingAverage } from '../services/checkInMetrics.js';
 
 // "Aktif menti" = mentörle iptal/bekleme dışı (gerçekleşen ya da planlanan) görüşmesi olan menti.
 const ACTIVE_MENTI_STATUSES = [
@@ -29,6 +30,15 @@ export interface MentorMetricsResponse {
   npsSuppressed: boolean;
   /** AJ-99: gizleme eşiği (K_ANONYMITY_THRESHOLD) — ekran metni sabitten kurulsun diye. */
   npsMinSampleSize: number;
+  /**
+   * AJ-38: mentilerin görüşme değerlendirmesi (check-in overallRating, 1-5) ortalaması, tek ondalık.
+   * Değerlendirme sayısı k-anonimlik eşiğinin altındaysa ya da hiç yoksa null. Sayı yanıta girmez.
+   */
+  avgMenteeRating: number | null;
+  /** AJ-38: ortalama eşik gereği gizlendi mi. */
+  menteeRatingSuppressed: boolean;
+  /** AJ-38: gizleme eşiği (ekran "en az N değerlendirme" metnini sabitten kursun). */
+  menteeRatingMinSampleSize: number;
   totalMentoringHours: number;
   isCertified: boolean;
   activeMentees: { id: string; fullName: string }[];
@@ -42,6 +52,7 @@ export interface MentorMetricsResponse {
  * - avgNps: AJ-99 — kurum ekranlarındaki k-anonimlik kuralı (maskNpsSample, eşik 3) burada da
  *   uygulanır. Tek-iki mentisi olan mentör ortalamadan o kişinin puanını birebir okuyabilirdi;
  *   puanı kimin verdiği bilinirse menti dürüst puan vermekten çekinir. Yanıt sayısı yanıta girmez.
+ * - avgMenteeRating: AJ-38 — aynı k-anonimlik kuralı (eşik 3), kaynak MeetingCheckIn (checkInMetrics.ts).
  */
 export function buildMentorMetricsResponse(input: {
   pendingRequests: number;
@@ -49,10 +60,13 @@ export function buildMentorMetricsResponse(input: {
   activeMentees: { id: string; fullName: string }[];
   avgNpsRaw: number | null;
   npsSampleSize: number;
+  avgMenteeRatingRaw: number | null;
+  menteeRatingSampleSize: number;
   totalDurationMin: number | null;
   isCertified: boolean;
 }): MentorMetricsResponse {
   const nps = maskNpsSample({ avgNps: input.avgNpsRaw, sampleSize: input.npsSampleSize });
+  const rating = maskRatingAverage(input.avgMenteeRatingRaw, input.menteeRatingSampleSize);
   return {
     pendingRequests: input.pendingRequests,
     completedMeetings: input.completedMeetings,
@@ -60,6 +74,9 @@ export function buildMentorMetricsResponse(input: {
     avgNps: nps.avgNps !== null ? Math.round(nps.avgNps) : null,
     npsSuppressed: nps.suppressed,
     npsMinSampleSize: nps.minSampleSize,
+    avgMenteeRating: rating.average,
+    menteeRatingSuppressed: rating.suppressed,
+    menteeRatingMinSampleSize: rating.minSampleSize,
     totalMentoringHours: Math.round((input.totalDurationMin ?? 0) / 60),
     isCertified: input.isCertified,
     activeMentees: input.activeMentees,
@@ -95,7 +112,7 @@ export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Res
     }
   }
 
-  const [pendingRequests, completedMeetings, activeMentiGroups, npsAgg, durationAgg, membership] =
+  const [pendingRequests, completedMeetings, activeMentiGroups, npsAgg, menteeRatingAgg, durationAgg, membership] =
     await Promise.all([
       prisma.meeting.count({
         // PILOT-B: saati geçmiş talep artık onaylanamaz — sayaca da girmez (listMeetings ile aynı kural).
@@ -113,6 +130,12 @@ export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Res
         where: { tenantId, mentorId, npsScore: { not: null } },
         _avg: { npsScore: true },
         _count: { npsScore: true },
+      }),
+      // AJ-38: mentilerin bu mentörün görüşmeleri için verdiği değerlendirme (check-in) — kurum kapsamlı.
+      prisma.meetingCheckIn.aggregate({
+        where: { tenantId, role: 'MENTI', meeting: { tenantId, mentorUserId: mentorId } },
+        _avg: { overallRating: true },
+        _count: { overallRating: true },
       }),
       // P-11: yalnız tamamlanan görüşmelerin süresi "yapılmış mentörlük" sayılır.
       prisma.meeting.aggregate({
@@ -143,6 +166,8 @@ export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Res
       activeMentees,
       avgNpsRaw: npsAgg._avg.npsScore,
       npsSampleSize: npsAgg._count.npsScore,
+      avgMenteeRatingRaw: menteeRatingAgg._avg.overallRating,
+      menteeRatingSampleSize: menteeRatingAgg._count.overallRating,
       totalDurationMin: durationAgg._sum.durationMin,
       isCertified: membership?.isCertified ?? false,
     }),

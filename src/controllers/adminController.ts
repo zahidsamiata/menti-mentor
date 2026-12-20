@@ -67,6 +67,8 @@ export async function getKpiDashboard(req: RequestWithTenant, res: Response) {
           stats.feedback.npsByPhase.map((p) => [`phase${p.phase}`, { avgNps: p.avgNps, sampleSize: p.sampleSize }]),
         ),
         successRate: stats.feedback.successRate,
+        // AJ-38: başarı oranının pay/paydası + gizlilik durumu (ekran açıklama metni için).
+        successRateDetail: stats.feedback.successRateDetail,
       },
       activeJobListings: stats.activeJobListings,
       // AJ-78: kayıt/DISC tamamlama oranları (pay VE payda k-anonim) + tamamlanan görüşme.

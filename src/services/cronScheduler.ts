@@ -23,6 +23,7 @@ import { logger } from './logger.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { findTenantAdminUsers } from './membership.js';
 import { runMentorResponseReminderCron } from './mentorResponseReminder.js';
+import { feedbackReminderRecipients, runUpcomingMeetingReminderCron } from './meetingReminder.js';
 
 /**
  * Cron etkinleştirme koşulları (AND mantığı):
@@ -263,18 +264,29 @@ export async function runFeedbackReminderCron(): Promise<{ sent: number }> {
       include: {
         mentor: { select: USER_CONTACT_SELECT },
         menti:  { select: USER_CONTACT_SELECT },
+        // AJ-38: değerlendirme check-in'e yazılır, hasFeedback'i değiştirmez → kişi bazında süz.
+        checkIns: { select: { userId: true } },
       },
     });
 
     let sent = 0;
     for (const m of pendingMeetings) {
-      const mentorOk = await sendFeedbackReminderEmail({ toEmail: m.mentor.email, recipientName: m.mentor.fullName, meetingId: m.id, scheduledAt: m.startsAt }).catch(() => false);
-      const mentiOk  = await sendFeedbackReminderEmail({ toEmail: m.menti.email,  recipientName: m.menti.fullName,  meetingId: m.id, scheduledAt: m.startsAt }).catch(() => false);
+      const recipients = feedbackReminderRecipients(m);
+      if (recipients.length === 0) {
+        // İki taraf da değerlendirdi: hatırlatılacak kimse yok — sorgudan düşsün diye işaretlenir (sayılmaz).
+        await prisma.meeting.update({ where: { id: m.id }, data: { feedbackPrompted: true } });
+        continue;
+      }
+      const results = await Promise.all(
+        recipients.map((r) =>
+          sendFeedbackReminderEmail({ toEmail: r.email, recipientName: r.fullName, meetingId: m.id, scheduledAt: m.startsAt }).catch(() => false),
+        ),
+      );
       // AJ-58 (U-16 deseni, taslak kurum cron'u ile aynı): iki taraftan hiçbirine mail GERÇEKTEN
       // gitmediyse feedbackPrompted YAZILMAZ ve sayılmaz — hatırlatma boşa yakılmasın.
       // Yeniden deneme sınırlıdır: cron günde bir koşar ve sorgu yalnız son
       // FEEDBACK_REMINDER_DAYS_MAX gün içinde biten toplantıları alır → en fazla ~7 deneme.
-      if (!mentorOk && !mentiOk) {
+      if (!results.some(Boolean)) {
         void logger.warn('EMAIL', `Geri bildirim hatırlatması hiçbir tarafa gönderilemedi — işaretlenmedi: ${m.id}`);
         continue;
       }
@@ -505,6 +517,8 @@ export function startCronScheduler(): void {
   cron.schedule('*/15 * * * *', () => {
     void runAutoCompleteMeetingsCron();
     void runExpirePendingMeetingsCron();
+    // HATIRLATMA: onaylı görüşmeye ~24 saat ve ~1 saat kala iki tarafa e-posta (meetingReminder.ts).
+    void runUpcomingMeetingReminderCron();
   }, { timezone: 'UTC' });
 
   // Her 6 saatte bir — Taslak tenant kurtarma e-postası (Faz 3)
@@ -545,7 +559,7 @@ export function startCronScheduler(): void {
 
   console.log('[CRON] Haftalık görevler zamanlandı: Pazar 02:00 (tuning) + 03:00 (purge) UTC');
   console.log('[CRON] Faz 3 cron\'ları aktif: Her 6h (taslak reminder) + Her gün 04:00 (taslak temizlik) + 09:00 (feedback hatırlatıcı) UTC');
-  console.log('[CRON] U-01: Her 15dk otomatik toplantı tamamlama aktif.');
+  console.log('[CRON] U-01: Her 15dk otomatik toplantı tamamlama + yaklaşan görüşme hatırlatması aktif.');
 }
 
 // ─── Manuel tetikleme (admin endpoint'inden çağrılır) ────────────────────────
