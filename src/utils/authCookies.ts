@@ -24,6 +24,10 @@ export function clearRefreshCookie(res: Response): void {
 }
 
 export function getRefreshTokenFromCookie(req: Request): string | undefined {
+  return readCookie(req, REFRESH_COOKIE_NAME);
+}
+
+function readCookie(req: Request, name: string): string | undefined {
   const cookieHeader = req.headers['cookie'];
   if (!cookieHeader) return undefined;
   for (const part of cookieHeader.split(';')) {
@@ -31,9 +35,34 @@ export function getRefreshTokenFromCookie(req: Request): string | undefined {
     if (eqIdx === -1) continue;
     const key = part.slice(0, eqIdx).trim();
     const val = part.slice(eqIdx + 1).trim();
-    if (key === REFRESH_COOKIE_NAME) return decodeURIComponent(val);
+    if (key === name) return decodeURIComponent(val);
   }
   return undefined;
+}
+
+// ─── GUV-2: OAuth akışını başlatan tarayıcıya bağlama çerezi ─────────────────
+// Yalnız sağlayıcının dönüş adresine (callbackPath) gönderilir; ömrü state ile aynı.
+// SameSite=Lax: Google/LinkedIn'den dönüş üst düzey GET yönlendirmesidir, Lax çerez gönderilir
+// (Strict gönderilmezdi). Çerez API alan adında yazılır ve okunur: başlangıç adresi
+// (ön yüzdeki API_URL) ile sağlayıcı dönüş adresi (*_REDIRECT_URI) AYNI alan adında olmalı.
+export const OAUTH_BINDING_COOKIE_NAME = 'mm_oauth_binding';
+
+export function setOAuthBindingCookie(res: Response, value: string, callbackPath: string, maxAgeSeconds: number): void {
+  res.cookie(OAUTH_BINDING_COOKIE_NAME, value, {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: 'lax',
+    path: callbackPath,
+    maxAge: maxAgeSeconds * 1000,
+  });
+}
+
+export function clearOAuthBindingCookie(res: Response, callbackPath: string): void {
+  res.clearCookie(OAUTH_BINDING_COOKIE_NAME, { httpOnly: true, secure: isProd, sameSite: 'lax', path: callbackPath });
+}
+
+export function getOAuthBindingFromCookie(req: Request): string | undefined {
+  return readCookie(req, OAUTH_BINDING_COOKIE_NAME);
 }
 
 export function refreshTokenExpiresAt(): Date {

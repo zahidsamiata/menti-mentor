@@ -27,8 +27,8 @@ vi.mock('../src/services/activityService.js', () => ({ recordUserActivity: vi.fn
 
 const { oauthCallback } = await import('../src/controllers/authController.js');
 const { GoogleOAuthProvider } = await import('../src/services/oauth/googleProvider.js');
-const { createOAuthState } = await import('../src/services/oauth/oauthStateService.js');
-const { REFRESH_COOKIE_NAME } = await import('../src/utils/authCookies.js');
+const { createOAuthState, generateBrowserBinding } = await import('../src/services/oauth/oauthStateService.js');
+const { REFRESH_COOKIE_NAME, OAUTH_BINDING_COOKIE_NAME } = await import('../src/utils/authCookies.js');
 
 const JWT_SHAPE = /eyJ[\w-]+\.[\w-]+\.[\w-]+/;
 
@@ -45,13 +45,17 @@ async function successfulGoogleCallback() {
   refreshTokenCreate.mockResolvedValue({ id: 'sid-1' });
   let location = '';
   const cookie = vi.fn();
+  // GUV-2: akışı başlatan tarayıcının bağlama çerezi.
+  const binding = generateBrowserBinding();
   const req = {
     params: { provider: 'google' },
-    query: { code: 'kod', state: createOAuthState('kurum', 'MENTI') },
+    query: { code: 'kod', state: createOAuthState('kurum', 'MENTI', undefined, false, binding) },
+    headers: { cookie: `${OAUTH_BINDING_COOKIE_NAME}=${binding}` },
   } as unknown as Request;
   const res = {
     redirect: (url: string) => { location = url; },
     cookie,
+    clearCookie: vi.fn(),
   } as unknown as Response;
   await oauthCallback(req, res);
   return { location, url: new URL(location), cookie };

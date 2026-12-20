@@ -30,14 +30,22 @@ vi.mock('../src/services/activityService.js', () => ({ recordUserActivity: vi.fn
 
 const { oauthCallback, oauthRedirect } = await import('../src/controllers/authController.js');
 const { GoogleOAuthProvider } = await import('../src/services/oauth/googleProvider.js');
-const { createOAuthState, verifyOAuthState } = await import('../src/services/oauth/oauthStateService.js');
+const { createOAuthState, verifyOAuthState, generateBrowserBinding } = await import('../src/services/oauth/oauthStateService.js');
+const { OAUTH_BINDING_COOKIE_NAME } = await import('../src/utils/authCookies.js');
 const { OAUTH_CONSENT_REQUIRED_CODE } = await import('../src/services/oauth/oauthService.js');
 const { config } = await import('../src/config.js');
 
+// GUV-2: state bu tarayıcının bağlama çereziyle eşleşmeli — testte aynı değer iki yere konur.
+const BINDING = generateBrowserBinding();
+
 async function callback(state: string): Promise<URL> {
   let location = '';
-  const req = { params: { provider: 'google' }, query: { code: 'kod', state } } as unknown as Request;
-  const res = { redirect: (url: string) => { location = url; }, cookie: vi.fn() } as unknown as Response;
+  const req = {
+    params: { provider: 'google' },
+    query: { code: 'kod', state },
+    headers: { cookie: `${OAUTH_BINDING_COOKIE_NAME}=${BINDING}` },
+  } as unknown as Request;
+  const res = { redirect: (url: string) => { location = url; }, cookie: vi.fn(), clearCookie: vi.fn() } as unknown as Response;
   await oauthCallback(req, res);
   return new URL(location);
 }
@@ -61,6 +69,7 @@ describe('GUV · OAuth state KVKK onayını imzalı taşır', () => {
         const req = { params: { provider: 'google' }, query } as unknown as Request;
         const res = {
           redirect: (url: string) => { location = url; },
+          cookie: vi.fn(),
           status(code: number) { status = code; return this; },
           json: vi.fn(),
         } as unknown as Response;
@@ -91,7 +100,7 @@ describe('GUV · onaysız dönüşte yeni hesap açılmaz', () => {
 
   it('yeni kullanıcı + onay yok → kayıt sayfasına hata koduyla döner, davet bağlantısı korunur, hesap/oturum yok', async () => {
     userFindUnique.mockResolvedValue(null);
-    const url = await callback(createOAuthState('kurum', 'MENTI', 'davet.tokeni'));
+    const url = await callback(createOAuthState('kurum', 'MENTI', 'davet.tokeni', false, BINDING));
     expect(url.origin).toBe(new URL(config.oauth.frontendCallbackUrl).origin);
     expect(url.pathname).toBe('/register');
     expect(url.searchParams.get('error')).toBe(OAUTH_CONSENT_REQUIRED_CODE);
@@ -103,7 +112,7 @@ describe('GUV · onaysız dönüşte yeni hesap açılmaz', () => {
 
   it('yeni kullanıcı + onay yok + davet yok → /register?error=… (token parametresi yok)', async () => {
     userFindUnique.mockResolvedValue(null);
-    const url = await callback(createOAuthState('kurum', 'MENTI'));
+    const url = await callback(createOAuthState('kurum', 'MENTI', undefined, false, BINDING));
     expect(url.pathname).toBe('/register');
     expect(url.searchParams.has('token')).toBe(false);
     expect(url.searchParams.get('error')).toBe(OAUTH_CONSENT_REQUIRED_CODE);
@@ -114,7 +123,7 @@ describe('GUV · onaysız dönüşte yeni hesap açılmaz', () => {
       id: 'u1', tenantId: 't1', role: 'MENTI', fullName: 'Mevcut', authProvider: 'GOOGLE', isActive: true,
     });
     refreshTokenCreate.mockResolvedValue({});
-    const url = await callback(createOAuthState('kurum', 'MENTI'));
+    const url = await callback(createOAuthState('kurum', 'MENTI', undefined, false, BINDING));
     expect(url.searchParams.get('error')).toBeNull();
     expect(url.searchParams.get('isNewUser')).toBe('false');
     expect(refreshTokenCreate).toHaveBeenCalledTimes(1);
