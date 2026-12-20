@@ -20,6 +20,8 @@ const base = {
   activeMentees: [] as { id: string; fullName: string }[],
   avgNpsRaw: null as number | null,
   npsSampleSize: 0,
+  avgMenteeRatingRaw: null as number | null,
+  menteeRatingSampleSize: 0,
   totalDurationMin: null as number | null,
   isCertified: false,
 };
@@ -99,5 +101,26 @@ describe('buildMentorMetricsResponse — AJ-99 NPS k-anonimlik maskesi', () => {
     const out = buildMentorMetricsResponse({ ...base, avgNpsRaw: null, npsSampleSize: 0 });
     expect(out.avgNps).toBeNull();
     expect(out.npsSuppressed).toBe(false);
+  });
+});
+
+describe('buildMentorMetricsResponse — AJ-38 menti değerlendirmesi (check-in) k-anonim', () => {
+  it('hiç değerlendirme yoksa null, gizli değil', () => {
+    const out = buildMentorMetricsResponse(base);
+    expect(out.avgMenteeRating).toBeNull();
+    expect(out.menteeRatingSuppressed).toBe(false);
+    expect(out.menteeRatingMinSampleSize).toBe(K_ANONYMITY_THRESHOLD);
+  });
+
+  it('negatif: eşik altı (2 değerlendirme) ortalama dönmez, gizli işaretlenir', () => {
+    const out = buildMentorMetricsResponse({ ...base, avgMenteeRatingRaw: 5, menteeRatingSampleSize: K_ANONYMITY_THRESHOLD - 1 });
+    expect(out.avgMenteeRating).toBeNull();
+    expect(out.menteeRatingSuppressed).toBe(true);
+  });
+
+  it('eşik ve üstünde tek ondalığa yuvarlı ortalama döner', () => {
+    const out = buildMentorMetricsResponse({ ...base, avgMenteeRatingRaw: 4.333333, menteeRatingSampleSize: K_ANONYMITY_THRESHOLD });
+    expect(out.avgMenteeRating).toBe(4.3);
+    expect(out.menteeRatingSuppressed).toBe(false);
   });
 });

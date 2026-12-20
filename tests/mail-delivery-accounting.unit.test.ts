@@ -64,8 +64,11 @@ function meeting(id: string) {
   return {
     id,
     startsAt: new Date('2026-09-01T10:00:00Z'),
+    mentorUserId: `${id}-mentor`,
+    mentiUserId: `${id}-menti`,
     mentor: { id: `${id}-mentor`, fullName: 'Test Mentor', email: `${id}-mentor@example.com` },
     menti: { id: `${id}-menti`, fullName: 'Test Menti', email: `${id}-menti@example.com` },
+    checkIns: [] as { userId: string }[],
   };
 }
 
@@ -200,5 +203,50 @@ describe('Otomatik geri bildirim hatırlatma cron — başarısız mail bayrağ�
     await expect(runFeedbackReminderCron()).resolves.toEqual({ sent: 1 });
     expect(prismaMock.meeting.update).toHaveBeenCalledTimes(1);
     expect(prismaMock.meeting.update).toHaveBeenCalledWith({ where: { id: 'mF' }, data: { feedbackPrompted: true } });
+  });
+});
+
+describe('AJ-38: değerlendirme (check-in) yapan taraf "değerlendir" e-postası almaz', () => {
+  beforeEach(() => {
+    resetFeedbackReminderCooldown();
+    feedbackReminderMock.mockReset();
+    feedbackReminderMock.mockResolvedValue(true);
+    prismaMock.meeting.findMany.mockReset();
+    prismaMock.meeting.update.mockClear();
+  });
+
+  it('cron: yalnız check-in yapmamış tarafa gider', async () => {
+    prismaMock.meeting.findMany.mockResolvedValue([
+      { ...meeting('mG'), endsAt: new Date(), checkIns: [{ userId: 'mG-menti' }] },
+    ]);
+    await expect(runFeedbackReminderCron()).resolves.toEqual({ sent: 1 });
+    expect(feedbackReminderMock).toHaveBeenCalledTimes(1);
+    expect(feedbackReminderMock).toHaveBeenCalledWith(expect.objectContaining({ toEmail: 'mG-mentor@example.com' }));
+  });
+
+  it('cron: iki taraf da check-in yaptıysa e-posta yok; görüşme işaretlenir, sayılmaz', async () => {
+    prismaMock.meeting.findMany.mockResolvedValue([
+      { ...meeting('mH'), endsAt: new Date(), checkIns: [{ userId: 'mH-menti' }, { userId: 'mH-mentor' }] },
+    ]);
+    await expect(runFeedbackReminderCron()).resolves.toEqual({ sent: 0 });
+    expect(feedbackReminderMock).not.toHaveBeenCalled();
+    expect(prismaMock.meeting.update).toHaveBeenCalledWith({ where: { id: 'mH' }, data: { feedbackPrompted: true } });
+  });
+
+  it('elle hatırlatma: iki tarafı da değerlendirmiş görüşme listeye girmez, diğerinde yalnız eksik taraf', async () => {
+    prismaMock.meeting.findMany.mockResolvedValueOnce([
+      { ...meeting('mI'), checkIns: [{ userId: 'mI-menti' }, { userId: 'mI-mentor' }] },
+      { ...meeting('mJ'), checkIns: [{ userId: 'mJ-mentor' }] },
+    ]);
+    const res = fakeRes();
+    await sendPendingFeedbackReminders(
+      { tenant: { tenantId: 't1' } } as unknown as RequestWithTenant,
+      res as unknown as Response,
+    );
+    const body = res.body as { count: number; delivered: number };
+    expect(body.count).toBe(1);
+    expect(body.delivered).toBe(1);
+    expect(feedbackReminderMock).toHaveBeenCalledTimes(1);
+    expect(feedbackReminderMock).toHaveBeenCalledWith(expect.objectContaining({ toEmail: 'mJ-menti@example.com' }));
   });
 });

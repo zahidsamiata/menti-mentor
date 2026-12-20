@@ -400,6 +400,71 @@ export async function sendFeedbackReminderEmail(args: {
   );
 }
 
+// HATIRLATMA: onaylı (SCHEDULED) görüşmeden ~24 saat ve ~1 saat önce iki tarafa hatırlatma.
+// Biçim etiketi Türkçe; saat Türkiye saatiyle (formatMeetingTimeForEmail).
+const MEETING_FORMAT_LABELS: Record<string, string> = {
+  ONLINE: 'Çevrim içi',
+  IN_PERSON: 'Yüz yüze',
+  PHONE: 'Telefon',
+};
+
+export type UpcomingMeetingReminderKind = 'DAY' | 'HOUR';
+
+/**
+ * Hatırlatma e-postası gövdesinin "nerede" satırı (saf — test edilebilir).
+ * PILOT-B onay e-postası bağlantı/adres koymuyordu; hatırlatmada görüşmeye katılmak için gereken
+ * bilgi bilinçli eklenir: çevrim içi bağlantı (yalnız http/https — kullanıcı girdisi, `javascript:`
+ * gibi şemalar link olmaz) ve yüz yüze adres metni. Telefon numarası KONMAZ (kişisel iletişim verisi;
+ * SMTP sağlayıcısına gitmesin) — kişi onu panelinde görür.
+ */
+export function buildMeetingWhereLine(args: {
+  format: string;
+  locationUrl: string | null;
+  locationText: string | null;
+}): string {
+  const panelHint = 'Ayrıntılar için Görüşmelerim sayfasına bakın.';
+  if (args.format === 'ONLINE' && args.locationUrl && /^https?:\/\//i.test(args.locationUrl)) {
+    const url = escapeHtml(args.locationUrl);
+    return `Görüşme bağlantısı: <a href="${url}">${url}</a>`;
+  }
+  if (args.format === 'IN_PERSON' && args.locationText?.trim()) {
+    return `Adres: ${escapeHtml(args.locationText.trim())}`;
+  }
+  return panelHint;
+}
+
+export async function sendUpcomingMeetingReminderEmail(args: {
+  toEmail: string;
+  recipientName: string;
+  otherPartyName: string;
+  scheduledAt: Date;
+  format: string;
+  locationUrl: string | null;
+  locationText: string | null;
+  kind: UpcomingMeetingReminderKind;
+}): Promise<boolean> {
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
+  const formatLabel = escapeHtml(MEETING_FORMAT_LABELS[args.format] ?? args.format);
+  const meetingsUrl = escapeHtml(`${config.frontendBaseUrl}/meetings`);
+  const subject = args.kind === 'DAY' ? 'Yarın görüşmeniz var' : 'Görüşmeniz yaklaşık 1 saat sonra';
+  const opening = args.kind === 'DAY'
+    ? 'Yaklaşan görüşmenizi hatırlatmak isteriz.'
+    : 'Görüşmeniz yaklaşık 1 saat sonra başlıyor.';
+  return send(
+    args.toEmail,
+    subject,
+    `<p>Merhaba ${escapeHtml(args.recipientName)},</p>
+     <p>${opening}</p>
+     <ul>
+       <li>Kiminle: <strong>${escapeHtml(args.otherPartyName)}</strong></li>
+       <li>Ne zaman: <strong>${tarih}</strong> (Türkiye saati)</li>
+       <li>Biçim: ${formatLabel}</li>
+       <li>${buildMeetingWhereLine(args)}</li>
+     </ul>
+     <p>Katılamayacaksanız lütfen <a href="${meetingsUrl}">Görüşmelerim</a> sayfasından görüşmeyi iptal ederek karşı tarafa haber verin.</p>`,
+  );
+}
+
 // AN-09: public şüphe formundan yeni kayıt geldiğinde platform yöneticisine haber verir.
 // Bilinçli olarak YALNIZ kayıt no gider — bildirenin adı/iletişimi/açıklaması e-postaya (ve SMTP sağlayıcısına)
 // konmaz; içerik platform panelinde okunur.

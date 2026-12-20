@@ -13,6 +13,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { applyKAnonymity, K_ANONYMITY_THRESHOLD } from './mask.js';
+import { buildCheckInSuccessRate, CHECKIN_METRICS_CONFIG, type CheckInSuccessRate } from './checkInMetrics.js';
 import type { CsvCell } from './csv.js';
 
 export interface KpiNpsPhase {
@@ -76,7 +77,14 @@ export interface KpiStats {
   totalActiveUsers: number;
   usersByRole: Record<string, number>;
   matching: { activeMatches: number; pendingOptIns: number; rematchPriorityUsers: number };
-  feedback: { totalFeedbackLogs: number; npsByPhase: KpiNpsPhase[]; successRate: number | null };
+  feedback: {
+    totalFeedbackLogs: number;
+    npsByPhase: KpiNpsPhase[];
+    /** AJ-38: başarı oranı (%) — check-in'lerden overallRating ≥ 4 payı; eşik altı/veri yoksa null. */
+    successRate: number | null;
+    /** AJ-38: başarı oranının ayrıntısı (pay/payda, gizlilik, eşikler). */
+    successRateDetail: CheckInSuccessRate;
+  };
   activeJobListings: number;
   completion: KpiCompletion;
 }
@@ -95,6 +103,8 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     approvedParticipants,
     discCompletedParticipants,
     completedMeetings,
+    checkInTotal,
+    checkInPositive,
   ] = await Promise.all([
     // AJ-01: kurum-içi sayım TenantMembership.role üzerinden (CLAUDE.md "Veri Modeli") —
     // User.role değil. Bir kullanıcı bu kurumda farklı, başka kurumda farklı rolde olabilir.
@@ -150,6 +160,11 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     prisma.tenantMembership.count({ where: participantWhere(tenantId, { discType: { not: null } }) }),
     // Tamamlanan görüşme — kurum kapsamlı (görüşmenin kendi tenantId'si).
     prisma.meeting.count({ where: { tenantId, status: 'COMPLETED' } }),
+    // AJ-38: başarı oranı — görüşme değerlendirmeleri (check-in), kurum kapsamlı.
+    prisma.meetingCheckIn.count({ where: { tenantId } }),
+    prisma.meetingCheckIn.count({
+      where: { tenantId, overallRating: { gte: CHECKIN_METRICS_CONFIG.positiveRatingMin } },
+    }),
   ]);
 
   // V-05 k-anonimlik: eşiğin altındaki yanıta dayanan ortalama gösterilmez (küçük kurumda
@@ -166,17 +181,17 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     })
     .sort((a, b) => a.phase - b.phase);
 
-  // ⚠️ KR-07: adı "successRate" olsa da bu bir ORAN DEĞİL — 3. ay ortalama NPS'idir (0-10 ölçeği,
-  // yukarıdaki avgNps ile aynı değer). Eski yorum "NPS ≥ 70 olan eşleşmeler / toplam" diyordu; ne
-  // öyle hesaplanıyor ne de 0-10 puanda 70 eşiği anlamlı. Alan adı frontend sözleşmesi
-  // (admin/kpi/page.tsx) olduğundan burada değiştirilmedi; değer davranışı aynen korunuyor.
-  const successRate = npsByPhase.find((p) => p.phase === 3)?.avgNps ?? null;
+  // AJ-38 (KARAR-44 C md.5): "başarı oranı" artık gerçekten bir ORAN — görüşme değerlendirmelerinden
+  // (check-in) overallRating ≥ 4 olanların yüzdesi. Eskiden 3. ay NPS ortalamasıydı (KR-07) ve
+  // FeedbackLog'un yazıcısı olmadığı için hiç dolmuyordu. NPS ayrı gösterge olarak kalır (npsByPhase).
+  const successRateDetail = buildCheckInSuccessRate(checkInPositive, checkInTotal);
+  const successRate = successRateDetail.percent;
 
   return {
     totalActiveUsers: totalUsers,
     usersByRole: Object.fromEntries(usersByRole.map((r) => [r.role, r._count.id])),
     matching: { activeMatches, pendingOptIns, rematchPriorityUsers: rematchUsers },
-    feedback: { totalFeedbackLogs, npsByPhase, successRate },
+    feedback: { totalFeedbackLogs, npsByPhase, successRate, successRateDetail },
     activeJobListings,
     completion: {
       registration: buildCompletionRate(approvedParticipants, participants),
@@ -254,14 +269,17 @@ export function buildKpiReportRows(stats: KpiStats, meta: KpiReportMeta): CsvCel
       add('Geri bildirim', `${p.phase}. ay yanıt sayısı`, p.sampleSize);
     }
   }
-  const phase3 = stats.feedback.npsByPhase.find((p) => p.phase === 3);
+  // AJ-38: başarı oranı check-in'lerden (overallRating ≥ 4 payı) — tanım açıklama sütununda.
+  const success = stats.feedback.successRateDetail;
   add(
     'Geri bildirim',
-    '3. ay başarı (NPS ortalaması)',
-    phase3?.suppressed ? SUPPRESSED_CELL_TEXT : (stats.feedback.successRate ?? ''),
-    phase3?.suppressed
+    'Başarı oranı (%)',
+    success.suppressed ? SUPPRESSED_CELL_TEXT : (success.percent ?? ''),
+    success.suppressed
       ? SUPPRESSED_NOTE
-      : stats.feedback.successRate === null ? 'Henüz 3. ay değerlendirmesi yok.' : '',
+      : success.percent === null
+        ? 'Henüz görüşme değerlendirmesi yok.'
+        : `${success.positive}/${success.total} değerlendirme. Görüşme değerlendirmelerinden "değerli" puanı ${success.positiveRatingMin}-5 olanların payı.`,
   );
 
   add('İş ilanları', 'Aktif iş ilanı', stats.activeJobListings);

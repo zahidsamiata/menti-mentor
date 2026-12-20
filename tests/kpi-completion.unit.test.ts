@@ -3,6 +3,7 @@
  * "Kaydını tamamlayan üye %", "DISC tamamlama %" ve "tamamlanan görüşme" — panel ile CSV aynı kaynaktan.
  * k-anonimlik PAY ve PAYDA için ayrı ayrı: biri eşik altındaysa yüzde de sayılar da gizli.
  */
+import { buildCheckInSuccessRate } from '../src/services/checkInMetrics.js';
 import { describe, it, expect } from 'vitest';
 import {
   buildCompletionRate,
@@ -41,7 +42,7 @@ function statsWith(completion: KpiCompletion): KpiStats {
     totalActiveUsers: 12,
     usersByRole: { MENTI: 7, MENTOR: 4, ADMIN: 1 },
     matching: { activeMatches: 3, pendingOptIns: 2, rematchPriorityUsers: 1 },
-    feedback: { totalFeedbackLogs: 0, npsByPhase: [], successRate: null },
+    feedback: { totalFeedbackLogs: 0, npsByPhase: [], successRate: null, successRateDetail: buildCheckInSuccessRate(0, 0) },
     activeJobListings: 0,
     completion,
   };

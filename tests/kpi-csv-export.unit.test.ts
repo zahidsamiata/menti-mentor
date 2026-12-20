@@ -2,6 +2,7 @@
  * F-18 — KPI raporu CSV üretimi (saf fonksiyonlar, DB yok).
  * Kaçış, formül enjeksiyonu önlemi, BOM ve k-anonim hücrenin "gizli" gösterimi.
  */
+import { buildCheckInSuccessRate } from '../src/services/checkInMetrics.js';
 import { describe, it, expect } from 'vitest';
 import { escapeCsvCell, toCsv, CSV_BOM } from '../src/services/csv.js';
 import {
@@ -57,7 +58,8 @@ function stats(overrides: Partial<KpiStats['feedback']> = {}): KpiStats {
         { phase: 1, avgNps: null, sampleSize: 0, suppressed: true },
         { phase: 3, avgNps: 8, sampleSize: 4, suppressed: false },
       ],
-      successRate: 8,
+      successRate: 75,
+      successRateDetail: buildCheckInSuccessRate(6, 8),
       ...overrides,
     },
     activeJobListings: 0,
@@ -91,12 +93,27 @@ describe('buildKpiReportRows', () => {
     expect(phase3Avg?.[2]).toBe(8);
   });
 
-  it('3. ay gizliyse başarı satırı da gizli', () => {
+  it('AJ-38: başarı oranı check-in payından yazılır (yüzde + pay/payda açıklaması)', () => {
+    const row = buildKpiReportRows(stats(), meta).find((r) => r[1] === 'Başarı oranı (%)');
+    expect(row?.[2]).toBe(75);
+    expect(String(row?.[3])).toContain('6/8 değerlendirme');
+  });
+
+  it('AJ-38: 3 değerlendirmeden azsa başarı satırı "gizli" (0 değil)', () => {
     const rows = buildKpiReportRows(
-      stats({ npsByPhase: [{ phase: 3, avgNps: null, sampleSize: 0, suppressed: true }], successRate: null }),
+      stats({ successRate: null, successRateDetail: buildCheckInSuccessRate(2, 2) }),
       meta,
     );
-    expect(rows.find((r) => r[1] === '3. ay başarı (NPS ortalaması)')?.[2]).toBe(SUPPRESSED_CELL_TEXT);
+    expect(rows.find((r) => r[1] === 'Başarı oranı (%)')?.[2]).toBe(SUPPRESSED_CELL_TEXT);
+  });
+
+  it('AJ-38: hiç değerlendirme yoksa boş hücre + nedeni açıklamada', () => {
+    const row = buildKpiReportRows(
+      stats({ successRate: null, successRateDetail: buildCheckInSuccessRate(0, 0) }),
+      meta,
+    ).find((r) => r[1] === 'Başarı oranı (%)');
+    expect(row?.[2]).toBe('');
+    expect(row?.[3]).toBe('Henüz görüşme değerlendirmesi yok.');
   });
 
   it('rol satırları Türkçe etiketli ve sabit sırada', () => {

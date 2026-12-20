@@ -689,6 +689,9 @@ model Meeting {
   phoneNumber      String?
   hasFeedback      Boolean       @default(false)
   feedbackPrompted Boolean       @default(false)
+  // HATIRLATMA: yaklaşan görüşme e-postası gönderildi mi (çift gönderim koruması; yalnız teslimde dolar).
+  reminder24hSentAt DateTime?
+  reminder1hSentAt DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
