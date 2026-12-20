@@ -6,6 +6,7 @@ import { config } from '../config.js';
 import { getAlgorithmWeights } from './algorithmTuner.js';
 import { computeProfileCompleteness } from './profile-completeness.service.js';
 import { buildListBlockedSet } from './blockList.js';
+import { normalizeSectorTag } from './mask.js';
 import { isTenantSuspended, type TenantStatusFields } from '../middleware/tenantSuspension.js';
 
 /** Paylaşımlı havuz kurumu — aday kurum listesi için gereken alanlar (askı durumu dahil). */
@@ -420,17 +421,35 @@ export type RankedMentorPage = {
   total: number;
   limit: number;
   offset: number;
+  // SEKTÖR filtresi (KARAR-103: yalnız sektör filtresi kapsamda). Uygulanan filtre (normalize
+  // edilmiş) ya da null. noMentorsInSector: filtre VAR ve o sektörde hiç uygun mentör yok —
+  // ön yüz "Bu sektörde şu an mentör yok" + "Filtreyi temizle" gösterir.
+  sector: string | null;
+  noMentorsInSector: boolean;
 };
+
+/**
+ * SEKTÖR filtresi — saf fonksiyon. Etiketlerden biri (normalize edilmiş) istenen sektöre eşitse
+ * true. sector boş/undefined/null → filtre yok (true).
+ */
+export function matchesSector(sectorTags: ReadonlyArray<string>, sector: string | undefined | null): boolean {
+  const wanted = sector ? normalizeSectorTag(sector) : '';
+  if (!wanted) return true;
+  return sectorTags.some((t) => normalizeSectorTag(t) === wanted);
+}
 
 export async function rankMentorsForMenti(args: {
   mentiId: string;
   mentiTenantId: string;
   limit?: number;
   offset?: number;
+  /** SEKTÖR filtresi — verilirse yalnız bu sektör etiketini taşıyan mentörler döner. */
+  sector?: string;
 }): Promise<RankedMentorPage> {
   // limit verilmezse eski üst sınır (500) korunur — ağır zenginleştirme sınırsız büyümesin.
   const limit = args.limit || MATCH_CANDIDATE_PAGE_SIZE;
   const offset = args.offset ?? 0;
+  const sector = args.sector ? normalizeSectorTag(args.sector) || null : null;
   // Menti'nin KENDİ profili — MENTI membership doğrulaması (tenant-başına rol kaynağı).
   const menti = await prisma.user.findFirst({
     where: {
@@ -441,7 +460,7 @@ export async function rankMentorsForMenti(args: {
     },
     select: { id: true, tenantId: true, sectorTags: true, discType: true, discVector: true, bigFiveProfile: true },
   });
-  if (!menti) return { items: [], total: 0, limit, offset };
+  if (!menti) return { items: [], total: 0, limit, offset, sector, noMentorsInSector: false };
 
   // Eligible tenant listesi: kendi tenant'ı + her iki taraf da shared-pool ise diğerleri
   // (rankMentisForMentor ile AYNI cross-tenant güvenlik deseni).
@@ -556,8 +575,15 @@ export async function rankMentorsForMenti(args: {
   // durumuna (PS-10 boş-liste mesajı) yalnız GERÇEKTEN mentör yokken düşer, baraj yüzünden değil.
   const withinThreshold = aboveThreshold.length > 0 ? aboveThreshold : scored;
 
+  // SEKTÖR filtresi eşik/kaçış hesabından SONRA uygulanır: filtreli liste, filtresiz listenin
+  // birebir alt kümesidir (aynı skor, aynı sıra, aynı baraj). Önce uygulansaydı deadlock kaçışı
+  // sektör içinde tetiklenip filtresiz listede görünmeyen eşik-altı mentörleri gösterebilirdi.
+  const visible = sector
+    ? withinThreshold.filter((s) => matchesSector(s.mentor.sectorTags, sector))
+    : withinThreshold;
+
   // AJ-90: yalnız istenen sayfa zenginleştirilir (müsaitlik/profil sorguları sayfa boyu kadar).
-  const top = withinThreshold.slice(offset, offset + limit);
+  const top = visible.slice(offset, offset + limit);
 
   // AN-28: "randevu alınabilir mi" — en az bir aktif müsaitlik bloğu var mı, TEK toplu sorguyla
   // (N+1 yasak, CLAUDE.md "Koşullu Paralellik"). groupBy, mentör başına ayrı sorgu yerine tüm
@@ -612,5 +638,12 @@ export async function rankMentorsForMenti(args: {
     };
   });
 
-  return { items, total: withinThreshold.length, limit, offset };
+  return {
+    items,
+    total: visible.length,
+    limit,
+    offset,
+    sector,
+    noMentorsInSector: sector !== null && visible.length === 0,
+  };
 }

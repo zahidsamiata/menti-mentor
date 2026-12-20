@@ -149,6 +149,63 @@ describe('GET /mentis/:mentiId/mentor-matches — menti uyum kartı (KARAR 5 + I
     }
   });
 
+  // ─── SEKTÖR filtresi (KARAR-103) ────────────────────────────────────────────
+  it('SEKTÖR: ?sector= yalnız o sektördeki mentörleri döner; total filtreli; büyük/küçük harf duyarsız', async () => {
+    await testPrisma.tenant.update({ where: { id: tenant.id }, data: { minMatchScoreThreshold: 0 } });
+    const menti = await createMenti(tenant.id, { discType: 'D', sectorTags: ['teknoloji'] });
+    const fin1 = await createMentor(tenant.id, { discType: 'C', sectorTags: ['finans'] });
+    const fin2 = await createMentor(tenant.id, { discType: 'I', sectorTags: ['teknoloji', 'finans'] });
+    await createMentor(tenant.id, { discType: 'S', sectorTags: ['saglik'] });
+    const { accessToken } = await loginAs(http, menti.email, menti.rawPassword);
+
+    const res = await http
+      .get(`/api/mentis/${menti.id}/mentor-matches?sector=Finans`)
+      .set(tenantHeaders(tenant.id, accessToken))
+      .expect(200);
+    const body = res.body as PageBody & { sector: string | null; noMentorsInSector: boolean };
+    expect(body.items.map((i) => i.mentorId).sort()).toEqual([fin1.id, fin2.id].sort());
+    expect(body.total).toBe(2);
+    expect(body.sector).toBe('finans');
+    expect(body.noMentorsInSector).toBe(false);
+  });
+
+  it('SEKTÖR: sektörde mentör yoksa boş liste + noMentorsInSector:true', async () => {
+    const menti = await createMenti(tenant.id, { sectorTags: ['teknoloji'] });
+    await createMentor(tenant.id, { sectorTags: ['teknoloji'] });
+    const { accessToken } = await loginAs(http, menti.email, menti.rawPassword);
+    const res = await http
+      .get(`/api/mentis/${menti.id}/mentor-matches?sector=hukuk`)
+      .set(tenantHeaders(tenant.id, accessToken))
+      .expect(200);
+    expect(res.body).toMatchObject({ items: [], total: 0, sector: 'hukuk', noMentorsInSector: true });
+  });
+
+  it('SEKTÖR kurum izolasyonu: havuz dışı kurumun aynı sektördeki mentörü filtreli listeye girmez', async () => {
+    await testPrisma.tenant.update({ where: { id: tenant.id }, data: { minMatchScoreThreshold: 0 } });
+    const menti = await createMenti(tenant.id, { sectorTags: ['finans'] });
+    const own = await createMentor(tenant.id, { sectorTags: ['finans'] });
+    const otherTenant = await createTenant();
+    const outsider = await createMentor(otherTenant.id, { sectorTags: ['finans'] });
+    const { accessToken } = await loginAs(http, menti.email, menti.rawPassword);
+    const res = await http
+      .get(`/api/mentis/${menti.id}/mentor-matches?sector=finans`)
+      .set(tenantHeaders(tenant.id, accessToken))
+      .expect(200);
+    const ids = (res.body as PageBody).items.map((i) => i.mentorId);
+    expect(ids).toEqual([own.id]);
+    expect(ids).not.toContain(outsider.id);
+  });
+
+  it('SEKTÖR: aşırı uzun sector parametresi 400 VALIDATION', async () => {
+    const menti = await createMenti(tenant.id);
+    const { accessToken } = await loginAs(http, menti.email, menti.rawPassword);
+    const res = await http
+      .get(`/api/mentis/${menti.id}/mentor-matches?sector=${'a'.repeat(65)}`)
+      .set(tenantHeaders(tenant.id, accessToken))
+      .expect(400);
+    expect(res.body).toMatchObject({ error: 'VALIDATION' });
+  });
+
   // ─── AJ-66 · Sertifikalı rozeti (KARAR 4) ──────────────────────────────────
   // Menti-facing DTO'nun TAM alan listesi — yeni alan eklenirse bilinçli güncellenmeli (sızıntı bekçisi).
   const MENTI_FACING_KEYS = [

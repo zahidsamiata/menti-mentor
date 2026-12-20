@@ -107,10 +107,16 @@ function buildMentiFacingMentorItem(m: RankedMentor) {
   };
 }
 
+// Sektör filtresi metni üst sınırı — serbest metin etiketler için makul tavan (uzun girdi reddedilir).
+const MAX_SECTOR_FILTER_LENGTH = 64;
+
 const MentorMatchQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional(),
   // AJ-90: sayfalama — kaçıncı mentörden başlanacağı. Tavan: skorlanabilen aday tavanı.
   offset: z.coerce.number().int().min(0).max(MAX_MATCH_CANDIDATES).optional(),
+  // SEKTÖR filtresi (KARAR-103). Sektör etiketleri serbest metin (User.sectorTags) — sabit enum
+  // yok; bu yüzden sınırlı uzunlukta düz metin kabul edilir. Boş metin = filtre yok.
+  sector: z.string().trim().max(MAX_SECTOR_FILTER_LENGTH).optional(),
 });
 
 // GET /mentis/:mentiId/mentor-matches — menti, kendisine uygun mentörleri uyum skoruyla görür.
@@ -129,6 +135,7 @@ export async function getRankedMentorsForMenti(req: RequestWithTenant, res: Resp
     mentiTenantId: req.tenant.tenantId,
     limit: parsed.data.limit,
     offset: parsed.data.offset,
+    sector: parsed.data.sector || undefined,
   });
 
   // GÜVENLİK: iç RankedMentor (discScore taşır) DOĞRUDAN dönmez — menti-safe DTO'ya map edilir.
@@ -138,6 +145,8 @@ export async function getRankedMentorsForMenti(req: RequestWithTenant, res: Resp
     total:  result.total,
     limit:  result.limit,
     offset: result.offset,
+    sector: result.sector,
+    noMentorsInSector: result.noMentorsInSector,
   });
 }
 

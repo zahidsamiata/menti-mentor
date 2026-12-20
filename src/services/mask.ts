@@ -77,6 +77,15 @@ export function applyKAnonymity(rawCount: number): KAnonymousCount {
 /** Y1-B8: isimsiz mentör özetinde gösterilecek en çok alan sayısı. */
 export const MENTOR_PREVIEW_MAX_SECTORS = 5;
 
+/**
+ * Sektör etiketinin karşılaştırma biçimi (boşluk kırpılır, küçük harf). Alan özeti
+ * (summarizeSectorsKAnonymous) ve menti mentör listesinin sektör filtresi (rankMentorsForMenti)
+ * AYNI biçimi kullanır — özetteki sektör adı filtreye birebir verilebilsin.
+ */
+export function normalizeSectorTag(tag: string): string {
+  return tag.trim().toLowerCase();
+}
+
 export interface SectorCount {
   sector: string;
   count: number;
@@ -95,7 +104,7 @@ export function summarizeSectorsKAnonymous(
   if (totalSuppressed) return [];
   const counts = new Map<string, number>();
   for (const tags of sectorTagsPerMentor) {
-    for (const tag of new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean))) {
+    for (const tag of new Set(tags.map(normalizeSectorTag).filter(Boolean))) {
       counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
   }
