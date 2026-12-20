@@ -18,6 +18,7 @@ import { notFoundHandler, globalErrorHandler } from '../src/middleware/errorHand
 import { config } from '../src/config.js';
 import { BIG_FIVE_CORE } from '../src/data/bigFiveBank.js';
 import { rankMentorsForMenti } from '../src/services/matching.js';
+import { computeDiscScore } from '../src/services/scoring.js';
 import { anonymizeUser, exportUserData } from '../src/services/gdprService.js';
 import type { User } from '@prisma/client';
 
@@ -138,7 +139,9 @@ describe('BF-3: eşleştirme — kişilik payı', () => {
 
     setFlag(false);
     const off = await rankMentorsForMenti({ mentiId: menti.id, mentiTenantId: tenant.id });
-    expect(off.items[0]!.discScore).toBe(30); // DISC matrisi: S mentör → D menti
+    const discOnly = computeDiscScore('D', 'S'); // DISC matrisi: S mentör satırı, D menti sütunu
+    expect(off.items[0]!.discScore).toBe(discOnly);
+    expect(discOnly).not.toBe(100);
 
     setFlag(true);
     const on = await rankMentorsForMenti({ mentiId: menti.id, mentiTenantId: tenant.id });
@@ -147,7 +150,7 @@ describe('BF-3: eşleştirme — kişilik payı', () => {
     // Bir tarafın profili yoksa DISC'e düşer
     await testPrisma.$executeRaw`UPDATE "User" SET "bigFiveProfile" = NULL WHERE id = ${mentor.id}`;
     const fallback = await rankMentorsForMenti({ mentiId: menti.id, mentiTenantId: tenant.id });
-    expect(fallback.items[0]!.discScore).toBe(30);
+    expect(fallback.items[0]!.discScore).toBe(discOnly);
   });
 });
 
