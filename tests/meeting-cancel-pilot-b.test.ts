@@ -36,9 +36,9 @@ function tokenFor(u: Pick<User, 'id' | 'tenantId' | 'role' | 'fullName'>): strin
 const HOUR = 3600_000;
 const fromNow = (ms: number) => new Date(Date.now() + ms);
 
-/** Arka planda (void) giden e-posta çağrısının bitmesini bekler. */
+/** Arka planda (void) giden e-posta işinin (DB okuması + gönderim) fırsat bulmasını bekler. */
 async function flushAsync() {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setTimeout(r, 300));
 }
 
 describe('PILOT-B — görüşme iptal / onay bildirimi / süresi geçen talep', () => {
@@ -83,8 +83,7 @@ describe('PILOT-B — görüşme iptal / onay bildirimi / süresi geçen talep',
     expect(after?.status).toBe('CANCELLED');
     expect(after?.notes).toBe('İptal (menti): Hastalandım');
 
-    await flushAsync();
-    expect(mocks.sendMeetingCancelledEmail).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(mocks.sendMeetingCancelledEmail).toHaveBeenCalledTimes(1));
     const args = mocks.sendMeetingCancelledEmail.mock.calls[0]![0] as Record<string, unknown>;
     expect(args.toEmail).toBe(mentor.email);
     expect(args.cancelledByName).toBe(menti.fullName);
@@ -94,8 +93,7 @@ describe('PILOT-B — görüşme iptal / onay bildirimi / süresi geçen talep',
   it('mentör onaylı görüşmeyi iptal eder → mentiye e-posta', async () => {
     const m = await meeting('SCHEDULED');
     await http.post(`/api/meetings/${m.id}/cancel`).set(tenantHeaders(tenantId, tokenFor(mentor))).send({}).expect(200);
-    await flushAsync();
-    expect(mocks.sendMeetingCancelledEmail).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(mocks.sendMeetingCancelledEmail).toHaveBeenCalledTimes(1));
     expect((mocks.sendMeetingCancelledEmail.mock.calls[0]![0] as { toEmail: string }).toEmail).toBe(menti.email);
   });
 
@@ -108,7 +106,7 @@ describe('PILOT-B — görüşme iptal / onay bildirimi / süresi geçen talep',
   it('idempotent: zaten iptal edilmiş görüşme 200, e-posta tekrar gitmez, not değişmez', async () => {
     const m = await meeting('SCHEDULED');
     await http.post(`/api/meetings/${m.id}/cancel`).set(tenantHeaders(tenantId, tokenFor(menti))).send({ reason: 'ilk' }).expect(200);
-    await flushAsync();
+    await vi.waitFor(() => expect(mocks.sendMeetingCancelledEmail).toHaveBeenCalledTimes(1));
     const res = await http.post(`/api/meetings/${m.id}/cancel`).set(tenantHeaders(tenantId, tokenFor(menti))).send({ reason: 'ikinci' }).expect(200);
     expect(res.body.alreadyCancelled).toBe(true);
     await flushAsync();
@@ -182,8 +180,7 @@ describe('PILOT-B — görüşme iptal / onay bildirimi / süresi geçen talep',
     const m = await meeting('PENDING');
     await http.post(`/api/meetings/${m.id}/approve`).set(tenantHeaders(tenantId, tokenFor(mentor)))
       .send({ locationUrl: 'https://meet.example.com/abc' }).expect(200);
-    await flushAsync();
-    expect(mocks.sendMeetingApprovalEmail).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(mocks.sendMeetingApprovalEmail).toHaveBeenCalledTimes(1));
     const args = mocks.sendMeetingApprovalEmail.mock.calls[0]![0] as Record<string, unknown>;
     expect(args).toMatchObject({ toEmail: menti.email, mentiName: menti.fullName, mentorName: mentor.fullName });
   });
