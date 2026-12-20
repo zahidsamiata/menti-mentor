@@ -8,6 +8,7 @@ import {
   BIG_FIVE_TOTAL,
   buildProgress,
   computeBigFiveProfile,
+  findCoreCompletedAt,
   findNextScenario,
   parseBigFiveProfile,
   toPublicScenario,
@@ -109,5 +110,21 @@ describe('BF-3 · istemciye giden senaryo', () => {
     const pub = toPublicScenario(BIG_FIVE_CORE[0]!);
     expect(Object.keys(pub).sort()).toEqual(['code', 'options', 'scenario', 'tier']);
     for (const o of pub.options) expect(Object.keys(o).sort()).toEqual(['key', 'label']);
+  });
+});
+
+describe('SADE · çekirdeğin bittiği an (ilk gün günlük senaryo gösterilmez)', () => {
+  const at = (iso: string) => new Date(iso);
+  it('çekirdek eksikse null', () => {
+    const partial = BIG_FIVE_CORE.slice(0, BIG_FIVE_CORE_TOTAL - 1).map((s) => ({ scenarioCode: s.code, createdAt: at('2026-12-20T10:00:00Z') }));
+    expect(findCoreCompletedAt(partial)).toBeNull();
+  });
+
+  it('çekirdek tamamsa son ÇEKİRDEK cevabının zamanı (havuz cevapları sayılmaz)', () => {
+    const answers = [
+      ...BIG_FIVE_CORE.map((s, i) => ({ scenarioCode: s.code, createdAt: at(`2026-12-20T10:0${i}:00Z`) })),
+      { scenarioCode: 'BF_P01', createdAt: at('2026-12-22T09:00:00Z') },
+    ];
+    expect(findCoreCompletedAt(answers)?.toISOString()).toBe(`2026-12-20T10:0${BIG_FIVE_CORE_TOTAL - 1}:00.000Z`);
   });
 });

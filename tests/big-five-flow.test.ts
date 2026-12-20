@@ -79,6 +79,7 @@ describe('BF-3: /api/personality uçları', () => {
     expect(res.body.enabled).toBe(true);
     expect(res.body.progress).toMatchObject({ answered: 0, coreComplete: false, completionPercent: 0 });
     expect(res.body.next.code).toBe('BF_CORE_1');
+    expect(res.body.coreCompletedAt).toBeNull();
     expect(res.body.next.options[0]).not.toHaveProperty('weights');
     expect(res.body.next.options[0]).not.toHaveProperty('tag');
   });
@@ -116,6 +117,9 @@ describe('BF-3: /api/personality uçları', () => {
     }
     expect(last!.body.progress).toMatchObject({ answered: 5, coreComplete: true, completionPercent: 13 });
     expect(last!.body.next.code).toBe('BF_P01');
+    // SADE: çekirdeğin bittiği an döner (ön yüz ilk gün "günün senaryosu"nu göstermez).
+    expect(typeof last!.body.coreCompletedAt).toBe('string');
+    expect(Number.isNaN(Date.parse(last!.body.coreCompletedAt))).toBe(false);
     expect(JSON.stringify(last!.body)).not.toMatch(/"[ocean]":/);
     const u = await testPrisma.user.findUnique({ where: { id: menti.id }, select: { bigFiveProfile: true } });
     expect(u!.bigFiveProfile).toMatchObject({ answered: 5 });
