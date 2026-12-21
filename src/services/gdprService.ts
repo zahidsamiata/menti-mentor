@@ -155,6 +155,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
         avatarUrl: null,          // PII: profil fotoğrafı bağlantısı (fiziksel dosya aşağıda silinir)
         linkedinUrl: null,        // PII: sosyal medya (doğrudan tanımlayıcı)
         instagramUrl: null,       // PII: sosyal medya (doğrudan tanımlayıcı)
+        websiteUrl: null,         // KARAR-2 A — PII: kişisel site/portfolyo (doğrudan tanımlayıcı olabilir)
         isActive: false,      // Hesabı pasife al
         // GV-08 (güvenlik konseyi §2.B.2): daha önce atlanan 4 alandan 2'si — password ve
         // rejectionReason KARAR-39'dan BAĞIMSIZ, tartışmasız birer PII/kimlik-bilgisi bug'ıydı.
@@ -298,7 +299,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     'fullName', 'email', 'bioSummary', 'expertiseDetails', 'targetAudience',
     'volunteerHistory', 'pastProjects', 'education', 'selfProfile',
     'discVector', 'discType', 'temperamentJson', 'discResultCard', 'enneagramWing',
-    'avatarUrl', 'avatarFile', 'linkedinUrl', 'instagramUrl', 'password', 'rejectionReason',
+    'avatarUrl', 'avatarFile', 'linkedinUrl', 'instagramUrl', 'websiteUrl', 'password', 'rejectionReason',
     'userResponses', 'sessions', 'productSurveyResponses', 'bigFiveProfile', 'bigFiveResponses',
     'userProfile.schools', 'userProfile.companies', 'userProfile.communities',
     'userProfile.disc', 'userProfile.ocean', 'userProfile.archetype',

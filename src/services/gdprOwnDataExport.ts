@@ -53,7 +53,7 @@ export const EXPORT_PROFILE_SELECT = {
   rematchPriority: true, rematchCount: true, needsOrientation: true,
   approvalStatus: true, approvedAt: true, rejectedAt: true,
   kvkkConsentAt: true, mentorVisibilityEnabled: true,
-  avatarUrl: true, linkedinUrl: true, instagramUrl: true,
+  avatarUrl: true, linkedinUrl: true, instagramUrl: true, websiteUrl: true,
   createdAt: true, updatedAt: true,
 } as const satisfies Prisma.UserSelect;
 
