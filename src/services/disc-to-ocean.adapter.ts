@@ -3,9 +3,9 @@ import {
   type DiscAxisValues,
   type OceanKey,
   type OceanVector,
-  ARCHETYPE_THRESHOLDS,
   DISC_TO_OCEAN_WEIGHTS,
 } from './scoring.config.js';
+import { classifyArchetype } from './archetypeClassifier.js';
 
 const clamp = (x: number): number => Math.max(0, Math.min(100, x));
 
@@ -16,8 +16,8 @@ const clamp = (x: number): number => Math.max(0, Math.min(100, x));
  * ölçeğine göre tasarlanmıştır (`50 + (50*raw)/100` formülü). İkisi arasındaki tek geçiş
  * noktası budur — PS-A1 (KARAR-10) ÖNCESİ bu dönüşüm YOKTU: 0-1 değerler doğrudan
  * `discToOcean`'a geçiyordu, `raw` neredeyse hep [-0.5,0.6] aralığında kalıyor, ocean çıktısı
- * [49.75,50.30]'a sıkışıyor ve `ARCHETYPE_THRESHOLDS` (60/55/45) hiçbir zaman aşılamıyordu →
- * `deriveArchetype` her zaman varsayılan M1/m1'e düşüyordu.
+ * [49.75,50.30]'a sıkışıyor ve o zamanki 60/55/45 eşikleri hiçbir zaman aşılamıyordu →
+ * `deriveArchetype` her zaman varsayılan M1/m1'e düşüyordu (eşikler PN-06'da kaldırıldı).
  */
 export function toOceanScale(disc: { D: number; I: number; S: number; C: number }): DiscAxisValues {
   return { d: disc.D * 100, i: disc.I * 100, s: disc.S * 100, c: disc.C * 100 };
@@ -38,22 +38,14 @@ export function discToOcean(disc: DiscAxisValues): OceanVector {
   };
 }
 
+/**
+ * PN-06 (KARAR-63 A): ana arketip kodu. Eski 45/55/60 eşikleri ve "eşik aşılmazsa varsayılan
+ * M1/m1" kuralı kaldırıldı — sınıflandırma `archetypeClassifier.ts`'te (prototip benzerliği).
+ * İmza değişmedi: çağıranlar (`computeAndStoreProfile`) yalnız ana kodu yazar; yakın tip ve
+ * "şimdilik" bayrağı okunurken hesaplanır (saklanmaz → migration yok).
+ */
 export function deriveArchetype(ocean: OceanVector, role: UserRole): string {
-  const { HIGH, MID, LOW } = ARCHETYPE_THRESHOLDS;
-
-  if (role === 'MENTOR') {
-    if (ocean.c > HIGH && ocean.o > HIGH) return 'M1';
-    if (ocean.o > HIGH && ocean.e > HIGH) return 'M2';
-    if (ocean.c > HIGH && ocean.a < LOW)  return 'M4';
-    if (ocean.a > HIGH)                   return 'M3';
-    return 'M1';
-  }
-
-  if (ocean.a > MID  && ocean.n > MID)  return 'm3';
-  if (ocean.e > HIGH && ocean.a < LOW)  return 'm4';
-  if (ocean.o > HIGH && ocean.c < LOW)  return 'm2';
-  if (ocean.c > HIGH && ocean.o < MID)  return 'm1';
-  return 'm1';
+  return classifyArchetype(ocean, role).primary;
 }
 
 export function mergeWithSjt(

@@ -2,7 +2,7 @@
  * F-24 (G4-08) — Platform tek-kullanıcı drill-down: GET /api/platform/tenants/:id/users/:userId
  *
  * Kapsam: platform admin bir kurumun ÜYE listesinde zaten gördüğü alan kümesiyle (fullName,
- * role, isActive, joinedAt, emailMasked, discType, certificationStatus, isCertified,
+ * role, isActive, joinedAt, emailMasked, certificationStatus, isCertified (kişilik tipi YOK — KARAR-86 A),
  * learningJourneyCompletedAt, hasKvkkConsent) tek bir kullanıcının detayına iniyor. Yeni PII
  * kategorisi YOK — bkz. `platformTenantController.ts` getTenantUserDetail üst yorumu.
  *
@@ -56,7 +56,6 @@ describe('F-24: GET /api/platform/tenants/:id/users/:userId', () => {
       fullName: mentor.fullName,
       role: 'MENTOR',
       isActive: true,
-      discType: 'D',
       certificationStatus: 'NOT_STARTED',
       isCertified: false,
       learningJourneyCompletedAt: null,
@@ -65,6 +64,8 @@ describe('F-24: GET /api/platform/tenants/:id/users/:userId', () => {
     expect(res.body.emailMasked).not.toBe(mentor.email);
     expect(res.body.emailMasked).toMatch(/^.\*\*\*@/);
     expect(res.body.joinedAt).toBeDefined();
+    // KARAR-86 A: platform yöneticisi kişi bazında kişilik tipini görmez.
+    expect(res.body).not.toHaveProperty('discType');
 
     // Ham PII / kimlik bilgisi ASLA sızmaz.
     const raw = JSON.stringify(res.body);

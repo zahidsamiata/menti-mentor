@@ -10,8 +10,10 @@
  * kişi bazlı puan bu servisten hiçbir zaman dönmez.
  */
 
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
+import { CONFIRMED_HELD_WHERE } from './meetingConfirmation.js';
+import { config } from '../config.js';
 import { applyKAnonymity, K_ANONYMITY_THRESHOLD } from './mask.js';
 import { buildCheckInSuccessRate, CHECKIN_METRICS_CONFIG, type CheckInSuccessRate } from './checkInMetrics.js';
 import type { CsvCell } from './csv.js';
@@ -43,9 +45,13 @@ export interface KpiCompletionRate {
 export interface KpiCompletion {
   /** "Kaydını tamamlayan üye": onaylı (approvalStatus APPROVED) aktif katılımcı / aktif katılımcı. */
   registration: KpiCompletionRate;
-  /** DISC değerlendirmesini bitiren (discType dolu) aktif katılımcı / aktif katılımcı. */
-  disc: KpiCompletionRate;
-  /** Kurumda COMPLETED durumundaki görüşme sayısı (kişi değil olay sayımı — aktif eşleşme gibi gizlenmez). */
+  /**
+   * Kişilik testini bitiren aktif katılımcı / aktif katılımcı. Big Five açıkken (varsayılan,
+   * KARAR-58 A): Big Five profili yazılmış (5 çekirdek senaryo bitmiş) kişi. Kapalıyken eski
+   * ölçüt: DISC baskın tipi (discType) dolu.
+   */
+  personality: KpiCompletionRate;
+  /** Kurumda teyitli yapılmış görüşme sayısı (COMPLETED + en az bir değerlendirme; kişi değil olay sayımı — aktif eşleşme gibi gizlenmez). */
   completedMeetings: number;
   /** Ekran "en az N kişi" metnini sabitten kurabilsin diye. */
   minGroupSize: number;
@@ -54,7 +60,7 @@ export interface KpiCompletion {
 /**
  * Tamamlama oranlarının paydası: kurumdaki aktif MENTOR/MENTI üyelikleri (kurum-içi rol,
  * TenantMembership.role — CLAUDE.md "Veri Modeli"). Yönetici üyelikleri katılımcı değildir:
- * DISC ve kayıt akışını yaşamaz, paydaya girerse oranları anlamsız biçimde düşürür/yükseltir.
+ * kişilik testi ve kayıt akışını yaşamaz, paydaya girerse oranları anlamsız biçimde düşürür/yükseltir.
  */
 const COMPLETION_PARTICIPANT_ROLES = ['MENTOR', 'MENTI'] as const;
 
@@ -101,7 +107,7 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     activeJobListings,
     participants,
     approvedParticipants,
-    discCompletedParticipants,
+    personalityCompletedParticipants,
     completedMeetings,
     checkInTotal,
     checkInPositive,
@@ -154,13 +160,14 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     prisma.tenantMembership.count({ where: participantWhere(tenantId) }),
     // "Kaydını tamamlayan" = onaylı aktif (retentionMetrics.service.ts arz-talep sayımıyla aynı ölçüt).
     prisma.tenantMembership.count({ where: participantWhere(tenantId, { approvalStatus: 'APPROVED' }) }),
-    // DISC tamamlama = baskın tip yazılmış (discType dolu): DISC'i bitiren her yol (onboardingController
-    // submitDisc, adaptiveTestEngine, temperamentController) yazar; platform kurum analizi de aynı ölçüt.
-    // `discAssessmentCompletedAt` KULLANILMAZ: yalnız onay bekleyen (PENDING) kullanıcıda, yönetici
-    // bildirimi için dolar (questionController) — davetle onaylı gelen kullanıcıda hiç dolmaz.
-    prisma.tenantMembership.count({ where: participantWhere(tenantId, { discType: { not: null } }) }),
-    // Tamamlanan görüşme — kurum kapsamlı (görüşmenin kendi tenantId'si).
-    prisma.meeting.count({ where: { tenantId, status: 'COMPLETED' } }),
+    // Kişilik testi tamamlama (PN-19): Big Five açıkken Big Five profili yazılmış kişi (profil yalnız
+    // 5 çekirdek bitince yazılır — bigFiveProfileService). Kapalıyken eski ölçüt: baskın DISC tipi
+    // (discType dolu). `discAssessmentCompletedAt` KULLANILMAZ: yalnız onay bekleyen (PENDING)
+    // kullanıcıda, yönetici bildirimi için dolar — davetle onaylı gelen kullanıcıda hiç dolmaz.
+    prisma.tenantMembership.count({ where: participantWhere(tenantId, personalityCompletedFilter()) }),
+    // Tamamlanan görüşme — kurum kapsamlı (görüşmenin kendi tenantId'si). Yalnız TEYİTLİ yapılmış
+    // görüşme sayılır (meetingConfirmation.ts): kimsenin "yapıldı" demediği COMPLETED kayıt sayılmaz.
+    prisma.meeting.count({ where: { tenantId, ...CONFIRMED_HELD_WHERE } }),
     // AJ-38: başarı oranı — görüşme değerlendirmeleri (check-in), kurum kapsamlı.
     prisma.meetingCheckIn.count({ where: { tenantId } }),
     prisma.meetingCheckIn.count({
@@ -196,14 +203,21 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     activeJobListings,
     completion: {
       registration: buildCompletionRate(approvedParticipants, participants),
-      disc: buildCompletionRate(discCompletedParticipants, participants),
+      personality: buildCompletionRate(personalityCompletedParticipants, participants),
       completedMeetings,
       minGroupSize: K_ANONYMITY_THRESHOLD,
     },
   };
 }
 
-/** Kurumdaki aktif katılımcı üyelikleri; `user` koşulu ek süzgeçle (onay, DISC) daraltılabilir. */
+/** "Kişilik testini bitirdi" süzgeci — bayrağa göre Big Five profili ya da eski DISC tipi. */
+function personalityCompletedFilter(): Prisma.UserWhereInput {
+  return config.features.bigFiveTestEnabled
+    ? { NOT: { bigFiveProfile: { equals: Prisma.AnyNull } } }
+    : { discType: { not: null } };
+}
+
+/** Kurumdaki aktif katılımcı üyelikleri; `user` koşulu ek süzgeçle (onay, kişilik testi) daraltılabilir. */
 function participantWhere(tenantId: string, userFilter: Prisma.UserWhereInput = {}): Prisma.TenantMembershipWhereInput {
   return {
     tenantId,
@@ -223,7 +237,7 @@ const SUPPRESSED_NOTE =
 const SUPPRESSED_GROUP_NOTE =
   `Gizlilik için hem grupta hem tamamlayanlarda en az ${K_ANONYMITY_THRESHOLD} kişi gerekir; kişilerin durumu tek tek okunamasın diye gösterilmiyor.`;
 const REGISTRATION_DEFINITION = 'Aktif mentör ve mentilerden hesabı onaylanmış olanlar (onay kullanıcı düzeyindedir — kuruma özel değildir).';
-const DISC_DEFINITION = 'Aktif mentör ve mentilerden DISC değerlendirmesini bitirenler.';
+const PERSONALITY_DEFINITION = 'Aktif mentör ve mentilerden kişilik testini bitirenler (Big Five: ilk 5 senaryo).';
 
 export const KPI_CSV_HEADER = ['Bölüm', 'Metrik', 'Değer', 'Açıklama'] as const;
 
@@ -294,7 +308,7 @@ export function buildKpiReportRows(stats: KpiStats, meta: KpiReportMeta): CsvCel
     }
   };
   addRate('Kaydını tamamlayan üye (%)', stats.completion.registration, REGISTRATION_DEFINITION);
-  addRate('DISC tamamlama (%)', stats.completion.disc, DISC_DEFINITION);
+  addRate('Kişilik testi tamamlama (%)', stats.completion.personality, PERSONALITY_DEFINITION);
   add('Tamamlama', 'Tamamlanan görüşme', stats.completion.completedMeetings);
   return rows;
 }

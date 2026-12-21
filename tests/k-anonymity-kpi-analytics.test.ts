@@ -3,12 +3,13 @@
  * Eşiğin (3) altındaki grup/örnek yanıta girmez: küçük kurumda tek kişinin DISC tipi ya da
  * tek bir geri bildirim puanı okunamaz. Eşik ve üstü normal görünür.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { agent, tenantHeaders, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant, createMentor, createMenti, createAdminUser } from './helpers/factories.js';
 import { signToken, PLATFORM_AUDIENCE } from '../src/middleware/jwtAuth.js';
 import { Prisma, type User } from '@prisma/client';
+import { config } from '../src/config.js';
 
 function tokenFor(u: Pick<User, 'id' | 'tenantId' | 'role' | 'fullName'>): string {
   return signToken({ sub: u.id, tenantId: u.tenantId, role: u.role, fullName: u.fullName });
@@ -21,9 +22,14 @@ function platformCookie(): string {
   return `platform_token=${encodeURIComponent(token)}`;
 }
 
+// Bu iki blok eski DISC ölçümünü (Big Five KAPALI) doğrular; Big Five davranışı en alttaki blokta.
+const ORIGINAL_FLAG = config.features.bigFiveTestEnabled;
+const setBigFive = (on: boolean) => { (config.features as { bigFiveTestEnabled: boolean }).bigFiveTestEnabled = on; };
+
 describe('V-05: platform kurum analizi — DISC dağılımı', () => {
   let http: TestAgent;
-  beforeEach(async () => { await cleanDb(); http = agent(); });
+  beforeEach(async () => { await cleanDb(); http = agent(); setBigFive(false); });
+  afterEach(() => setBigFive(ORIGINAL_FLAG));
 
   it('negatif: 3 kişiden az DISC grubu listede yok, toplam yalnız görünen gruplardan', async () => {
     const tenant = await createTenant();
@@ -41,7 +47,8 @@ describe('V-05: platform kurum analizi — DISC dağılımı', () => {
 
 describe('AJ-79: platform kurum analizi — varsayılana düşen profil oranı', () => {
   let http: TestAgent;
-  beforeEach(async () => { await cleanDb(); http = agent(); });
+  beforeEach(async () => { await cleanDb(); http = agent(); setBigFive(false); });
+  afterEach(() => setBigFive(ORIGINAL_FLAG));
 
   const VECTOR = { D: 0.4, I: 0.3, S: 0.2, C: 0.1, confidence: 0.8 };
 
@@ -144,5 +151,29 @@ describe('V-05: yönetici KPI — dönem NPS ortalaması', () => {
     await addPhase3Log(3);
     const res = await http.get('/api/admin/kpi').set(tenantHeaders(tenantId, tokenFor(admin))).expect(200);
     expect(res.body.stats.feedback.avgNpsByPhase.phase3).toEqual({ avgNps: 6, sampleSize: 3 });
+  });
+});
+
+describe('PN-19: platform kurum analizi — Big Five AÇIK', () => {
+  let http: TestAgent;
+  beforeEach(async () => { await cleanDb(); http = agent(); setBigFive(true); });
+  afterEach(() => setBigFive(ORIGINAL_FLAG));
+
+  it('DISC dağılımı dönmez; "profili olmayan" = Big Five profili olmayan üye; ham profil dönmez', async () => {
+    const tenant = await createTenant();
+    for (let i = 0; i < 3; i++) {
+      const u = await createMenti(tenant.id, { discType: 'D' });
+      await testPrisma.user.update({ where: { id: u.id }, data: { bigFiveProfile: { o: 61, c: 52, e: 50, a: 47, n: 44, answered: 5 } } });
+    }
+    await createMenti(tenant.id, { discType: 'D' }); // eski DISC, Big Five çözmemiş
+    await createMenti(tenant.id); // hiç çözmemiş
+
+    const res = await http.get(`/api/platform/tenants/${tenant.id}/analytics`).set('Cookie', platformCookie()).expect(200);
+
+    expect(res.body.personalityModel).toBe('BIG_FIVE');
+    expect(res.body.discDistribution).toEqual([]);
+    expect(res.body.totalWithDisc).toBe(0);
+    expect(res.body.defaultProfile).toMatchObject({ withoutVector: 2, activeMembers: 5, ratePercent: 40 });
+    expect(JSON.stringify(res.body)).not.toContain('"o":61');
   });
 });

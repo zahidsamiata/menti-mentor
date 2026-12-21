@@ -1,6 +1,6 @@
 import type { DiscType } from '@prisma/client';
 import { prisma } from '../db.js';
-import { computeTotalScore, computeMentorQualityMultiplier, parseDiscVector } from './scoring.js';
+import { computeTotalScore, computeMentorQualityMultiplier, parseDiscVector, type ScoreBreakdown } from './scoring.js';
 import { parseBigFiveProfile } from './bigFiveProfileService.js';
 import { config } from '../config.js';
 import { getAlgorithmWeights } from './algorithmTuner.js';
@@ -40,6 +40,16 @@ export function buildEligibleTenantIds(
   ];
 }
 
+/**
+ * TT-01: kullanıcıya "İletişim tarzları uyumlu" demek için kişilik verisi iki tarafta da olmalı.
+ * Big Five açıkken herkes yeni testi çözer (KARAR-58 A) → yalnız iki tarafta Big Five profili
+ * varsa; kapalıyken eski DISC verisi iki tarafta varsa. Nötr 50 (veri yok) uyum sayılmaz.
+ */
+export function personalityKnownFor(b: Pick<ScoreBreakdown, 'personalitySource' | 'personalityKnown'>): boolean {
+  if (config.features.bigFiveTestEnabled) return b.personalitySource === 'BIG_FIVE';
+  return b.personalityKnown;
+}
+
 export type RankedMenti = {
   mentiId: string;
   mentiName: string;
@@ -48,6 +58,8 @@ export type RankedMenti = {
   totalScore: number;
   sectorScore: number;
   discScore: number;
+  /** TT-01: iki tarafın da kişilik sonucu var mı (Big Five açıkken: iki tarafta Big Five profili). İç alan — DTO'ya konmaz. */
+  personalityKnown: boolean;
   confidence: number;      // 0-1 profil bütünlüğü; UI'da gösterilebilir
   qualityMultiplier: number; // Mentorun geri bildirim katsayısı (1.0 = nötr)
   skills: string[];
@@ -332,8 +344,10 @@ function scoreAndFilter(
     // İdari blok kontrolü — her fallback kademesinde uygulanır, atlanamaz
     if (opts.blockedMentiIds?.has(c.id)) continue;
 
-    // Mentor'ın DISC dışlama listesi — mentor panelinden gelen özel filtre
-    if (opts.excludeDiscTypes && opts.excludeDiscTypes.length > 0 && c.discType) {
+    // Mentor'ın DISC dışlama listesi — mentor panelinden gelen özel filtre. PN-19: Big Five açıkken
+    // UYGULANMAZ (filtre ekranda gizli; Big Five mentisinde DISC tipi yok, eski kayıtlı tercih
+    // görünmeyen bir eleme yapmasın). Tercih silinmez — bayrak kapanırsa eski davranış döner.
+    if (!config.features.bigFiveTestEnabled && opts.excludeDiscTypes && opts.excludeDiscTypes.length > 0 && c.discType) {
       if (opts.excludeDiscTypes.includes(c.discType as 'D' | 'I' | 'S' | 'C')) continue;
     }
 
@@ -373,6 +387,7 @@ function scoreAndFilter(
       totalScore,
       sectorScore: breakdown.sectorScore,
       discScore: breakdown.discScore,
+      personalityKnown: personalityKnownFor(breakdown),
       confidence: breakdown.confidence,
       qualityMultiplier: opts.qualityMultiplier ?? 1.0,
       skills: c.skills,
@@ -404,6 +419,8 @@ export type RankedMentor = {
   // discScore İÇ hesaptır — menti response'una (controller DTO'su) KOYULMAZ. Yalnızca
   // "İletişim tarzları uyumlu" gibi jenerik (harfsiz) gerekçe üretmek için kullanılır.
   discScore: number;
+  /** TT-01: iki tarafın da kişilik sonucu var mı — yoksa "İletişim tarzları uyumlu" gösterilmez. */
+  personalityKnown: boolean;
   confidence: number;
   // AN-28 · KARAR-80/M7 + KARAR-32 revizyonu: mentör GERÇEKTEN randevu alınabilir mi?
   // isVisibilityFaded/isProfileFaded ara-sebeplerdir (testte ayrı doğrulanır); menti-facing
@@ -694,6 +711,7 @@ export async function rankMentorsForMenti(args: {
       totalScore:      breakdown.totalScore,
       sectorScore:     breakdown.sectorScore,
       discScore:       breakdown.discScore,
+      personalityKnown: personalityKnownFor(breakdown),
       confidence:      breakdown.confidence,
       isVisibilityFaded,
       isProfileFaded,

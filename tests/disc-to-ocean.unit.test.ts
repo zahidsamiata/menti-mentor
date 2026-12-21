@@ -14,9 +14,13 @@
 
 import { describe, it, expect } from 'vitest';
 import { discToOcean, deriveArchetype, toOceanScale } from '../src/services/disc-to-ocean.adapter.js';
-import { ARCHETYPE_THRESHOLDS, type OceanVector } from '../src/services/scoring.config.js';
+import type { OceanVector } from '../src/services/scoring.config.js';
 
-const { HIGH, MID, LOW } = ARCHETYPE_THRESHOLDS;
+// PS-A1 dönemindeki arketip eşikleri (PN-06 / KARAR-63 A ile koddan KALDIRILDI). Aşağıdaki ölçek
+// testleri hâlâ bu sayılarla "ocean çıktısı geniş aralıkta mı" sorusunu belgeler.
+const HIGH = 60;
+const MID = 55;
+const LOW = 45;
 
 // D+I+S+C toplamı 1.0'a normalize edilmiş dört "saf boyut" vektörü —
 // discVectorService.recalcDiscVector'ın üretebileceği gerçekçi uç noktalar.
@@ -104,32 +108,24 @@ describe('DÜZELTME — toOceanScale UYGULANDIKTAN sonra discToOcean eşikleri g
   });
 });
 
-describe('deriveArchetype — MENTOR dallarının HER BİRİ tetiklenebilir (elle kurulmuş ocean vektörleri)', () => {
-  // Sıra if-chain sırasıyla BİREBİR eşleşir (scoring.config.ts ARCHETYPE_THRESHOLDS: HIGH=60, MID=55, LOW=45).
-  // Her vektör yalnız hedeflenen dalı tetikleyecek şekilde kurulmuştur (önceki dallar kasıtlı false).
-  const cases: Array<{ name: string; ocean: OceanVector; expected: string }> = [
-    { name: 'M1 — c>60 && o>60', ocean: { o: 70, c: 70, e: 50, a: 50, n: 50 }, expected: 'M1' },
-    { name: 'M2 — o>60 && e>60 (c değil)', ocean: { o: 70, c: 50, e: 70, a: 50, n: 50 }, expected: 'M2' },
-    { name: 'M4 — c>60 && a<45 (o değil)', ocean: { o: 50, c: 70, e: 50, a: 30, n: 50 }, expected: 'M4' },
-    { name: 'M3 — a>60 (diğerleri değil)', ocean: { o: 50, c: 50, e: 50, a: 70, n: 50 }, expected: 'M3' },
-    { name: 'varsayılan — hiçbir koşul tutmuyor', ocean: { o: 50, c: 50, e: 50, a: 50, n: 50 }, expected: 'M1' },
+describe('deriveArchetype — PN-06: her prototip kendi kodunu seçer, varsayılana düşme yok', () => {
+  const mentorCases: Array<{ name: string; ocean: OceanVector; expected: string }> = [
+    { name: 'M1 Mimar — yüksek c + o', ocean: { o: 70, c: 70, e: 50, a: 50, n: 50 }, expected: 'M1' },
+    { name: 'M2 Ayna — yüksek o + e', ocean: { o: 70, c: 50, e: 70, a: 50, n: 50 }, expected: 'M2' },
+    { name: 'M4 Pusula — yüksek c, düşük a', ocean: { o: 50, c: 70, e: 50, a: 30, n: 50 }, expected: 'M4' },
+    { name: 'M3 Liman — yüksek a', ocean: { o: 50, c: 50, e: 50, a: 70, n: 50 }, expected: 'M3' },
   ];
-
-  it.each(cases)('$name → $expected', ({ ocean, expected }) => {
+  it.each(mentorCases)('MENTOR $name → $expected', ({ ocean, expected }) => {
     expect(deriveArchetype(ocean, 'MENTOR')).toBe(expected);
   });
-});
 
-describe('deriveArchetype — MENTİ dallarının HER BİRİ tetiklenebilir (elle kurulmuş ocean vektörleri)', () => {
-  const cases: Array<{ name: string; ocean: OceanVector; expected: string }> = [
-    { name: 'm3 — a>55 && n>55', ocean: { o: 50, c: 50, e: 50, a: 70, n: 70 }, expected: 'm3' },
-    { name: 'm4 — e>60 && a<45 (m3 değil)', ocean: { o: 50, c: 50, e: 70, a: 30, n: 50 }, expected: 'm4' },
-    { name: 'm2 — o>60 && c<45 (m3/m4 değil)', ocean: { o: 70, c: 30, e: 50, a: 50, n: 50 }, expected: 'm2' },
-    { name: 'm1 — c>60 && o<55 (m2/m3/m4 değil)', ocean: { o: 40, c: 70, e: 50, a: 50, n: 50 }, expected: 'm1' },
-    { name: 'varsayılan — hiçbir koşul tutmuyor', ocean: { o: 50, c: 50, e: 50, a: 50, n: 50 }, expected: 'm1' },
+  const mentiCases: Array<{ name: string; ocean: OceanVector; expected: string }> = [
+    { name: 'm3 Denge Arayan — a + n', ocean: { o: 50, c: 50, e: 50, a: 70, n: 70 }, expected: 'm3' },
+    { name: 'm4 Yola Çıkan — yüksek e, düşük a', ocean: { o: 50, c: 50, e: 70, a: 30, n: 50 }, expected: 'm4' },
+    { name: 'm2 Merak Eden — yüksek o, düşük c', ocean: { o: 70, c: 30, e: 50, a: 50, n: 50 }, expected: 'm2' },
+    { name: 'm1 Rotacı — yüksek c, düşük o', ocean: { o: 40, c: 70, e: 50, a: 50, n: 50 }, expected: 'm1' },
   ];
-
-  it.each(cases)('$name → $expected', ({ ocean, expected }) => {
+  it.each(mentiCases)('MENTI $name → $expected', ({ ocean, expected }) => {
     expect(deriveArchetype(ocean, 'MENTI')).toBe(expected);
   });
 });
@@ -139,7 +135,6 @@ describe('Negatif — eski hata (her zaman M1/m1) bir daha mümkün değil', () 
     const results = PURE_VECTORS.map(({ vec }) =>
       deriveArchetype(discToOcean(toOceanScale(vec)), 'MENTOR'),
     );
-    // PS-A1 öncesi hata: hepsi her zaman 'M1' idi (ocean hiçbir eşiği aşamıyordu).
     expect(results.some((r) => r !== 'M1')).toBe(true);
   });
 
@@ -147,7 +142,6 @@ describe('Negatif — eski hata (her zaman M1/m1) bir daha mümkün değil', () 
     const results = PURE_VECTORS.map(({ vec }) =>
       deriveArchetype(discToOcean(toOceanScale(vec)), 'MENTI'),
     );
-    // PS-A1 öncesi hata: hepsi her zaman 'm1' idi.
     expect(results.some((r) => r !== 'm1')).toBe(true);
   });
 });

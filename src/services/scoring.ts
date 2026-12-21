@@ -8,6 +8,11 @@ export type ScoreBreakdown = {
   confidence: number;    // 0-1: profil bütünlüğü (vektör varsa), 1=tam, 0.5=kısmi
   /** BF-3: kişilik bileşeninin kaynağı — iki tarafta Big Five profili yoksa her zaman 'DISC'. */
   personalitySource: 'DISC' | 'BIG_FIVE';
+  /**
+   * TT-01: kişilik bileşeni GERÇEK veriden mi geldi? Bir tarafın sonucu yoksa skor nötr 50'ye
+   * düşer; bu "uyumlu" demek değildir — kullanıcıya uyum gerekçesi yalnız true iken gösterilir.
+   */
+  personalityKnown: boolean;
 };
 
 // Kesirli DISC vektörü: progressive profiling'den türetilir.
@@ -179,7 +184,12 @@ export function computeTotalScore(args: {
   const base = sectorScore * sectorWeight + discScore * discWeight;
   const totalScore = Math.min(100, Math.round(base * (args.qualityMultiplier ?? 1.0) * 10) / 10);
   const confidence = args.mentiVector?.confidence ?? (args.mentiDisc ? 1 : 0.5);
-  return { sectorScore, discScore, totalScore, confidence, personalitySource: useBigFive ? 'BIG_FIVE' : 'DISC' };
+  const discKnown = Boolean(args.mentorDisc && (args.mentiDisc || (args.mentiVector && args.mentiVector.confidence > 0)));
+  return {
+    sectorScore, discScore, totalScore, confidence,
+    personalitySource: useBigFive ? 'BIG_FIVE' : 'DISC',
+    personalityKnown: useBigFive || discKnown,
+  };
 }
 
 // ─── Mentor kalite katsayısı (feedback döngüsü) ──────────────────────────────

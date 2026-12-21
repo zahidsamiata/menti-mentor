@@ -32,7 +32,8 @@ export const DISC_TO_OCEAN_WEIGHTS: Record<OceanKey, DiscAxisValues> = {
   n: { d: -0.2, i: -0.1, s: -0.4, c: 0.1  },
 };
 
-export const ARCHETYPE_THRESHOLDS = { HIGH: 60, MID: 55, LOW: 45 } as const;
+// PN-06 (KARAR-63 A): `ARCHETYPE_THRESHOLDS` (45/55/60) kaldırıldı — arketip artık prototip
+// benzerliğiyle atanır (`archetypeClassifier.ts`: `ARCHETYPE_PROTOTYPES` + `ARCHETYPE_CLOSE_GAP`).
 
 export const BLOCKED_PAIRS: Record<string, string[]> = {
   M4: ['m3'],

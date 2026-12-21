@@ -12,10 +12,11 @@ import { trackMatchingFallback } from '../services/matchingFallbackStats.js';
 // KARAR 3: qualityMultiplier kullanıcıya gösterilmez (gizli yorumları dolaylı sızdırır).
 // DISC tipi açıklanmaz; bunun yerine nitel uyum gerekçesi üretilir.
 function buildPublicItem(item: RankedMenti) {
-  const { qualityMultiplier: _hidden, ...rest } = item;
+  const { qualityMultiplier: _hidden, personalityKnown: _known, ...rest } = item;
   const reasons: string[] = [];
   if (item.sectorScore > 0) reasons.push('Ortak sektör ve ilgi alanları');
-  if (item.discScore > 0)   reasons.push('İletişim tarzları uyumlu');
+  // TT-01: bir tarafın kişilik sonucu yoksa skor nötr 50'dir — "uyumlu" denmez.
+  if (item.personalityKnown && item.discScore > 0) reasons.push('İletişim tarzları uyumlu');
   return { ...rest, compatibilityReason: reasons.join(' · ') || 'Genel profil uyumu' };
 }
 
@@ -88,7 +89,8 @@ export async function getRankedMentisForMentor(req: RequestWithTenant, res: Resp
 function buildMentiFacingMentorItem(m: RankedMentor) {
   const reasons: string[] = [];
   if (m.sectorScore > 0) reasons.push('Ortak sektör ve ilgi alanları');
-  if (m.discScore > 0)   reasons.push('İletişim tarzları uyumlu'); // jenerik — DISC harfi/tipi sızmaz
+  // jenerik — DISC harfi/tipi sızmaz; TT-01: iki tarafta kişilik sonucu yoksa (nötr 50) gösterilmez
+  if (m.personalityKnown && m.discScore > 0) reasons.push('İletişim tarzları uyumlu');
   return {
     mentorId:        m.mentorId,
     mentorName:      m.mentorName,
