@@ -38,6 +38,7 @@ import agreementRoutes from './routes/agreementRoutes.js';
 import learningJourneyRoutes from './routes/learningJourneyRoutes.js';
 import learningJourneyAdminRoutes from './routes/learningJourneyAdminRoutes.js';
 import conversationRoutes from './routes/conversationRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
 import surveyRoutes from './routes/surveyRoutes.js';
 import bigFiveRoutes from './routes/bigFiveRoutes.js';
 import type { RequestHandler } from 'express';
@@ -145,6 +146,7 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/scoring', sjtScoringRoutes);
 app.use('/api/agreements', agreementRoutes);
 app.use('/api/conversations', conversationRoutes);
+app.use('/api/notifications', notificationRoutes);
 app.use('/api/learning-journey', learningJourneyRoutes);
 // AN-52 — ürün-içi otomatik geri bildirim anketi (pending soru + cevap/kapatma)
 app.use('/api/surveys', surveyRoutes);

@@ -13,7 +13,8 @@ import { isPairBlocked } from '../services/blockList.js';
 import { isPairBlockedInTenants } from '../services/pairBlockGuard.js';
 import { USER_CONTACT_SELECT, USER_IDENTITY_SELECT } from '../utils/userSelect.js';
 import { activeMemberRoleWhere } from '../services/membership.js';
-import { AUTO_DECLINED_NOTE, buildCancelNote, classifyCancellation, classifyMenteeUpdate } from '../services/meetingNotes.js';
+import { AUTO_DECLINED_NOTE, NOT_HELD_NOTE, buildCancelNote, classifyCancellation, classifyMenteeUpdate } from '../services/meetingNotes.js';
+import { NOT_HELD_REPORT_WINDOW_DAYS, canReportNotHeld, isConfirmationPending } from '../services/meetingConfirmation.js';
 
 // ─── Yardımcılar ─────────────────────────────────────────────────────────────
 
@@ -345,6 +346,8 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
       // olmayan tamamlanmış görüşmeleri saymalı. Yalnız kendi kaydının varlığı okunur (id) —
       // karşı tarafın değerlendirmesi bu yanıttan sızmaz.
       checkIns: { where: { userId: meId ?? '' }, select: { id: true } },
+      // Teyit (PO 2026-12-21): yalnız SAYI okunur — kimin ne yazdığı bu yanıta girmez.
+      _count:   { select: { checkIns: true } },
     },
   });
 
@@ -352,12 +355,23 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
   // menti bu gerekçeyi ASLA görmez. Yalnız görüşmenin mentörü ve ADMIN görür.
   // QA A-02: `cancellationKind` yalnız kategori (ret / otomatik ret / iptal / süre / hesap kapandı) —
   // menti "Gerçekleşmedi" yerine talebinin neden kapandığını görür; gerekçe metni yine dönmez.
-  const items = meetings.map(({ checkIns, ...m }) => {
+  // Teyit: `anyCheckIn` (taraflardan biri değerlendirdi mi) + `confirmationPending` ("Teyit bekliyor")
+  // + `canReportNotHeld` ("Hayır, yapılmadı" düğmesi açık mı). Yalnız boolean — PII yok.
+  const now = new Date();
+  const items = meetings.map(({ checkIns, _count, ...m }) => {
     const myCheckInDone = checkIns.length > 0;
     const cancellationKind = classifyCancellation(m);
+    const confirmation = { status: m.status, checkInCount: _count.checkIns, endsAt: m.endsAt };
+    const flags = {
+      myCheckInDone,
+      cancellationKind,
+      anyCheckIn:          _count.checkIns > 0,
+      confirmationPending: isConfirmationPending(confirmation),
+      canReportNotHeld:    canReportNotHeld(confirmation, now),
+    };
     return isAdmin || m.mentorUserId === meId
-      ? { ...m, myCheckInDone, cancellationKind }
-      : { ...m, notes: null, myCheckInDone, cancellationKind };
+      ? { ...m, ...flags }
+      : { ...m, notes: null, ...flags };
   });
 
   return res.json({ items, total: items.length });
@@ -1213,6 +1227,57 @@ export async function markMeetingNotHappened(req: RequestWithTenant, res: Respon
   });
 
   return res.json({ meeting: updated });
+}
+
+// 4-d) reportMeetingNotHeld — "Görüşme yapıldı mı?" sorusuna "Hayır, yapılmadı" (PO 2026-12-21).
+//
+// markMeetingNotHappened'ın (yalnız mentör, gerekçe metni) TARAF-GENEL ikizi: görüşmenin
+// iki tarafı da bildirebilir — ama yalnız henüz KİMSE değerlendirmediyse (biri değerlendirdiyse
+// görüşme teyitli yapılmıştır → 409) ve bitişten sonra NOT_HELD_REPORT_WINDOW_DAYS gün içinde.
+// Serbest metin alınmaz; sabit NOT_HELD_NOTE yazılır (menti için ret gerekçesi gibi gizli metin yok).
+// Yetki deseni cancelMeeting ile AYNI: kimlik oturumdan, kayıt { id, tenantId, taraf } ile aranır →
+// başka kurumun ya da tarafı olmadığın görüşme 404. İdempotent: zaten "yapılmadı" ise 200.
+export async function reportMeetingNotHeld(req: RequestWithTenant, res: Response) {
+  const ctx = getCtx(req);
+  if (!ctx) return res.status(401).json({ error: 'Kimlik veya tenant bağlamı yok.' });
+  const { userId, tenantId } = ctx;
+
+  const meetingId = req.params['meetingId'] as string;
+  const meeting = await prisma.meeting.findFirst({
+    where:  { id: meetingId, tenantId, OR: [{ mentorUserId: userId }, { mentiUserId: userId }] },
+    select: {
+      id: true, status: true, notes: true, endsAt: true, updatedAt: true,
+      _count: { select: { checkIns: true } },
+    },
+  });
+  if (!meeting) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Görüşme bulunamadı veya yetkiniz yok.' });
+  }
+  if (meeting.status === MeetingStatus.CANCELLED && classifyCancellation(meeting) === 'not_happened') {
+    return res.json({ meeting: { id: meeting.id, status: meeting.status }, alreadyReported: true });
+  }
+  if (meeting.status !== MeetingStatus.COMPLETED) {
+    return res.status(409).json({ error: 'DURUM_UYGUN_DEGIL', message: 'Yalnız saati geçmiş görüşmeler için bildirilebilir.' });
+  }
+  if (meeting._count.checkIns > 0) {
+    return res.status(409).json({ error: 'ZATEN_DEGERLENDIRILDI', message: 'Bu görüşme değerlendirildiği için yapıldı sayılıyor.' });
+  }
+  const windowStart = new Date(Date.now() - NOT_HELD_REPORT_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+  if (meeting.endsAt < windowStart) {
+    return res.status(409).json({ error: 'SURE_DOLDU', message: `Bildirim süresi doldu (${NOT_HELD_REPORT_WINDOW_DAYS} gün).` });
+  }
+
+  // Eşzamanlı check-in yarışı: koşullu güncelle — arada değerlendirme geldiyse dokunma.
+  const { count } = await prisma.meeting.updateMany({
+    where: { id: meeting.id, tenantId, status: MeetingStatus.COMPLETED, checkIns: { none: {} } },
+    data:  { status: MeetingStatus.CANCELLED, notes: NOT_HELD_NOTE },
+  });
+  if (count === 0) {
+    return res.status(409).json({ error: 'DURUM_DEGISTI', message: 'Görüşmenin durumu değişti, lütfen sayfayı yenileyin.' });
+  }
+  void logger.info('AUDIT', 'Görüşme yapılmadı olarak bildirildi', { meetingId: meeting.id, userId, tenantId });
+
+  return res.json({ meeting: { id: meeting.id, status: MeetingStatus.CANCELLED } });
 }
 
 // 4) getActiveMeetings — Kullanıcının aktif + yakın geçmiş görüşmeleri

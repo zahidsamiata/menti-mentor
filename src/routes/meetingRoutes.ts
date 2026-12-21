@@ -16,6 +16,7 @@ import {
   rejectMeetingByMentor,
   cancelMeeting,
   markMeetingNotHappened,
+  reportMeetingNotHeld,
   getMeetingSummary,
 } from '../controllers/meetingController.js';
 import {
@@ -137,6 +138,14 @@ router.post(
   '/:meetingId/mark-not-happened',
   requireRole('MENTOR'),
   markMeetingNotHappened as unknown as RequestHandler,
+);
+
+// POST /:meetingId/not-held → "Görüşme yapıldı mı?" — taraflardan biri "Hayır, yapılmadı" der
+// (COMPLETED + kimse değerlendirmemiş → CANCELLED). Rol kapısı yok: yetki handler'da (cancel ile aynı).
+router.post(
+  '/:meetingId/not-held',
+  requireAuth(),
+  reportMeetingNotHeld as unknown as RequestHandler,
 );
 
 // ─── Görüşme Check-in (kısa zorunlu + derin opsiyonel) ───────────────────────
