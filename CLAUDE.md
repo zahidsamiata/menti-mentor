@@ -83,7 +83,7 @@ All data in this system is classified into two categories. Code must never mix t
 
 | Category | Fields | Rules |
 |---|---|---|
-| **PII (Personal Identifiable Information)** | `fullName`, `email`, `bioSummary`, `expertiseDetails`, `targetAudience`, `volunteerHistory`, `pastProjects`, `education`, `selfProfile`, `discVector`, `discType`, `temperamentJson`, `iceBreaker`, `requestMessage`, `UserProfile.schools`, `UserProfile.companies`, `UserProfile.communities`, `UserProfile.discD/I/S/C`, `UserProfile.oceanO..N`, `UserProfile.archetype` | Never expose in aggregate analytics. Covered by KVKK Art.7 / GDPR Art.17. Subject to anonymization and hard-delete. `schools/companies/communities` re-identify a person (school+company); keep out of KPI/aggregate/export. |
+| **PII (Personal Identifiable Information)** | `fullName`, `email`, `bioSummary`, `expertiseDetails`, `targetAudience`, `volunteerHistory`, `pastProjects`, `education`, `selfProfile`, `discVector`, `discType`, `temperamentJson`, `iceBreaker`, `requestMessage`, `UserProfile.schools`, `UserProfile.companies`, `UserProfile.communities`, `UserProfile.discD/I/S/C`, `UserProfile.oceanO..N`, `UserProfile.archetype`, `PlatformFeedback.message` (PN-12), `User.websiteUrl` (KARAR-2) | Never expose in aggregate analytics. Covered by KVKK Art.7 / GDPR Art.17. Subject to anonymization and hard-delete. `schools/companies/communities` re-identify a person (school+company); keep out of KPI/aggregate/export. |
 | **Analytical (Non-PII)** | `sectorTags`, `role`, `tenantId`, `createdAt`, `npsScore`, `starRating`, `isActive`, `rematchCount`, `expectationCategories`, `timeCommitment`, `mentiNeeds`, `mentorStrengths`, `supportApproach`, `priorityValue`, `UserProfile.skillTags`, `UserProfile.goalTags`, `UserProfile.industryCode`, `UserProfile.yearsExp` | Safe for aggregate reporting. May appear in KPI dashboards. Must NOT be linked to specific user identity in any exported report. `mentiNeeds`/`mentorStrengths`/`supportApproach`/`priorityValue` (üç soru S1/S2/S3): aggregate KPI güvenli AMA §10.3 görünürlük — S1 (`mentiNeeds`) karşı tarafa SEÇİM ekranında GÖSTERİLMEZ, admin'e yalnız k-anonim TOPLU. |
 
 ### Compliance Rules for Claude Code
@@ -107,6 +107,7 @@ All data in this system is classified into two categories. Code must never mix t
 | `MatchingFallbackDailyStat` | Indefinite — not personal data (tenant + day + fallback level counters, no user id; ≤4 rows/tenant/day) | Cascades with tenant (AJ-111) |
 | `ProductSurveyResponse` (AN-52) | Until user anonymized/deleted | `anonymizeUser()` (`deleteMany`, same treatment as `UserResponse`); included in KVKK export (`gdprOwnDataExport.ts`) |
 | `BigFiveResponse` + `User.bigFiveProfile` (BF-3) | Until user anonymized/deleted | `anonymizeUser()` (`deleteMany` + profile set to null, same treatment as `UserResponse`); included in KVKK export (`gdprOwnDataExport.ts`) |
+| `PlatformFeedback` (PN-12) — free-text suggestion/bug report, **PII** (may contain personal data); readable ONLY by platform admin (`GET /api/platform/feedback`, masked sender) | Until user anonymized/deleted | `anonymizeUser()` (`deleteMany`, same treatment as `ProductSurveyResponse`); included in KVKK export (`gdprOwnDataExport.ts` `EXPORT_PLATFORM_FEEDBACK_SELECT`) |
 
 ### Security Invariants
 

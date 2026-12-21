@@ -297,6 +297,23 @@ export function selfServeRegisterRateLimiter(req: Request, res: Response, next: 
   return next();
 }
 
+// ─── PN-12 — genel öneri / hata bildirimi ───────────────────────────────────────
+// Her gönderim tabloya bir satır yazar → kullanıcı başına dakikalık sıkı limit (24 saatlik üst sınır
+// ayrıca servis katmanında: services/platformFeedback.ts). requireAuth SONRASINDA mount edilir.
+/** POST /api/platform-feedback — kullanıcı başına dakikada sınırlı gönderim (varsayılan 3/dk). */
+export function platformFeedbackRateLimiter(req: Request, res: Response, next: NextFunction) {
+  const userId = (req as unknown as { auth?: { userId?: string } }).auth?.userId ?? clientIp(req);
+  const limit = Number(process.env['PLATFORM_FEEDBACK_RATE_RPM'] ?? 3);
+  if (!checkLimit(`platform-feedback:${userId}`, limit)) {
+    return res.status(429).json({
+      error: 'RATE_LIMIT',
+      message: 'Çok sık bildirim gönderdiniz. Lütfen bir dakika sonra tekrar deneyin.',
+      retryAfter: 60,
+    });
+  }
+  return next();
+}
+
 /** Test yardımcısı: in-memory sayaçları sıfırlar (yalnızca testlerde kullanılır). */
 export function resetRateLimiters(): void {
   counters.clear();
