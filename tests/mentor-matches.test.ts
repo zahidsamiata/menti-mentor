@@ -208,8 +208,9 @@ describe('GET /mentis/:mentiId/mentor-matches — menti uyum kartı (KARAR 5 + I
 
   // ─── AJ-66 · Sertifikalı rozeti (KARAR 4) ──────────────────────────────────
   // Menti-facing DTO'nun TAM alan listesi — yeni alan eklenirse bilinçli güncellenmeli (sızıntı bekçisi).
+  // QA A-05: `about` = mentörün mentilere yazdığı tanıtım (yalnız aynı kurum; mentiNeeds değil).
   const MENTI_FACING_KEYS = [
-    'compatibilityReason', 'isBookable', 'isCertified', 'isFaded', 'matchScore',
+    'about', 'compatibilityReason', 'isBookable', 'isCertified', 'isFaded', 'matchScore',
     'mentorAvatarUrl', 'mentorId', 'mentorName', 'sectorTags', 'skills',
   ];
 

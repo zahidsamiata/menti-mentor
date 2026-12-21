@@ -298,6 +298,7 @@ export async function getTenantMeetings(req: Request, res: Response) {
         status: true,
         format: true,
         hasFeedback: true,
+        _count: { select: { checkIns: true } },
         mentor: { select: { id: true, fullName: true } },
         menti: { select: { id: true, fullName: true } },
       },
@@ -306,7 +307,16 @@ export async function getTenantMeetings(req: Request, res: Response) {
 
   await audit('VIEW_TENANT_MEETINGS', tenantId, req, { status: status ?? 'ALL', page });
 
-  return res.json({ total, page, meetings });
+  // S-11 (2026-12-20): pilotta değerlendirme check-in'e yazılır ve Meeting.hasFeedback'i
+  // değiştirmez (yalnız eski /feedback yolu yazar) → liste check-in yapılmış görüşmede de
+  // "Geri bildirim: Yok" diyordu. Yanıttaki alan "eski geri bildirim VEYA en az bir check-in"
+  // olarak türetilir; DB kolonu ve anlamı değişmez. Yanıt şekli aynı (_count dışarı verilmez).
+  const rows = meetings.map(({ _count, hasFeedback, ...m }) => ({
+    ...m,
+    hasFeedback: hasFeedback || _count.checkIns > 0,
+  }));
+
+  return res.json({ total, page, meetings: rows });
 }
 
 // GET /api/platform/tenants/:id/analytics

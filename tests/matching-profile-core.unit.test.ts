@@ -93,6 +93,8 @@ describe('AJ-32 · U-19 — çekirdeği eksik profil satırı', () => {
   beforeEach(() => {
     profilesByUser.clear();
     userFindMany.mockReset();
+    // QA A-05: ilk çağrı aday listesi (mockResolvedValueOnce); sonraki tanıtım metni okuması boş döner.
+    userFindMany.mockResolvedValue([]);
   });
 
   it('computeProfileCompleteness: kişilik sonucu / yetenek eksikse coreComplete:false', async () => {
