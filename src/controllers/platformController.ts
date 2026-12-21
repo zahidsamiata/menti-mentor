@@ -119,6 +119,8 @@ export async function getPlatformStats(_req: Request, res: Response) {
     userCount,
     mentorCount,
     mentiCount,
+    mentorMembershipCount,
+    mentiMembershipCount,
     adminCount,
     meetingCount,
     pendingMeetingCount,
@@ -130,8 +132,13 @@ export async function getPlatformStats(_req: Request, res: Response) {
   ] = await Promise.all([
     prisma.tenant.count(),
     prisma.user.count(),
-    prisma.user.count({ where: { role: 'MENTOR' } }),
-    prisma.user.count({ where: { role: 'MENTI' } }),
+    // KARAR-124 C: iki sayı birden — "kişi" (en az bir kurumda aktif MENTOR/MENTI üyeliği olan tekil
+    // kullanıcı) ve "üyelik" (aktif kurum-rol çifti; kurum panellerinin toplamıyla tutarlı). Kaynak
+    // kurum-içi roldür (TenantMembership.role), User.role değil (CLAUDE.md "Veri Modeli").
+    prisma.user.count({ where: { memberships: { some: { role: 'MENTOR', isActive: true } } } }),
+    prisma.user.count({ where: { memberships: { some: { role: 'MENTI', isActive: true } } } }),
+    prisma.tenantMembership.count({ where: { role: 'MENTOR', isActive: true } }),
+    prisma.tenantMembership.count({ where: { role: 'MENTI', isActive: true } }),
     prisma.user.count({ where: { role: 'ADMIN' } }),
     prisma.meeting.count(),
     prisma.meeting.count({ where: { status: 'PENDING' } }),
@@ -171,6 +178,8 @@ export async function getPlatformStats(_req: Request, res: Response) {
       users: userCount,
       mentors: mentorCount,
       mentis: mentiCount,
+      mentorMemberships: mentorMembershipCount,
+      mentiMemberships: mentiMembershipCount,
       admins: adminCount,
       meetings: meetingCount,
       pendingMeetings: pendingMeetingCount,
