@@ -4,7 +4,9 @@ const prisma = new PrismaClient();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Öğrenme Yolculuğu — global çekirdek aşamalar (tenantId=null, KİLİTLİ).
-// 13 aşama: Mentör 7 (audience=MENTOR) + Menti 6 (audience=MENTI).
+// 15 aşama: Mentör 9 (audience=MENTOR) + Menti 6 (audience=MENTI).
+// I-17 (madde 167): mentör 8 (gizlilik & güven) + 9 (bitirme) eklendi — iki konu sertifikada
+// sınanıyordu (CERT_T09 gizlilik) ya da mentörlüğün doğal sonuydu ama yolculukta hiç öğretilmiyordu.
 // Mekanik: durum → seçenekler → seçim → tepki+neden → öğreti.
 // "Sınav" DEĞİL "keşif": puanlama/geçme-kalma YOK. Yanlış seçim = öğrenme anı.
 // Sertifikasyon (seed-certification.ts) motorundan tamamen AYRIDIR.
@@ -292,6 +294,73 @@ const MENTOR_STAGES: StageSeed[] = [
         label: 'Yine de görevleri beklersin: "Söz vermiştin, yine de yapman lazım."',
         feedback:
           'Zeynep sınav stresine bir de bu baskıyı ekleyince kopma noktasına geliyor. Gerçek hayatı yok saymak aidiyeti kırar.',
+      },
+    ],
+  },
+  {
+    id: 'seed-ls-mentor-8',
+    audience: 'MENTOR',
+    order: 8,
+    title: 'Mahremiyet ve güven',
+    learningGoal: 'Mentinin paylaştığını korumak; güven mentorluğun temelidir.',
+    isStkSpecific: false,
+    situationText:
+      "Zeynep geçen görüşmede ailesiyle ilgili bir zorluğu sana güvenerek anlattı. Bugün dernekte başka bir gönüllü yanına gelip soruyor: 'Zeynep'te bir sorun mu var, son günlerde çok dalgın.' Ne yaparsın?",
+    choices: [
+      {
+        key: 'a',
+        outcome: 'correct',
+        label: "Bunu en iyi Zeynep'in kendisi anlatır; merak ediyorsan onunla konuşabilirsin.",
+        feedback:
+          'Zeynep\'in anlattıkları onunla senin arandaki güvende kalıyor. Mentörün sakladığı sır, mentinin bir dahaki sefere de açılabilmesinin teminatıdır; güven bir kez kırılırsa onarılması çok zordur.',
+      },
+      {
+        key: 'b',
+        outcome: 'warn',
+        label: 'İyi, sadece biraz yoğun dönemindeyiz diye geçiştirirsin.',
+        feedback:
+          'Sır vermiyorsun ama "yoğun dönem" bile merakı besleyebilir. En temizi kapıyı hiç aralamamak ve soruyu Zeynep\'e yönlendirmektir.',
+      },
+      {
+        key: 'c',
+        outcome: 'wrong',
+        label: 'Ailesiyle ilgili bir sıkıntısı var, sen de destek ol diye anlatırsın.',
+        feedback:
+          'Niyetin iyi ama Zeynep bunu duyduğunda sana bir daha hiçbir şey açmaz. Yardım bile olsa, paylaşma kararı Zeynep\'indir.',
+      },
+    ],
+  },
+  {
+    id: 'seed-ls-mentor-9',
+    audience: 'MENTOR',
+    order: 9,
+    title: 'Bitirme (iyi bir veda)',
+    learningGoal: 'Mentorluk ilişkisini planlı, değer veren bir kapanışla tamamlamak.',
+    isStkSpecific: false,
+    situationText:
+      'Zeynep\'le planladığınız dönem bitiyor; hedeflerinin çoğuna ulaştı. Son görüşmeniz yaklaşıyor. Ne yaparsın?',
+    choices: [
+      {
+        key: 'a',
+        outcome: 'correct',
+        label:
+          'Son görüşmede birlikte geriye bakarsınız: neler değişti, neyi başardı, bundan sonra kendi başına neye odaklanacak. Gerekirse nasıl ulaşabileceğini de konuşursunuz.',
+        feedback:
+          'Zeynep yolculuğunu kendi gözüyle görüyor ve öğrendiklerini sahipleniyor. İyi bir kapanış, emeği görünür kılar ve mentinin bağımsız devam etmesine güç verir.',
+      },
+      {
+        key: 'b',
+        outcome: 'warn',
+        label: 'Görüşmeleri yavaş yavaş seyrekleştirirsin; ilişki kendiliğinden biter.',
+        feedback:
+          'Kimse kırılmıyor ama Zeynep ne zaman bittiğini ve neyi başardığını tam anlamıyor. Açık bir kapanış, belirsiz bir sönümlenmeden her zaman daha değerlidir.',
+      },
+      {
+        key: 'c',
+        outcome: 'wrong',
+        label: 'Dönem bitince haber vermeden görüşmeyi bırakırsın; zaten hedeflerine ulaştı.',
+        feedback:
+          'Zeynep terk edilmiş hissediyor ve birlikte kurduğunuz güven acı bir notla bitiyor. Mentorluğun nasıl bittiği, nasıl başladığı kadar akılda kalır.',
       },
     ],
   },

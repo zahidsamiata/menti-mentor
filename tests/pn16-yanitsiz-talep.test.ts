@@ -96,6 +96,33 @@ describe('PN-16 — yanıtsız talep hatırlatma + yönetici uyarısı', () => {
     expect(mocks.reminder).not.toHaveBeenCalled();
   });
 
+  it('mentör mesaj yazmadan aynı mentiyle görüşme onayladıysa yanıtlamış sayılır: hatırlatma da yönetici listesi de yok', async () => {
+    await conversation(10.5);
+    await testPrisma.meeting.create({
+      data: {
+        tenantId, mentorUserId: mentor.id, mentiUserId: menti.id, status: 'SCHEDULED', format: 'ONLINE',
+        startsAt: new Date(NOW.getTime() + 2 * DAY), endsAt: new Date(NOW.getTime() + 2 * DAY + 3600_000),
+      },
+    });
+    const r = await runMentorResponseReminderCron(NOW);
+    expect(r.reminder1 + r.reminder2 + r.escalated).toBe(0);
+    expect(mocks.reminder).not.toHaveBeenCalled();
+    const list = await http.get('/api/admin/stale-requests').set(tenantHeaders(tenantId, tokenFor(admin))).expect(200);
+    expect(JSON.stringify(list.body)).not.toContain(mentor.id);
+  });
+
+  it('yalnız BEKLEYEN ya da iptal edilmiş görüşme yanıt sayılmaz: hatırlatma gider', async () => {
+    await conversation(3.5);
+    await testPrisma.meeting.create({
+      data: {
+        tenantId, mentorUserId: mentor.id, mentiUserId: menti.id, status: 'PENDING', format: 'ONLINE',
+        startsAt: new Date(NOW.getTime() + 2 * DAY), endsAt: new Date(NOW.getTime() + 2 * DAY + 3600_000),
+      },
+    });
+    const r = await runMentorResponseReminderCron(NOW);
+    expect(r.reminder1).toBe(1);
+  });
+
   it('7. gün 2. hatırlatma gider', async () => {
     const id = await conversation(7.5);
     const r = await runMentorResponseReminderCron(NOW);

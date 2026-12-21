@@ -86,17 +86,38 @@ export function computeMentorReminderStage(state: MentorReminderState, now: Date
   return 'none';
 }
 
-/** Konuşmalarda mentörün yazdığı mesaj var mı — tek gruplu sorgu (N+1 yok). */
+/**
+ * Mentör bu talebe yanıt vermiş sayılır mı — tek gruplu sorgularla (N+1 yok). İki yol:
+ *  1. Konuşmada mentörün yazdığı bir mesaj var.
+ *  2. Mentör aynı mentiyle bir görüşmeyi ONAYLAMIŞ (SCHEDULED/IN_PROGRESS/APPROVED/COMPLETED).
+ *     Ürünün asıl akışı görüşme talebidir; mesaj yazmadan görüşmeyi onaylayan mentör "yanıtsız"
+ *     sayılırsa ona hatırlatma, kurum yöneticisine de yersiz uyarı gidiyordu.
+ */
 async function findRepliedConversationIds(
-  convs: ReadonlyArray<{ id: string; mentorUserId: string }>,
+  convs: ReadonlyArray<{ id: string; mentorUserId: string; mentiUserId: string }>,
 ): Promise<Set<string>> {
   if (convs.length === 0) return new Set();
-  const senders = await prisma.message.groupBy({
-    by:    ['conversationId', 'senderUserId'],
-    where: { conversationId: { in: convs.map((c) => c.id) } },
-  });
-  const keys = new Set(senders.map((s) => `${s.conversationId}:${s.senderUserId}`));
-  return new Set(convs.filter((c) => keys.has(`${c.id}:${c.mentorUserId}`)).map((c) => c.id));
+  const [senders, acceptedMeetings] = await Promise.all([
+    prisma.message.groupBy({
+      by:    ['conversationId', 'senderUserId'],
+      where: { conversationId: { in: convs.map((c) => c.id) } },
+    }),
+    prisma.meeting.groupBy({
+      by:    ['mentorUserId', 'mentiUserId'],
+      where: {
+        mentorUserId: { in: [...new Set(convs.map((c) => c.mentorUserId))] },
+        mentiUserId:  { in: [...new Set(convs.map((c) => c.mentiUserId))] },
+        status:       { in: ['SCHEDULED', 'IN_PROGRESS', 'APPROVED', 'COMPLETED'] },
+      },
+    }),
+  ]);
+  const messageKeys = new Set(senders.map((s) => `${s.conversationId}:${s.senderUserId}`));
+  const meetingPairs = new Set(acceptedMeetings.map((m) => `${m.mentorUserId}:${m.mentiUserId}`));
+  return new Set(
+    convs
+      .filter((c) => messageKeys.has(`${c.id}:${c.mentorUserId}`) || meetingPairs.has(`${c.mentorUserId}:${c.mentiUserId}`))
+      .map((c) => c.id),
+  );
 }
 
 /** Mentörlerin aktif MENTOR üyelikleri — `userId:tenantId` kümesi (tek sorgu). */
@@ -134,7 +155,7 @@ export async function runMentorResponseReminderCron(now: Date = new Date()): Pro
         mentor:           { isActive: true },
       },
       select: {
-        id: true, tenantId: true, mentorUserId: true, createdAt: true,
+        id: true, tenantId: true, mentorUserId: true, mentiUserId: true, createdAt: true,
         mentorReminder1SentAt: true, mentorReminder2SentAt: true, adminEscalatedAt: true,
         mentor: { select: { email: true, fullName: true, tenantId: true } },
       },
@@ -297,7 +318,7 @@ export async function listStaleRequests(tenantId: string, now: Date = new Date()
       },
     },
     select: {
-      id: true, mentorUserId: true, createdAt: true,
+      id: true, mentorUserId: true, mentiUserId: true, createdAt: true,
       mentorReminder1SentAt: true, mentorReminder2SentAt: true, adminEscalatedAt: true,
       mentor: { select: { id: true, fullName: true, email: true } },
     },

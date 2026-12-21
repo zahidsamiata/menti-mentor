@@ -13,7 +13,7 @@ import { isPairBlocked } from '../services/blockList.js';
 import { isPairBlockedInTenants } from '../services/pairBlockGuard.js';
 import { USER_CONTACT_SELECT, USER_IDENTITY_SELECT } from '../utils/userSelect.js';
 import { activeMemberRoleWhere } from '../services/membership.js';
-import { AUTO_DECLINED_NOTE, NOT_HELD_NOTE, buildCancelNote, classifyCancellation, classifyMenteeUpdate } from '../services/meetingNotes.js';
+import { AUTO_DECLINED_NOTE, MENTI_BOOKED_ELSEWHERE_NOTE, NOT_HELD_NOTE, buildCancelNote, classifyCancellation, classifyMenteeUpdate } from '../services/meetingNotes.js';
 import { NOT_HELD_REPORT_WINDOW_DAYS, canReportNotHeld, isConfirmationPending } from '../services/meetingConfirmation.js';
 import { calendarWeekBounds } from '../services/weekBucket.js';
 import {
@@ -1022,6 +1022,22 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
           data:  { status: MeetingStatus.CANCELLED, notes: AUTO_DECLINED_NOTE },
         });
       }
+      // Aynı mentinin AYNI saatte BAŞKA mentörlere açtığı bekleyen talepler de düşer: menti farklı
+      // mentörlere aynı saat için talep açabilir (bookMeeting), biri onaylanınca diğerleri anlamsızdır.
+      // Düşürülmezse öteki mentör onaylamaya çalışınca 409 alır ve talep saati geçene kadar asılı kalır.
+      // Menti kendi seçimiyle kesinleştirdiği için ona ret bildirimi GİTMEZ.
+      await tx.meeting.updateMany({
+        where: {
+          tenantId,
+          mentiUserId:  meeting.mentiUserId,
+          mentorUserId: { not: userId },
+          id:       { not: meeting.id },
+          status:   MeetingStatus.PENDING,
+          startsAt: { lt: meeting.endsAt },
+          endsAt:   { gt: meeting.startsAt },
+        },
+        data: { status: MeetingStatus.CANCELLED, notes: MENTI_BOOKED_ELSEWHERE_NOTE },
+      });
       return {
         kind: 'ok' as const, updated, mentiUserId: meeting.mentiUserId,
         autoDeclined: rivals.map((r) => ({ mentiUserId: r.mentiUserId, startsAt: r.startsAt })),

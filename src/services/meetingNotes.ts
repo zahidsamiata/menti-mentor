@@ -17,6 +17,12 @@ export const EXPIRED_PENDING_NOTE = 'Süresi geçti: görüşme saatine kadar ya
 /** approveMeetingByMentor: onaylanan talep yüzünden aynı saatteki diğer talepler otomatik reddedilir. */
 export const AUTO_DECLINED_NOTE = 'Mentör bu saat için başka bir talebi onayladı.';
 
+/**
+ * approveMeetingByMentor: mentinin aynı saatte BAŞKA mentöre açtığı bekleyen talep, bu onayla düşer.
+ * Menti kendi seçimiyle kesinleştirdiği için ona bildirilmez; iki tarafa "menti iptal etti" görünür.
+ */
+export const MENTI_BOOKED_ELSEWHERE_NOTE = 'Menti bu saat için başka bir mentörle görüşmesini kesinleştirdi.';
+
 /** gdprService (QA A-03): taraflardan biri hesabını kapattığı için kapanan gelecek görüşme. */
 export const ACCOUNT_CLOSED_NOTE = 'İptal edildi: taraflardan biri hesabını kapattı.';
 
@@ -64,6 +70,7 @@ export function classifyMenteeUpdate(m: MeetingForClassification): MenteeUpdateK
   const notes = m.notes ?? '';
   if (notes === EXPIRED_PENDING_NOTE) return 'expired';
   if (notes === ACCOUNT_CLOSED_NOTE) return 'cancelled';
+  if (notes === MENTI_BOOKED_ELSEWHERE_NOTE) return null;
   const by = cancelledBy(notes);
   if (by === 'mentör') return 'cancelled';
   if (by === 'menti') return null;
@@ -88,6 +95,7 @@ export function classifyCancellation(m: MeetingForClassification): CancellationK
   if (notes === EXPIRED_PENDING_NOTE) return 'expired';
   if (notes === AUTO_DECLINED_NOTE) return 'auto_declined';
   if (notes === ACCOUNT_CLOSED_NOTE) return 'account_closed';
+  if (notes === MENTI_BOOKED_ELSEWHERE_NOTE) return 'cancelled_by_menti';
   if (notes === NOT_HELD_NOTE) return 'not_happened';
   const by = cancelledBy(notes);
   if (by === 'mentör') return 'cancelled_by_mentor';

@@ -7,6 +7,7 @@ import {
   ACCOUNT_CLOSED_NOTE,
   AUTO_DECLINED_NOTE,
   EXPIRED_PENDING_NOTE,
+  MENTI_BOOKED_ELSEWHERE_NOTE,
   buildCancelNote,
   classifyCancellation,
   classifyMenteeUpdate,
@@ -26,6 +27,10 @@ describe('classifyCancellation', () => {
   it('mentör reddi (gerekçeli ya da gerekçesiz) → declined', () => {
     expect(cancelled(null)).toBe('declined');
     expect(cancelled('uygun değilim')).toBe('declined');
+  });
+  it('menti aynı saatte başka mentörle kesinleştirdi → cancelled_by_menti; mentiye bildirim yok', () => {
+    expect(cancelled(MENTI_BOOKED_ELSEWHERE_NOTE)).toBe('cancelled_by_menti');
+    expect(classifyMenteeUpdate({ status: 'CANCELLED', notes: MENTI_BOOKED_ELSEWHERE_NOTE, endsAt, updatedAt: before })).toBeNull();
   });
   it('aynı saat için başka talep onaylandı → auto_declined', () => {
     expect(cancelled(AUTO_DECLINED_NOTE)).toBe('auto_declined');
