@@ -36,6 +36,7 @@ import {
 } from '../controllers/tagController.js';
 import { listTenantReports, reviewTenantReport } from '../controllers/reportController.js';
 import { getPilotTracking } from '../controllers/pilotTrackingController.js';
+import { suspendMember, reactivateMember } from '../controllers/memberSuspensionController.js';
 import { getStaleRequests, postDismissStaleRequest } from '../controllers/staleRequestController.js';
 
 const router = Router();
@@ -102,6 +103,9 @@ router.post('/users/:id/promote-admin', promoteToAdmin as unknown as RequestHand
 router.post('/users/:id/demote-admin', demoteFromAdmin as unknown as RequestHandler);
 // U-13 (KARAR-83 A): MENTOR↔MENTI rol değiştirme — yönetici (router.use requireRole('ADMIN')).
 router.post('/users/:id/role', changeMemberRole as unknown as RequestHandler);
+// B-07: üyeyi askıya al / yeniden etkinleştir (User.isActive; kendini ve son yöneticiyi askıya alma yok)
+router.post('/users/:id/suspend', suspendMember as unknown as RequestHandler);
+router.post('/users/:id/reactivate', reactivateMember as unknown as RequestHandler);
 // U-13C (KARAR-83 C): üyenin rol tarihçesi — yönetici.
 router.get('/users/:id/role-history', getRoleHistory as unknown as RequestHandler);
 

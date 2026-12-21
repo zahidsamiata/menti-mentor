@@ -1,6 +1,6 @@
 /**
  * Y-02 (KVKK Md.12) — platform yöneticisinin dört OKUMA ucu da denetim izi bırakır:
- * loglar · bekleyen kurumlar (maskeli yönetici kimliği) · tüm kurumlar · şüphe bildirimleri.
+ * loglar · bekleyen kurumlar (B-08: inceleme için yönetici kimliği açık) · tüm kurumlar · şüphe bildirimleri.
  * Kardeş uçlar (VIEW_USER_REPORTS, VIEW_ANOMALIES) ile aynı desen; iz kaydında kişisel veri yok.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
@@ -87,6 +87,28 @@ describe('Y-02 · platform okuma uçları denetim izi', () => {
     await agent().get('/api/platform/suspicion-reports').expect(401);
     const log = await testPrisma.systemLog.findFirst({ where: { category: 'AUDIT', message: 'VIEW_SUSPICION_REPORTS' } });
     expect(log).toBeNull();
+  });
+
+  it('B-08: /api/platform/tenants/pending incelemeci için başvuranın adını/e-postasını açık, kanıtı ayrı döner + iz kaydı', async () => {
+    const tenant = await createTenant({ verificationStatus: 'PENDING_REVIEW' });
+    await testPrisma.tenant.update({
+      where: { id: tenant.id },
+      data: { verificationNote: JSON.stringify({ institutionRole: 'Koordinatör', proof: 'https://instagram.com/ornek' }) },
+    });
+    const admin = await createAdminUser(tenant.id);
+    await testPrisma.user.update({
+      where: { id: admin.id },
+      data: { email: 'basvuran@gmail.com', fullName: 'Başvuran Yönetici' },
+    });
+    const plat = await platformAgent();
+    const res = await plat.get('/api/platform/tenants/pending').expect(200);
+    const row = (res.body.items as Array<Record<string, unknown>>).find((t) => t.id === tenant.id)!;
+    expect(row.users).toEqual([{ fullName: 'Başvuran Yönetici', email: 'basvuran@gmail.com' }]);
+    expect(row).toMatchObject({ institutionRole: 'Koordinatör', proofUrl: 'https://instagram.com/ornek' });
+    const log = await waitForAuditLog('VIEW_PENDING_TENANTS');
+    expect(JSON.stringify(log?.meta ?? {})).not.toContain('basvuran@gmail.com');
+    // NEGATİF: oturumsuz → 401
+    await agent().get('/api/platform/tenants/pending').expect(401);
   });
 
   it('komşu uç /api/super-admin/tenants/pending: yönetici kimliği maskeli + iz kaydı', async () => {

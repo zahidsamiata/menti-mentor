@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import { prisma } from '../../db.js';
 import { verifyActiveInvitationToken } from '../invitationToken.js';
 import { signToken } from '../../middleware/jwtAuth.js';
-import { isTenantSuspended, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../../middleware/tenantSuspension.js';
+import { isTenantSuspended, isTenantVerified, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../../middleware/tenantSuspension.js';
 import { sendAdminNewUserNotification } from '../emailService.js';
 import { notifyAdminsPendingUser } from '../notificationService.js';
 import { ensureMembershipSafe, findTenantAdminUsers } from '../membership.js';
@@ -112,8 +112,9 @@ async function handleNewUser(
     throw new OAuthConflictError(TENANT_CLOSED_FOR_SIGNUP_BODY.error, TENANT_CLOSED_FOR_SIGNUP_BODY.message);
   }
 
-  // Form kaydıyla (authController.register) aynı kapı: incelemedeki kuruma yeni üye kaydı yok.
-  if (tenant.verificationStatus === 'PENDING_REVIEW') {
+  // Form kaydıyla (authController.register) aynı kapı: onaylanmamış (inceleme / düzeltme bekleyen,
+  // B-06) kuruma yeni üye kaydı yok.
+  if (!isTenantVerified(tenant.verificationStatus)) {
     throw new OAuthConflictError(
       'TENANT_ONAY_BEKLENIYOR',
       'Kurumunuz henüz inceleme aşamasında. Onaylandıktan sonra kayıt olabilirsiniz.',
