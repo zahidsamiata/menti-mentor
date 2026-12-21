@@ -14,6 +14,12 @@
 /** Cron (runExpirePendingMeetingsCron): görüşme saatine kadar yanıtlanmayan talep. */
 export const EXPIRED_PENDING_NOTE = 'Süresi geçti: görüşme saatine kadar yanıtlanmadı.';
 
+/** approveMeetingByMentor: onaylanan talep yüzünden aynı saatteki diğer talepler otomatik reddedilir. */
+export const AUTO_DECLINED_NOTE = 'Mentör bu saat için başka bir talebi onayladı.';
+
+/** gdprService (QA A-03): taraflardan biri hesabını kapattığı için kapanan gelecek görüşme. */
+export const ACCOUNT_CLOSED_NOTE = 'İptal edildi: taraflardan biri hesabını kapattı.';
+
 export type CancelRole = 'mentör' | 'menti';
 
 /** cancelMeeting'in `notes`'a yazdığı metin. */
@@ -51,8 +57,33 @@ export function classifyMenteeUpdate(m: MeetingForClassification): MenteeUpdateK
   if (m.status !== 'CANCELLED') return null;
   const notes = m.notes ?? '';
   if (notes === EXPIRED_PENDING_NOTE) return 'expired';
+  if (notes === ACCOUNT_CLOSED_NOTE) return 'cancelled';
   const by = cancelledBy(notes);
   if (by === 'mentör') return 'cancelled';
   if (by === 'menti') return null;
   return m.updatedAt.getTime() < m.endsAt.getTime() ? 'declined' : null;
+}
+
+/**
+ * QA A-02: iptal edilmiş (CANCELLED) görüşmenin NEDEN kapandığı — her iki tarafa da döner.
+ * Yalnız kategori döner, `notes` metni (mentörün gerekçesi) dışarı çıkmaz (KARAR-22 B).
+ * - declined: mentör talebi reddetti · auto_declined: mentör aynı saat için başka talebi onayladı
+ * - cancelled_by_mentor / cancelled_by_menti: onaylı ya da bekleyen görüşme iptal edildi
+ * - expired: görüşme saatine kadar yanıtlanmadı · account_closed: taraflardan biri hesabını kapattı
+ * - not_happened: tamamlanmış görüşme sonradan "gerçekleşmedi" işaretlendi
+ */
+export type CancellationKind =
+  | 'declined' | 'auto_declined' | 'cancelled_by_mentor' | 'cancelled_by_menti'
+  | 'expired' | 'account_closed' | 'not_happened';
+
+export function classifyCancellation(m: MeetingForClassification): CancellationKind | null {
+  if (m.status !== 'CANCELLED') return null;
+  const notes = m.notes ?? '';
+  if (notes === EXPIRED_PENDING_NOTE) return 'expired';
+  if (notes === AUTO_DECLINED_NOTE) return 'auto_declined';
+  if (notes === ACCOUNT_CLOSED_NOTE) return 'account_closed';
+  const by = cancelledBy(notes);
+  if (by === 'mentör') return 'cancelled_by_mentor';
+  if (by === 'menti') return 'cancelled_by_menti';
+  return m.updatedAt.getTime() < m.endsAt.getTime() ? 'declined' : 'not_happened';
 }

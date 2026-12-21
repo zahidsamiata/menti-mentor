@@ -13,7 +13,7 @@ import { isPairBlocked } from '../services/blockList.js';
 import { isPairBlockedInTenants } from '../services/pairBlockGuard.js';
 import { USER_CONTACT_SELECT, USER_IDENTITY_SELECT } from '../utils/userSelect.js';
 import { activeMemberRoleWhere } from '../services/membership.js';
-import { buildCancelNote, classifyMenteeUpdate } from '../services/meetingNotes.js';
+import { AUTO_DECLINED_NOTE, buildCancelNote, classifyCancellation, classifyMenteeUpdate } from '../services/meetingNotes.js';
 
 // ─── Yardımcılar ─────────────────────────────────────────────────────────────
 
@@ -79,8 +79,6 @@ function rangesOverlap(aS: number, aE: number, bS: number, bE: number): boolean 
 const MENTOR_BUSY_STATUSES: MeetingStatus[] = [
   MeetingStatus.SCHEDULED, MeetingStatus.IN_PROGRESS, MeetingStatus.APPROVED,
 ];
-/** Onaylanan talep yüzünden otomatik reddedilen taleplerin notu (iç kayıt; e-postaya girmez). */
-const AUTO_DECLINED_NOTE = 'Mentör bu saat için başka bir talebi onayladı.';
 /** Müsaitlik yanıtındaki `busy` aralıkları kaç gün ileriyi kapsar (slot takvimi bu pencereyi gösterir). */
 const BUSY_LOOKAHEAD_MS = 90 * 24 * 60 * 60 * 1000;
 /** Özet ucu: menti güncellemelerinde en fazla bu kadar geriye bakılır. */
@@ -352,11 +350,14 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
 
   // P-05 / KARAR-22 (B): `notes` mentörün iç notudur (ret gerekçesi, "gerçekleşmedi" nedeni) —
   // menti bu gerekçeyi ASLA görmez. Yalnız görüşmenin mentörü ve ADMIN görür.
+  // QA A-02: `cancellationKind` yalnız kategori (ret / otomatik ret / iptal / süre / hesap kapandı) —
+  // menti "Gerçekleşmedi" yerine talebinin neden kapandığını görür; gerekçe metni yine dönmez.
   const items = meetings.map(({ checkIns, ...m }) => {
     const myCheckInDone = checkIns.length > 0;
+    const cancellationKind = classifyCancellation(m);
     return isAdmin || m.mentorUserId === meId
-      ? { ...m, myCheckInDone }
-      : { ...m, notes: null, myCheckInDone };
+      ? { ...m, myCheckInDone, cancellationKind }
+      : { ...m, notes: null, myCheckInDone, cancellationKind };
   });
 
   return res.json({ items, total: items.length });
