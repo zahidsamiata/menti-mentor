@@ -7,7 +7,6 @@ import {
   feedbackHandler,
   certifyHandler,
   certQuestionsHandler,
-  certRevealHandler,
   certTopicsListHandler,
   certTopicSetHandler,
 } from '../controllers/sjtScoringController.js';
@@ -41,13 +40,6 @@ router.get(
   '/certification/questions',
   requireRole('MENTOR'),
   certQuestionsHandler as unknown as RequestHandler,
-);
-
-// POST /api/scoring/certification/answer → seçim sonrası açıklama (öğrenme anı, yalnızca MENTOR)
-router.post(
-  '/certification/answer',
-  requireRole('MENTOR'),
-  certRevealHandler as unknown as RequestHandler,
 );
 
 // POST /api/scoring/certify → yalnızca MENTOR; kendi ilk-deneme sonucunu değerlendirir

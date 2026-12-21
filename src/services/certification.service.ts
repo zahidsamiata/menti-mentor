@@ -113,11 +113,47 @@ export type CertFailReason =
   | 'COOLDOWN_ACTIVE'   // bekleme süresi dolmadan yeni deneme yapılamaz
   | null;
 
+/** KARAR-55 B: sınav SONUNDA konu bazlı geri bildirim — bir şık (metin + değerlendirme + açıklama). */
+export interface CertReviewOption {
+  label: string;
+  outcome: string | null;      // "correct" | "acceptable" | "wrong"
+  explanation: string | null;
+}
+
+/** KARAR-55 B: konunun puanlanan sorusu için sonda gösterilen inceleme (seçilen + en iyi şık). */
+export interface CertTopicReview {
+  questionCode: string;
+  scenario: string;
+  chosen: CertReviewOption;
+  /** En yüksek yetkinlik puanlı şık; seçilen şıkla aynıysa null (tekrar gösterilmez). */
+  best: CertReviewOption | null;
+}
+
 export interface CertTopicResult {
   topic: string;
   isRedLine: boolean;
   firstScore: number;
   passed: boolean;
+  review: CertTopicReview;
+}
+
+type ReviewableOption = { key: string; label: string; outcome: string | null; explanation: string | null; competencyScore: number };
+
+/** Saf: seçilen şık + (farklıysa) en iyi şık. İç not (internalNote) ve puan DIŞARI çıkmaz. */
+export function buildTopicReview(
+  question: { code: string; scenario: string; options: ReviewableOption[] },
+  chosenKey: string,
+): CertTopicReview | null {
+  const chosen = question.options.find((o) => o.key === chosenKey);
+  if (!chosen) return null;
+  const best = [...question.options].sort((a, b) => b.competencyScore - a.competencyScore || a.key.localeCompare(b.key))[0]!;
+  const view = (o: ReviewableOption): CertReviewOption => ({ label: o.label, outcome: o.outcome, explanation: o.explanation });
+  return {
+    questionCode: question.code,
+    scenario: question.scenario,
+    chosen: view(chosen),
+    best: best.key === chosen.key || best.competencyScore <= chosen.competencyScore ? null : view(best),
+  };
 }
 
 export interface CertResult {
@@ -218,12 +254,14 @@ async function evaluateOnce(
     if (disabled.has(q.topic)) continue;      // kapalı konu sayılmaz
     if (firstByTopic.has(q.topic)) continue;  // yalnızca ilk-deneme
     const opt = q.options.find((o) => o.key === ans.optionKey);
-    if (!opt) continue;
+    const review = buildTopicReview(q, ans.optionKey);
+    if (!opt || !review) continue;
     firstByTopic.set(q.topic, {
       topic:      q.topic,
       isRedLine:  q.isRedLine,
       firstScore: opt.competencyScore,
       passed:     isFirstAttemptPass(opt.competencyScore, q.isRedLine),
+      review,
     });
   }
 
@@ -315,7 +353,7 @@ export interface CertQuestionPublic {
 /**
  * Aktif sertifika sorularını öğrenme akışı için döndürür (kurumun kapattığı konular hariç).
  * GÜVENLİK: doğru cevabı sızdırmamak için explanation / outcome / competencyScore
- * DÖNMEZ — bunlar yalnızca bir seçim yapıldıktan sonra revealOption ile verilir.
+ * DÖNMEZ — KARAR-55 B: bunlar yalnız sınav SONUNDA certify yanıtındaki `review` ile verilir.
  *
  * Seçim ve sıra kuralları `certExamSelection.ts`'tedir (kritik konu garantisi · yanlış
  * konu önceliği · tekrar denemede sahne değişimi). Puanlama bu fonksiyondan ETKİLENMEZ.
@@ -462,38 +500,4 @@ export async function setCertificationTopic(
     data:  { disabledCertTopics: [...set] },
   });
   return listCertificationTopics(tenantId);
-}
-
-export interface OptionReveal {
-  outcome: string | null;      // "correct" | "acceptable" | "wrong"
-  explanation: string | null;  // öğrenme metni
-  isRedLine: boolean;
-  firstAttemptPass: boolean;   // bu seçim ilk-denemede o konuyu geçirir mi
-}
-
-/**
- * Bir seçimin ardından gösterilecek "neden doğru/yanlış" açıklamasını döndürür.
- * Öğrenme anı — seçim yapıldıktan sonra çağrılır.
- */
-export async function revealOption(questionCode: string, optionKey: string): Promise<OptionReveal> {
-  const q = await prisma.certificationQuestion.findFirst({
-    where:  { code: questionCode, isActive: true },
-    select: {
-      isRedLine: true,
-      options: {
-        where:  { key: optionKey },
-        select: { competencyScore: true, explanation: true, outcome: true },
-      },
-    },
-  });
-  const opt = q?.options[0];
-  if (!q || !opt) {
-    throw new Error(`Soru/seçenek bulunamadı: ${questionCode}/${optionKey}`);
-  }
-  return {
-    outcome:          opt.outcome,
-    explanation:      opt.explanation,
-    isRedLine:        q.isRedLine,
-    firstAttemptPass: isFirstAttemptPass(opt.competencyScore, q.isRedLine),
-  };
 }
