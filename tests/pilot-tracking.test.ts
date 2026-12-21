@@ -60,7 +60,8 @@ describe('PILOT-C — pilot takibi (yönetici)', () => {
     });
     const e = members.find((r) => r.userId === menti.id)!;
     expect(e).toMatchObject({
-      role: 'MENTI', personalityDone: false, availabilityCount: null, requestsSent: 1,
+      // B-03: 1 eşleşme talebi + 1 görüşme talebi (tamamlanan görüşme de bir talepti)
+      role: 'MENTI', personalityDone: false, availabilityCount: null, requestsSent: 2,
       meetingsCompleted: 1, evaluationsGiven: 1,
     });
 
@@ -74,6 +75,32 @@ describe('PILOT-C — pilot takibi (yönetici)', () => {
     expect(res.body.funnel).toEqual({
       registered: 2, personalityDone: 1, requested: 1, meetingHeld: 2, evaluated: 1,
     });
+  });
+
+  it('B-03: yalnız görüşme talebi (PENDING) gönderen menti hunide "Talep" sayılır; başka kurumun görüşmesi sayılmaz', async () => {
+    const menti2 = await createMenti(tenantId);
+    const start = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await testPrisma.meeting.create({
+      data: {
+        tenantId, mentorUserId: mentor.id, mentiUserId: menti2.id,
+        startsAt: start, endsAt: new Date(start.getTime() + 60 * 60 * 1000), status: 'PENDING',
+      },
+    });
+    // Başka kurumdaki görüşme bu kurumun sayımına girmez.
+    const other = await createTenant();
+    const otherMentor = await createMentor(other.id);
+    await testPrisma.meeting.create({
+      data: {
+        tenantId: other.id, mentorUserId: otherMentor.id, mentiUserId: menti2.id,
+        startsAt: start, endsAt: new Date(start.getTime() + 60 * 60 * 1000), status: 'PENDING',
+      },
+    });
+
+    const res = await http.get('/api/admin/pilot-tracking').set(tenantHeaders(tenantId, adminToken));
+    expect(res.status).toBe(200);
+    const row = (res.body.members as Array<Record<string, unknown>>).find((r) => r.userId === menti2.id)!;
+    expect(row).toMatchObject({ requestsSent: 1, meetingsCompleted: 0 });
+    expect(res.body.funnel).toMatchObject({ registered: 3, requested: 2, meetingHeld: 2 });
   });
 
   it('rol filtresi ve Zod doğrulaması çalışır', async () => {

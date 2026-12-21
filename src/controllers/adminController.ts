@@ -39,6 +39,7 @@ import { parseBigFiveProfile } from '../services/bigFiveProfileService.js';
 import { wasRecentlyNudged, sendNudge, NUDGE_COOLDOWN_HOURS } from '../services/nudgeService.js';
 import { validateRequest } from '../middleware/validate.js';
 import { USER_APPROVAL_SELECT } from '../utils/userSelect.js';
+import { rejectIfTenantUnverified } from '../services/tenantVerificationGate.js';
 
 // ─── KPI Dashboard ────────────────────────────────────────────────────────────
 
@@ -670,6 +671,8 @@ export async function manualRunPurge(req: RequestWithTenant, res: Response) {
  */
 export async function approveUser(req: RequestWithTenant, res: Response) {
   const userId = req.params['id'] as string;
+  // B-06: onaysız kurumda üye onayı / rol ataması yok (davet/kayıt kapısıyla aynı kural).
+  if (await rejectIfTenantUnverified(req.tenant.tenantId, res)) return;
 
   if (userId === req.auth?.userId) {
     return res.status(403).json({ error: 'KENDINI_ONAYLA_YASAK', message: 'Kendi hesabınızı kendiniz onaylayamazsınız.' });
@@ -973,6 +976,8 @@ const MAX_ADMINS_PER_TENANT = 3;
 /** POST /api/admin/users/:id/promote-admin — kullanıcıyı ADMIN yap */
 export async function promoteToAdmin(req: RequestWithTenant, res: Response) {
   const actorId = req.auth?.userId;
+  // B-06: onaysız kurumda üye onayı / rol ataması yok (davet/kayıt kapısıyla aynı kural).
+  if (await rejectIfTenantUnverified(req.tenant.tenantId, res)) return;
   const target = await prisma.user.findFirst({
     where: { id: req.params['id'] as string, tenantId: req.tenant.tenantId },
   });
@@ -1075,6 +1080,8 @@ export async function demoteFromAdmin(req: RequestWithTenant, res: Response) {
 export async function changeMemberRole(req: RequestWithTenant, res: Response) {
   const parsed = validateRequest(ChangeMemberRoleSchema, req.body, res);
   if (!parsed.success) return parsed.response;
+  // B-06: onaysız kurumda üye onayı / rol ataması yok (davet/kayıt kapısıyla aynı kural).
+  if (await rejectIfTenantUnverified(req.tenant.tenantId, res)) return;
   const { role: newRole } = parsed.data;
 
   const actorId = req.auth?.userId;
