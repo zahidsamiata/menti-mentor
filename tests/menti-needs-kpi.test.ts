@@ -40,14 +40,16 @@ describe('AJ-89: yönetici KPI — menti S1 ihtiyaç dağılımı', () => {
     const adminA = await createAdminUser(tenantA.id);
 
     for (let i = 0; i < 3; i++) await mentiWithNeeds(tenantA.id, ['KARAR_VEREMIYORUM']);
+    // KARAR-132 C: işaretlemeyen de en az 3 kişi olmalı — yoksa hücre %100 olarak gizlenir.
+    for (let i = 0; i < 3; i++) await mentiWithNeeds(tenantA.id, ['BECERIDE_TAKILDIM']);
     // B kurumunda 5 menti — A'nın hiç seçmediği bir seçeneği işaretliyor.
     for (let i = 0; i < 5; i++) await mentiWithNeeds(tenantB.id, ['INSANLARI_TANIMIYORUM', 'GUVENMIYORUM']);
 
     const res = await http.get('/api/admin/kpi').set(tenantHeaders(tenantA.id, tokenFor(adminA))).expect(200);
 
     expect(res.body.stats.mentiNeeds.suppressed).toBe(false);
-    expect(res.body.stats.mentiNeeds.respondentCount).toBe(3);
-    expect(cellOf(res.body, 'KARAR_VEREMIYORUM')).toEqual({ need: 'KARAR_VEREMIYORUM', count: 3, percent: 100, suppressed: false });
+    expect(res.body.stats.mentiNeeds.respondentCount).toBe(6);
+    expect(cellOf(res.body, 'KARAR_VEREMIYORUM')).toEqual({ need: 'KARAR_VEREMIYORUM', count: 3, percent: 50, suppressed: false });
     expect(cellOf(res.body, 'INSANLARI_TANIMIYORUM')).toEqual({ need: 'INSANLARI_TANIMIYORUM', count: 0, percent: null, suppressed: true });
     expect(cellOf(res.body, 'GUVENMIYORUM')).toMatchObject({ count: 0, suppressed: true });
   });
@@ -58,6 +60,7 @@ describe('AJ-89: yönetici KPI — menti S1 ihtiyaç dağılımı', () => {
     const adminA = await createAdminUser(tenantA.id);
 
     for (let i = 0; i < 2; i++) await mentiWithNeeds(tenantA.id, ['BECERIDE_TAKILDIM']);
+    for (let i = 0; i < 3; i++) await mentiWithNeeds(tenantA.id, ['KARAR_VEREMIYORUM']);
     // Ev kurumu B (User.role MENTOR) ama A'da aktif MENTI üyeliği var → A'da sayılır.
     const guest = await createMentor(tenantB.id);
     await testPrisma.user.update({ where: { id: guest.id }, data: { mentiNeeds: ['BECERIDE_TAKILDIM'] } });
@@ -68,8 +71,8 @@ describe('AJ-89: yönetici KPI — menti S1 ihtiyaç dağılımı', () => {
 
     const res = await http.get('/api/admin/kpi').set(tenantHeaders(tenantA.id, tokenFor(adminA))).expect(200);
 
-    expect(res.body.stats.mentiNeeds.respondentCount).toBe(3);
-    expect(cellOf(res.body, 'BECERIDE_TAKILDIM')).toMatchObject({ count: 3, percent: 100, suppressed: false });
+    expect(res.body.stats.mentiNeeds.respondentCount).toBe(6);
+    expect(cellOf(res.body, 'BECERIDE_TAKILDIM')).toMatchObject({ count: 3, percent: 50, suppressed: false });
     expect(cellOf(res.body, 'KONUSACAK_BIRI')).toMatchObject({ count: 0, suppressed: true });
   });
 
@@ -90,11 +93,12 @@ describe('AJ-89: yönetici KPI — menti S1 ihtiyaç dağılımı', () => {
     const admin = await createAdminUser(tenant.id);
     for (let i = 0; i < 3; i++) await mentiWithNeeds(tenant.id, ['KARAR_VEREMIYORUM']);
     await mentiWithNeeds(tenant.id, ['GUVENMIYORUM']); // tek kişi — gizli kalmalı
+    for (let i = 0; i < 3; i++) await mentiWithNeeds(tenant.id, ['INSANLARI_TANIMIYORUM']);
 
     const res = await http.get('/api/admin/kpi').set(tenantHeaders(tenant.id, tokenFor(admin))).expect(200);
 
-    expect(res.body.stats.mentiNeeds.respondentCount).toBe(4);
-    expect(cellOf(res.body, 'KARAR_VEREMIYORUM')).toEqual({ need: 'KARAR_VEREMIYORUM', count: 3, percent: 75, suppressed: false });
+    expect(res.body.stats.mentiNeeds.respondentCount).toBe(7);
+    expect(cellOf(res.body, 'KARAR_VEREMIYORUM')).toEqual({ need: 'KARAR_VEREMIYORUM', count: 3, percent: 43, suppressed: false });
     expect(cellOf(res.body, 'GUVENMIYORUM')).toEqual({ need: 'GUVENMIYORUM', count: 0, percent: null, suppressed: true });
   });
 

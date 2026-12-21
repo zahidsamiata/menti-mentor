@@ -58,8 +58,8 @@ function stats(overrides: Partial<KpiStats['feedback']> = {}): KpiStats {
         { phase: 1, avgNps: null, sampleSize: 0, suppressed: true },
         { phase: 3, avgNps: 8, sampleSize: 4, suppressed: false },
       ],
-      successRate: 75,
-      successRateDetail: buildCheckInSuccessRate(6, 8),
+      successRate: 60,
+      successRateDetail: buildCheckInSuccessRate(6, 10),
       ...overrides,
     },
     activeJobListings: 0,
@@ -95,8 +95,8 @@ describe('buildKpiReportRows', () => {
 
   it('AJ-38: başarı oranı check-in payından yazılır (yüzde + pay/payda açıklaması)', () => {
     const row = buildKpiReportRows(stats(), meta).find((r) => r[1] === 'Başarı oranı (%)');
-    expect(row?.[2]).toBe(75);
-    expect(String(row?.[3])).toContain('6/8 değerlendirme');
+    expect(row?.[2]).toBe(60);
+    expect(String(row?.[3])).toContain('6/10 değerlendirme');
   });
 
   it('AJ-38: 3 değerlendirmeden azsa başarı satırı "gizli" (0 değil)', () => {

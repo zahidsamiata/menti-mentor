@@ -24,8 +24,13 @@ describe('buildCheckInSuccessRate', () => {
   });
 
   it('eşik ve üstünde yuvarlı yüzde + pay/payda', () => {
-    expect(buildCheckInSuccessRate(2, 3)).toMatchObject({ percent: 67, positive: 2, total: 3, suppressed: false });
-    expect(buildCheckInSuccessRate(0, 5).percent).toBe(0);
+    expect(buildCheckInSuccessRate(4, 7)).toMatchObject({ percent: 57, positive: 4, total: 7, suppressed: false });
+  });
+
+  it('KARAR-132 C: olumlu ya da olumsuz sayısı eşik altındaysa oran gizli (%100/%0 yok)', () => {
+    expect(buildCheckInSuccessRate(2, 3)).toMatchObject({ percent: null, suppressed: true });
+    expect(buildCheckInSuccessRate(0, 5)).toMatchObject({ percent: null, suppressed: true });
+    expect(buildCheckInSuccessRate(5, 5)).toMatchObject({ percent: null, positive: 0, total: 0, suppressed: true });
   });
 
   it('eşikler yanıtta (ekran metni sabitten kurulsun)', () => {

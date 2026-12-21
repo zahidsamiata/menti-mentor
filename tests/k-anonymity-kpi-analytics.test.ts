@@ -34,14 +34,27 @@ describe('V-05: platform kurum analizi — DISC dağılımı', () => {
   it('negatif: 3 kişiden az DISC grubu listede yok, toplam yalnız görünen gruplardan', async () => {
     const tenant = await createTenant();
     for (let i = 0; i < 4; i++) await createMenti(tenant.id, { discType: 'D' });
+    for (let i = 0; i < 3; i++) await createMenti(tenant.id, { discType: 'S' });
     await createMenti(tenant.id, { discType: 'I' }); // tek kişilik grup — görünmemeli
 
     const res = await http.get(`/api/platform/tenants/${tenant.id}/analytics`).set('Cookie', platformCookie()).expect(200);
 
-    expect(res.body.discDistribution).toEqual([{ discType: 'D', count: 4 }]);
-    expect(res.body.totalWithDisc).toBe(4);
+    expect(res.body.discDistribution).toEqual([{ discType: 'D', count: 4 }, { discType: 'S', count: 3 }]);
+    expect(res.body.totalWithDisc).toBe(7);
     expect(res.body.suppressedGroups).toBe(1);
     expect(JSON.stringify(res.body.discDistribution)).not.toContain('"I"');
+  });
+
+  it('KARAR-132 C: tamamlayıcı kural — 5 kişiden 4\'ü aynı tipteyse o grup da gizli', async () => {
+    const tenant = await createTenant();
+    for (let i = 0; i < 4; i++) await createMenti(tenant.id, { discType: 'D' });
+    await createMenti(tenant.id, { discType: 'I' });
+
+    const res = await http.get(`/api/platform/tenants/${tenant.id}/analytics`).set('Cookie', platformCookie()).expect(200);
+
+    expect(res.body.discDistribution).toEqual([]);
+    expect(res.body.totalWithDisc).toBe(0);
+    expect(res.body.suppressedGroups).toBe(2);
   });
 });
 

@@ -26,7 +26,7 @@ import type { Request, Response } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { config } from '../config.js';
-import { applyKAnonymity, maskDefaultProfileRate } from '../services/mask.js';
+import { isCellSuppressed, maskDefaultProfileRate } from '../services/mask.js';
 import { maskEmail } from '../services/mask.js';
 import { getMatchingFallbackRate } from '../services/matchingFallbackStats.js';
 import { auditPlatformAction } from '../services/platformAudit.js';
@@ -342,8 +342,11 @@ export async function getTenantAnalytics(req: Request, res: Response) {
   // V-05 k-anonimlik: eşiğin altındaki DISC grupları listeden ÇIKARILIR (küçük kurumda tek
   // kişinin tipi okunmasın). Toplam da yalnız görünen gruplardan hesaplanır — aksi hâlde
   // "toplam − görünenler" farkından gizlenen grubun sayısı çıkarılabilirdi.
+  // KARAR-132 C: tamamlayıcı kural — "testli üye − grup" da eşik altındaysa grup gizlenir
+  // (ör. üyelerin hepsi aynı tipse dağılım her kişinin tipini açığa vururdu).
+  const typedTotal = Object.values(tally).reduce((sum, c) => sum + c, 0);
   const visible = Object.entries(tally)
-    .filter(([, count]) => !applyKAnonymity(count).suppressed)
+    .filter(([, count]) => !isCellSuppressed(count, typedTotal))
     .map(([discType, count]) => ({ discType, count }))
     .sort((a, b) => b.count - a.count);
   const suppressedGroups = Object.keys(tally).length - visible.length;

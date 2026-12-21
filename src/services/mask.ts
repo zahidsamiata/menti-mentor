@@ -74,6 +74,16 @@ export function applyKAnonymity(rawCount: number): KAnonymousCount {
   return { count: rawCount, suppressed: false };
 }
 
+/**
+ * KARAR-132 C — tamamlayıcı kural: bir dağılım hücresi (ör. "X seçeneğini işaretleyenler") yalnız
+ * kendisi DEĞİL, "payda − hücre" (işaretlemeyenler) de eşiğin altındaysa gizlenir. Böylece %100 ya da
+ * %0'a yakın oran gösterilmez: 3 kişiden 3'ü aynı seçeneği işaretlediyse (ya da 5'ten 4'ü), yönetici
+ * tek tek kişilerin ne seçtiğini çıkaramaz. Eşik aynı sabittir (K_ANONYMITY_THRESHOLD). Saf fonksiyon.
+ */
+export function isCellSuppressed(rawCell: number, rawTotal: number): boolean {
+  return rawCell < K_ANONYMITY_THRESHOLD || rawTotal - rawCell < K_ANONYMITY_THRESHOLD;
+}
+
 /** Y1-B8: isimsiz mentör özetinde gösterilecek en çok alan sayısı. */
 export const MENTOR_PREVIEW_MAX_SECTORS = 5;
 
