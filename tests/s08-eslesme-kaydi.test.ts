@@ -108,7 +108,8 @@ describe('S-08: görüşme onayı → eşleşme kaydı', () => {
 
     const list = await http.get('/api/admin/matches').set(tenantHeaders(tenantId, token)).expect(200);
     expect(list.body.total).toBe(1);
-    expect(list.body.items[0].meetingCount).toBe(1);
+    // PO 2026-12-21: "Görüşme" sütunu yalnız TEYİTLİ yapılmış görüşmeyi sayar — onaylı (planlı) görüşme 0.
+    expect(list.body.items[0].meetingCount).toBe(0);
 
     const kpi = await http.get('/api/admin/kpi').set(tenantHeaders(tenantId, token)).expect(200);
     expect(kpi.body.stats.matching.activeMatches).toBe(1);

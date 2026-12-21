@@ -12,6 +12,7 @@ import { prisma } from '../db.js';
 import { MeetingStatus } from '@prisma/client';
 import { maskNpsSample } from '../services/mask.js';
 import { maskRatingAverage } from '../services/checkInMetrics.js';
+import { CONFIRMED_HELD_WHERE } from '../services/meetingConfirmation.js';
 
 // "Aktif menti" = mentörle iptal/bekleme dışı (gerçekleşen ya da planlanan) görüşmesi olan menti.
 const ACTIVE_MENTI_STATUSES = [
@@ -118,8 +119,9 @@ export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Res
         // PILOT-B: saati geçmiş talep artık onaylanamaz — sayaca da girmez (listMeetings ile aynı kural).
         where: { tenantId, mentorUserId: mentorId, status: MeetingStatus.PENDING, startsAt: { gt: new Date() } },
       }),
+      // Teyitli yapılmış görüşme (PO 2026-12-21): saat geçti ama kimse değerlendirmediyse sayılmaz.
       prisma.meeting.count({
-        where: { tenantId, mentorUserId: mentorId, status: MeetingStatus.COMPLETED },
+        where: { tenantId, mentorUserId: mentorId, ...CONFIRMED_HELD_WHERE },
       }),
       prisma.meeting.groupBy({
         by: ['mentiUserId'],
@@ -137,9 +139,9 @@ export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Res
         _avg: { overallRating: true },
         _count: { overallRating: true },
       }),
-      // P-11: yalnız tamamlanan görüşmelerin süresi "yapılmış mentörlük" sayılır.
+      // P-11: yalnız teyitli yapılmış görüşmelerin süresi "yapılmış mentörlük" sayılır.
       prisma.meeting.aggregate({
-        where: { tenantId, mentorUserId: mentorId, status: MeetingStatus.COMPLETED },
+        where: { tenantId, mentorUserId: mentorId, ...CONFIRMED_HELD_WHERE },
         _sum: { durationMin: true },
       }),
       // P-12: sertifika durumu üyelik bazında tutulur (bkz. adminController.ts:273).

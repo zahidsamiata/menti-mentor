@@ -11,6 +11,7 @@ import { maskEmail, maskName } from '../services/mask.js';
 import { auditPlatformAction } from '../services/platformAudit.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { type BlockedPairRecord, pairKey, sanitizeBlockedPairs } from '../services/blockList.js';
+import { CONFIRMED_HELD_WHERE } from '../services/meetingConfirmation.js';
 
 // Tenant ADMIN kapısı + URL `:id` = oturum kurumu eşleşmesi: authenticateTenantAdminForParam
 // (middleware/tenantAdminAuth.ts) — GV-11 + AJ-44. Elle `payload.tenantId !== tenantId` YAZILMAZ.
@@ -359,10 +360,10 @@ export async function getSuperAdminDashboard(_req: Request, res: Response) {
     prisma.user.count({ where: { isActive: true } }),
     prisma.user.count({ where: { role: 'MENTOR', isActive: true } }),
     prisma.user.count({ where: { role: 'MENTI',  isActive: true } }),
-    // Tamamlanan görüşmelerin toplam dakikası
+    // Teyitli yapılmış görüşmelerin toplam dakikası (PO 2026-12-21: teyitsiz COMPLETED sayılmaz)
     prisma.meeting.aggregate({
       _sum: { durationMin: true },
-      where: { status: 'COMPLETED' },
+      where: { ...CONFIRMED_HELD_WHERE },
     }),
     // Tenant listesi — yalnızca PII-safe özet alanlar (TenantSummaryDto)
     prisma.tenant.findMany({

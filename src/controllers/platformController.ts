@@ -17,6 +17,7 @@ import { invalidateTenant } from '../services/tenantCache.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { buildErrorTraceView } from '../services/errorTrace.js';
 import { userReportReviewStatusSchema, userReportStatusSchema } from '../services/statusFieldSchemas.js';
+import { CONFIRMED_HELD_WHERE } from '../services/meetingConfirmation.js';
 
 export const PLATFORM_COOKIE = 'platform_token';
 export const PLATFORM_COOKIE_OPTS = {
@@ -134,7 +135,8 @@ export async function getPlatformStats(_req: Request, res: Response) {
     prisma.user.count({ where: { role: 'ADMIN' } }),
     prisma.meeting.count(),
     prisma.meeting.count({ where: { status: 'PENDING' } }),
-    prisma.meeting.count({ where: { status: 'COMPLETED' } }),
+    // Teyitli yapılmış görüşme (PO 2026-12-21): saat geçti ama kimse değerlendirmediyse sayılmaz.
+    prisma.meeting.count({ where: { ...CONFIRMED_HELD_WHERE } }),
     prisma.tenant.count({ where: { verificationStatus: 'PENDING_REVIEW' } }),
     prisma.suspicionReport.count({ where: { reviewed: false } }),
     // KVKK (madde 88, madde 80 ile aynı desen): SystemLog.meta (Json) hata stack + userId/tenantId
