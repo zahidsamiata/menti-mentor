@@ -3,7 +3,6 @@ import { config } from '../config.js';
 import { parseBigFiveProfile } from './bigFiveProfileService.js';
 
 const CORE_BASE        = 60;
-const CONTRIB_FOLLOWUP = 5;
 const CONTRIB_FEEDBACK = 2;
 const MAX_PERCENT      = 98;
 
@@ -52,20 +51,14 @@ export async function computeProfileCompleteness(
 
   const coreComplete = isCoreComplete(profile);
 
-  // SJT tabanlı derinleştirici soru yanıtı sayısı.
-  // answeredFollowup tablosu henüz şemada yoksa profileSource'a göre tahmin yap.
-  let realFollowupCount = 0;
-  try {
-    realFollowupCount =
-      (await (prisma as any).answeredFollowup?.count({ where: { userId } })) || 0;
-  } catch {
-    realFollowupCount = profile.profileSource === 'HYBRID' ? 1 : 0;
-  }
+  // KARAR-36 (a): derinleştirici soru katkısı yok — `answeredFollowup` tablosu hiç açılmadı; eski
+  // yer tutucu sorgu her zaman 0 dönüyordu (arşiv: çatı docs/arsiv/silinenler-2026-12-21.md).
+  // Yanıt şekli korunur: followupCount = 0.
+  const followupCount = 0;
 
   const feedbackCount = await prisma.matchFeedback.count({ where: { fromUserId: userId } });
 
   let percent = coreComplete ? CORE_BASE : Math.round(CORE_BASE * 0.5);
-  percent += realFollowupCount * CONTRIB_FOLLOWUP;
   percent += feedbackCount    * CONTRIB_FEEDBACK;
   percent = Math.min(MAX_PERCENT, Math.max(0, Math.round(percent)));
 
@@ -80,5 +73,5 @@ export async function computeProfileCompleteness(
     remainingHint = 'Profilin çok güçlü 💪';
   }
 
-  return { percent, coreComplete, followupCount: realFollowupCount, feedbackCount, remainingHint };
+  return { percent, coreComplete, followupCount, feedbackCount, remainingHint };
 }
