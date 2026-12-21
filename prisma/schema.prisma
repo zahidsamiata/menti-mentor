@@ -143,6 +143,14 @@ enum QuestionCategory {
   STK_CUSTOM // STK'nın kendi amaçları için eklediği sorular (DISC'e katılmaz)
 }
 
+// KARAR-21 A: kurumun eklediği (STK_CUSTOM) sorunun cevap tipi. LIKERT = 1-5 katılım ölçeği (eski
+// davranış, varsayılan); MULTIPLE_CHOICE = kurumun yazdığı şıklardan biri seçilir. Cevap yine
+// UserResponse.value'ya yazılır: çoktan seçmelide seçilen şıkkın 1'den başlayan sırası.
+enum QuestionAnswerType {
+  LIKERT
+  MULTIPLE_CHOICE
+}
+
 enum DiscDimension {
   D // Dominant — karar verme, liderlik
   I // Influential — iletişim, ikna
@@ -882,6 +890,9 @@ model Question {
   type          QuestionType     @default(CORE)
   discDimension DiscDimension    @default(GENERAL)
   category      QuestionCategory @default(DISC_ASSESSMENT) // DISC testi mi, STK özel mi?
+  // KARAR-21 A — cevap tipi + şıklar (yalnız MULTIPLE_CHOICE'ta dolu, 2-10 şık). Mevcut sorular LIKERT kalır.
+  answerType    QuestionAnswerType @default(LIKERT)
+  options       String[]           @default([])
   order         Int              @default(0)
   isActive      Boolean          @default(true)
   isRequired    Boolean          @default(true)
