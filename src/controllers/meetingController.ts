@@ -380,7 +380,8 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
     orderBy: { startsAt: 'desc' },
     include: {
       mentor: { select: { id: true, fullName: true } },
-      menti:  { select: { id: true, fullName: true, sectorTags: true, expectationCategories: true } },
+      // KARAR-130 A: mentiNeeds yalnız AŞAĞIDA süzülerek döner (mentör onayladıktan sonra, yalnız mentöre).
+      menti:  { select: { id: true, fullName: true, sectorTags: true, expectationCategories: true, mentiNeeds: true } },
       match:  { select: { id: true, predictedScore: true, sectorScore: true, characterScore: true } },
       // PILOT-B: "N görüşme değerlendirme bekliyor" sayacı, isteyen kullanıcının KENDİ check-in'i
       // olmayan tamamlanmış görüşmeleri saymalı. Yalnız kendi kaydının varlığı okunur (id) —
@@ -412,12 +413,29 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
       // TT-12: bekleyen talep, mentinin o haftaki onaylı görüşme sınırı dolu olduğu için onaylanamaz.
       weeklyLimitReached:  weeklyBlocked.has(m.id),
     };
+    // KARAR-130 A: mentinin "şu an en çok neye ihtiyacın var?" cevabını YALNIZ görüşmenin mentörü,
+    // talebi ONAYLADIKTAN sonra görür. Yönetici kişiye inmez (yalnız toplu dağılım, AJ-89).
+    const { mentiNeeds, ...mentiRest } = m.menti;
+    const menti = canMentorSeeMentiNeeds(m, meId) ? { ...mentiRest, mentiNeeds } : mentiRest;
     return isAdmin || m.mentorUserId === meId
-      ? { ...m, ...flags }
-      : { ...m, notes: null, ...flags };
+      ? { ...m, menti, ...flags }
+      : { ...m, menti, notes: null, ...flags };
   });
 
   return res.json({ items, total: items.length });
+}
+
+/** KARAR-130 A: mentör talebi onayladıktan sonraki durumlar (iptal edilen ve bekleyen talep hariç). */
+const MENTI_NEEDS_VISIBLE_STATUSES: ReadonlySet<MeetingStatus> = new Set<MeetingStatus>([
+  MeetingStatus.SCHEDULED, MeetingStatus.APPROVED, MeetingStatus.IN_PROGRESS, MeetingStatus.COMPLETED,
+]);
+
+/** Saf: bu görüşmede istek sahibi mentinin ihtiyaç cevabını görebilir mi? (KARAR-130 A) */
+export function canMentorSeeMentiNeeds(
+  meeting: { mentorUserId: string; status: MeetingStatus },
+  requesterId: string | undefined,
+): boolean {
+  return !!requesterId && meeting.mentorUserId === requesterId && MENTI_NEEDS_VISIBLE_STATUSES.has(meeting.status);
 }
 
 const UpdateMeetingSchema = z.object({
