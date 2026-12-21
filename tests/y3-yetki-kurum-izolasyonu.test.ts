@@ -405,9 +405,16 @@ describe('Y3-10: GET /api/mentors/:mentorId/dashboard-metrics', () => {
       data: [
         { tenantId: tenantA, mentorUserId: mentorA.id, mentiUserId: mentiA.id, status: 'PENDING',
           startsAt: new Date(Date.now() + 24 * hour), endsAt: new Date(Date.now() + 25 * hour) },
-        { tenantId: tenantA, mentorUserId: mentorA.id, mentiUserId: mentiA.id, status: 'COMPLETED',
-          startsAt: new Date(Date.now() - 25 * hour), endsAt: new Date(Date.now() - 24 * hour) },
       ],
+    });
+    // Teyitli yapılmış görüşme (PO 2026-12-21): COMPLETED + en az bir değerlendirme.
+    const completed = await testPrisma.meeting.create({
+      data: { tenantId: tenantA, mentorUserId: mentorA.id, mentiUserId: mentiA.id, status: 'COMPLETED',
+        startsAt: new Date(Date.now() - 25 * hour), endsAt: new Date(Date.now() - 24 * hour) },
+    });
+    await testPrisma.meetingCheckIn.create({
+      data: { meetingId: completed.id, tenantId: tenantA, userId: mentiA.id, role: 'MENTI',
+        overallRating: 5, progressRating: 4, continueIntent: 'EVET' },
     });
   });
 
