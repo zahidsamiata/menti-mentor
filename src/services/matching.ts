@@ -2,6 +2,7 @@ import type { DiscType } from '@prisma/client';
 import { prisma } from '../db.js';
 import { computeTotalScore, computeMentorQualityMultiplier, parseDiscVector, type ScoreBreakdown } from './scoring.js';
 import { parseBigFiveProfile } from './bigFiveProfileService.js';
+import { classifyArchetype } from './archetypeClassifier.js';
 import { config } from '../config.js';
 import { getAlgorithmWeights } from './algorithmTuner.js';
 import { computeProfileCompleteness } from './profile-completeness.service.js';
@@ -306,6 +307,12 @@ export async function rankMentisForMentor(args: {
  * BF-3: Big Five profilini YALNIZ bayrak açıkken okur. Bayrak kapalı → her zaman null → kişilik
  * payı eski DISC formülüyle hesaplanır (davranış birebir aynı). Bozuk Json → null (DISC'e düşer).
  */
+/** KARAR-54 (54.1 A): mentörün arketip kodu — Big Five kapalıysa ya da profil yoksa null. */
+function mentorArchetypeCode(rawBigFive: unknown): string | null {
+  const profile = readBigFive(rawBigFive);
+  return profile ? classifyArchetype(profile, 'MENTOR').primary : null;
+}
+
 function readBigFive(raw: unknown) {
   return config.features.bigFiveTestEnabled ? parseBigFiveProfile(raw) : null;
 }
@@ -436,6 +443,10 @@ export type RankedMentor = {
   // görüşmeli"). Yalnız AYNI kurumdaki mentör için dolar (paylaşımlı havuzda null) — aynı alanlar
   // kurum içi akrana GET /api/users/:id (USER_PUBLIC_SELECT) ile zaten açık. mentiNeeds DEĞİL.
   about: MentorAbout | null;
+  // KARAR-54 (54.1 A): mentörün arketip KODU (M1-M4) — kartta ad + rozet olarak gösterilir. Yalnız
+  // Big Five açıkken ve mentörün çekirdek profili varken dolar; ham OCEAN puanı DÖNMEZ (KARAR-60 A).
+  // Big Five kapalıyken (DISC) null — "menti mentörün DISC tipini görmez" kuralı orada aynen geçerli.
+  archetype: string | null;
 };
 
 export type MentorAbout = {
@@ -744,6 +755,7 @@ export async function rankMentorsForMenti(args: {
       isFaded,
       isCertified:     m.memberships.length > 0,
       about:           aboutById.get(m.id) ?? null,
+      archetype:       mentorArchetypeCode(m.bigFiveProfile),
     };
   });
 

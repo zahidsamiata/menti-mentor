@@ -108,6 +108,8 @@ function buildMentiFacingMentorItem(m: RankedMentor) {
     isCertified: m.isCertified,
     // QA A-05: mentörün mentilere yazdığı tanıtım (yalnız aynı kurum; boş alanlar null).
     about: m.about,
+    // KARAR-54 (54.1 A): arketip kodu (Big Five açıkken); ön yüz adı + rozeti gösterir. Ham puan yok.
+    archetype: m.archetype,
   };
 }
 
