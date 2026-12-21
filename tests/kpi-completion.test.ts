@@ -39,11 +39,24 @@ async function markDiscDone(userId: string) {
   await testPrisma.user.update({ where: { id: userId }, data: { discType: 'D', bigFiveProfile: BIG_FIVE } });
 }
 
-async function addMeeting(tenantId: string, mentorUserId: string, mentiUserId: string, status: MeetingStatus) {
+// COMPLETED görüşme varsayılan olarak TEYİTLİ (menti değerlendirmesi var) yazılır; `confirmed: false`
+// kimsenin "yapıldı" demediği kayıttır — KPI'da tamamlanan sayılmaz (meetingConfirmation.ts).
+async function addMeeting(
+  tenantId: string, mentorUserId: string, mentiUserId: string, status: MeetingStatus,
+  { confirmed = true }: { confirmed?: boolean } = {},
+) {
   const startsAt = new Date('2026-09-01T10:00:00Z');
-  await testPrisma.meeting.create({
+  const meeting = await testPrisma.meeting.create({
     data: { tenantId, mentorUserId, mentiUserId, startsAt, endsAt: new Date(startsAt.getTime() + 3_600_000), status },
   });
+  if (status === 'COMPLETED' && confirmed) {
+    await testPrisma.meetingCheckIn.create({
+      data: {
+        meetingId: meeting.id, tenantId, userId: mentiUserId, role: 'MENTI',
+        overallRating: 4, progressRating: 4, continueIntent: 'EVET',
+      },
+    });
+  }
 }
 
 describe('AJ-78: yönetici KPI — tamamlama oranları ve tamamlanan görüşme', () => {
@@ -68,6 +81,8 @@ describe('AJ-78: yönetici KPI — tamamlama oranları ve tamamlanan görüşme'
     await addMeeting(tenantA.id, mentorA.id, mentisA[0]!.id, 'COMPLETED');
     await addMeeting(tenantA.id, mentorA.id, mentisA[1]!.id, 'COMPLETED');
     await addMeeting(tenantA.id, mentorA.id, mentisA[2]!.id, 'SCHEDULED'); // tamamlanmamış — sayılmaz
+    // Teyitsiz COMPLETED (kimse değerlendirmedi) — tamamlanan sayılmaz.
+    await addMeeting(tenantA.id, mentorA.id, mentisA[2]!.id, 'COMPLETED', { confirmed: false });
 
     // B: 6 onaylı, DISC bitirmiş menti + 4 tamamlanan görüşme — A'da görünmemeli.
     const mentorB = await createMentor(tenantB.id);

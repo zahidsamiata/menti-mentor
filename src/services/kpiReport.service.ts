@@ -12,6 +12,7 @@
 
 import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
+import { CONFIRMED_HELD_WHERE } from './meetingConfirmation.js';
 import { config } from '../config.js';
 import { applyKAnonymity, K_ANONYMITY_THRESHOLD } from './mask.js';
 import { buildCheckInSuccessRate, CHECKIN_METRICS_CONFIG, type CheckInSuccessRate } from './checkInMetrics.js';
@@ -50,7 +51,7 @@ export interface KpiCompletion {
    * ölçüt: DISC baskın tipi (discType) dolu.
    */
   personality: KpiCompletionRate;
-  /** Kurumda COMPLETED durumundaki görüşme sayısı (kişi değil olay sayımı — aktif eşleşme gibi gizlenmez). */
+  /** Kurumda teyitli yapılmış görüşme sayısı (COMPLETED + en az bir değerlendirme; kişi değil olay sayımı — aktif eşleşme gibi gizlenmez). */
   completedMeetings: number;
   /** Ekran "en az N kişi" metnini sabitten kurabilsin diye. */
   minGroupSize: number;
@@ -164,8 +165,9 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     // (discType dolu). `discAssessmentCompletedAt` KULLANILMAZ: yalnız onay bekleyen (PENDING)
     // kullanıcıda, yönetici bildirimi için dolar — davetle onaylı gelen kullanıcıda hiç dolmaz.
     prisma.tenantMembership.count({ where: participantWhere(tenantId, personalityCompletedFilter()) }),
-    // Tamamlanan görüşme — kurum kapsamlı (görüşmenin kendi tenantId'si).
-    prisma.meeting.count({ where: { tenantId, status: 'COMPLETED' } }),
+    // Tamamlanan görüşme — kurum kapsamlı (görüşmenin kendi tenantId'si). Yalnız TEYİTLİ yapılmış
+    // görüşme sayılır (meetingConfirmation.ts): kimsenin "yapıldı" demediği COMPLETED kayıt sayılmaz.
+    prisma.meeting.count({ where: { tenantId, ...CONFIRMED_HELD_WHERE } }),
     // AJ-38: başarı oranı — görüşme değerlendirmeleri (check-in), kurum kapsamlı.
     prisma.meetingCheckIn.count({ where: { tenantId } }),
     prisma.meetingCheckIn.count({
