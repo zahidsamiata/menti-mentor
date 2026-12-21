@@ -22,7 +22,7 @@ import { CERT_CONFIG } from './certification.service.js';
 import { logger } from './logger.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { findTenantAdminUsers } from './membership.js';
-import { runMentorResponseReminderCron } from './mentorResponseReminder.js';
+import { runMentorResponseReminderCron, runPendingMeetingRequestReminderCron } from './mentorResponseReminder.js';
 import { feedbackReminderRecipients, runUpcomingMeetingReminderCron } from './meetingReminder.js';
 import { EXPIRED_PENDING_NOTE } from './meetingNotes.js';
 import { sendMeetingRequestExpiredEmail } from './meetingExpiryEmail.js';
@@ -580,8 +580,10 @@ export function startCronScheduler(): void {
 
   // Her gün 12:00 UTC (15:00 TR) — yanıtsız mesaj talebi: mentöre 3./7. gün hatırlatma,
   // 10. gün kurum yöneticisine e-posta (PN-16, KARAR-98). Mantık: mentorResponseReminder.ts.
+  // TT-03b: aynı tarif bekleyen görüşme (randevu) talepleri için — günlük pencere, günde TEK koşu varsayar.
   cron.schedule('0 12 * * *', () => {
     void runMentorResponseReminderCron();
+    void runPendingMeetingRequestReminderCron();
   }, { timezone: 'UTC' });
 
   console.log('[CRON] Haftalık görevler zamanlandı: Pazar 02:00 (tuning) + 03:00 (purge) UTC');

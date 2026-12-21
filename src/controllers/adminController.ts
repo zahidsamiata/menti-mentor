@@ -247,10 +247,13 @@ export async function adminListUsers(req: RequestWithTenant, res: Response) {
   // Modeli") — User.role/home tenant değil. Sorgu üyelik tablosundan başlar: prisma RLS eklentisi
   // (db.ts) üst-düzey `user` okumalarına User.tenantId (home tenant) enjekte eder, bu yüzden başka
   // kurumda home'u olan üye `prisma.user` ile hiç bulunamaz. Rol filtresi ve gösterilen rol bu
-  // kurumdaki üyelik rolüdür. Üyelik isActive şartı konmaz: yönetici pasife aldığında User.isActive
-  // düşer (üyelik aktif kalır) — "Pasif" filtresi User.isActive ile çalışır.
+  // kurumdaki üyelik rolüdür. "Pasif" filtresi User.isActive ile çalışır.
+  // TT-05: hesabını kapatan (KVKK anonimleştirme) üyenin TÜM üyelikleri pasife alınır — havuzda
+  // "[Silinmiş Kullanıcı]" kartı ve KPI'dan farklı toplam (32 ≠ 31) çıkmasın diye üyelik aktif olmalı.
+  // Yönetici askısı yalnız User.isActive'i düşürür (üyelik aktif kalır) → "Pasif" filtresi etkilenmez.
   const where = {
     tenantId: req.tenant.tenantId,
+    isActive: true,
     ...(role !== undefined && { role }),
     user: {
       ...(isActive !== undefined && { isActive }),

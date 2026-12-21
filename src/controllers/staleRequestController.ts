@@ -13,15 +13,21 @@ import { z } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { validateRequest } from '../middleware/validate.js';
-import { dismissStaleRequest, listStaleRequests, MENTOR_REMINDER_CONFIG } from '../services/mentorResponseReminder.js';
+import {
+  dismissStaleRequest, listStaleMeetingRequests, listStaleRequests, MENTOR_REMINDER_CONFIG,
+} from '../services/mentorResponseReminder.js';
 
 const StaleRequestParamsSchema = z.object({ conversationId: z.string().trim().min(1).max(64) });
 const EmptyBodySchema = z.object({}).strict();
 
 /** GET /api/admin/stale-requests */
 export async function getStaleRequests(req: RequestWithTenant, res: Response) {
-  const items = await listStaleRequests(req.tenant.tenantId);
-  return res.json({ thresholdDays: MENTOR_REMINDER_CONFIG.escalateAfterDays, items });
+  // TT-03b: bekleyen görüşme (randevu) talepleri ayrı listede — `items` (mesaj talepleri) şekli korunur.
+  const [items, meetingItems] = await Promise.all([
+    listStaleRequests(req.tenant.tenantId),
+    listStaleMeetingRequests(req.tenant.tenantId),
+  ]);
+  return res.json({ thresholdDays: MENTOR_REMINDER_CONFIG.escalateAfterDays, items, meetingItems });
 }
 
 /** POST /api/admin/stale-requests/:conversationId/dismiss — "yoksay" (idempotent). */

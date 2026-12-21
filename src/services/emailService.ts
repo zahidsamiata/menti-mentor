@@ -523,16 +523,44 @@ export async function sendMentorNoResponseEscalationEmail(args: {
   adminName: string;
   mentorName: string;
   daysWaiting: number;
+  /** TT-03b: bekleyen görüşme (randevu) talebi için de kullanılır; varsayılan mesaj talebi. */
+  requestKind?: 'message' | 'meeting';
 }): Promise<boolean> {
   const panelUrl = `${config.frontendBaseUrl}/admin/kpi`;
+  const isMeeting = args.requestKind === 'meeting';
+  const what = isMeeting ? 'görüşme talebine' : 'mesaj talebine';
+  const actions = isMeeting
+    ? 'mentöre mesaj gönderebilir ya da iletişim bilgisini görebilirsiniz. Talep, görüşme saati geçince kendiliğinden kapanır.'
+    : 'mentöre mesaj gönderebilir, iletişim bilgisini görebilir ya da uyarıyı yoksayabilirsiniz.';
   return send(
     args.toEmail,
     'Yanıt bekleyen bir mentorluk talebi var',
     `<p>Merhaba ${escapeHtml(args.adminName)},</p>
-     <p>Mentör <strong>${escapeHtml(args.mentorName)}</strong>, bir mentinin mesaj talebine
+     <p>Mentör <strong>${escapeHtml(args.mentorName)}</strong>, bir mentinin ${what}
         <strong>${escapeHtml(args.daysWaiting)} gündür</strong> yanıt vermedi.</p>
-     <p>Yönetici panelindeki "Yanıt bekleyen talepler" listesinden mentöre mesaj gönderebilir,
-        iletişim bilgisini görebilir ya da uyarıyı yoksayabilirsiniz.</p>
+     <p>Yönetici panelindeki "Yanıt bekleyen talepler" listesinden ${actions}</p>
      <p><a href="${escapeHtml(panelUrl)}">Yönetici panelini açın</a></p>`,
+  );
+}
+
+// TT-03b: menti görüşme (randevu) talebi gönderdi, mentör onaylamadı/reddetmedi → 3. ve 7. gün
+// mentöre hatırlatma. Menti adı ve talep mesajı e-postaya KONMAZ — yalnız görüşme saati + bağlantı.
+export async function sendPendingMeetingReminderEmail(args: {
+  toEmail: string;
+  mentorName: string;
+  scheduledAt: Date;
+  reminderNo: 1 | 2;
+}): Promise<boolean> {
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
+  const opening = args.reminderNo === 1
+    ? 'Bir menti birkaç gün önce sizden görüşme talep etti ve yanıtınızı bekliyor.'
+    : 'Bir mentinin görüşme talebi yaklaşık bir haftadır yanıtınızı bekliyor.';
+  return send(
+    args.toEmail,
+    'Bir görüşme talebi yanıtınızı bekliyor',
+    `<p>Merhaba ${escapeHtml(args.mentorName)},</p>
+     <p>${opening} Talep edilen saat: <strong>${tarih}</strong> (Türkiye saati).</p>
+     <p>Uygunsanız onaylayabilir, değilseniz talebi nazikçe reddedebilirsiniz — menti böylece başka bir saat seçebilir.</p>
+     ${emailButton('/mentor', 'Talebi Görüntüle')}`,
   );
 }

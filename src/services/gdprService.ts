@@ -36,6 +36,9 @@ import { logger } from './logger.js';
 import { deleteLocalAvatar } from './avatarStorage.js';
 import { revokeConsent } from './consentService.js';
 import { ACCOUNT_CLOSED_NOTE } from './meetingNotes.js';
+import { dissolveMatchesForProfileTx } from './meetingMatch.service.js';
+import { sendMeetingCancelledEmail } from './emailService.js';
+import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import {
   MEMBERSHIP_EXPORT_SELECT,
   type MembershipExport,
@@ -126,6 +129,9 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
 
   const anonymizedEmail = `${ANON_EMAIL_PREFIX}${userId}@anon.invalid`;
 
+  // TT-03: kapanışta iptal edilen ileri tarihli görüşmeler — commit SONRASI karşı tarafa e-posta için.
+  let cancelledMeetings: CancelledByClosure[] = [];
+
   await prisma.$transaction(async (tx) => {
     // Kullanıcı PII alanlarını temizle
     await tx.user.update({
@@ -188,6 +194,9 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     if (profile) {
       await tx.match.updateMany({ where: { mentorId: profile.id }, data: { mentorArchetype: ANON_ARCHETYPE } });
       await tx.match.updateMany({ where: { mentiId: profile.id }, data: { mentiArchetype: ANON_ARCHETYPE } });
+      // TT-04: kapanan hesabın aktif eşleşmeleri kapanır — "Aktif Eşleşme" ve "Mentörsüz Menti"
+      // sayımları silinmiş kullanıcıyla eşleşmeyi canlı saymasın.
+      await dissolveMatchesForProfileTx(tx, profile.id);
     }
 
     // ── Oturum/token iptali (madde 39) — anonimleşen kullanıcı eski token'la işlem yapamamalı.
@@ -217,12 +226,21 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     // aksi halde karşı tarafın panelinde "[Silinmiş Kullanıcı]" için Onayla/Reddet ya da onaylı görüşme
     // kalıyordu (kapatma penceresi "görüşmeleriniz kapanır" diyor). Metin temizliğinden SONRA:
     // sabit not PII içermez ve karşı tarafa nedeni "hesap kapandı" olarak gösterir (meetingNotes).
+    const closureCutoff = new Date();
+    const openFutureMeetings = {
+      OR: [{ mentorUserId: userId }, { mentiUserId: userId }],
+      status: { in: [MeetingStatus.PENDING, MeetingStatus.SCHEDULED, MeetingStatus.APPROVED] },
+      startsAt: { gt: closureCutoff },
+    } satisfies Prisma.MeetingWhereInput;
+    // TT-03: iptal edilecekleri önce oku (bildirim için). Açık `tenantId` koşulu, istek bağlamının
+    // kurum filtresini (db.ts) bilinçli aşar: aşağıdaki iptal (yazma) zaten tüm kurumları kapsar,
+    // bildirim de aynı kümeye gitmeli. Yalnız kimlik + saat seçilir.
+    cancelledMeetings = await tx.meeting.findMany({
+      where:  { ...openFutureMeetings, tenantId: { not: '' } },
+      select: { tenantId: true, mentorUserId: true, mentiUserId: true, startsAt: true },
+    });
     await tx.meeting.updateMany({
-      where: {
-        OR: [{ mentorUserId: userId }, { mentiUserId: userId }],
-        status: { in: [MeetingStatus.PENDING, MeetingStatus.SCHEDULED, MeetingStatus.APPROVED] },
-        startsAt: { gt: new Date() },
-      },
+      where: openFutureMeetings,
       data: { status: MeetingStatus.CANCELLED, notes: ACCOUNT_CLOSED_NOTE },
     });
     // Görüşme check-in notları — yazarı userId (sahiplik net).
@@ -273,6 +291,9 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
   // public URL kalmadı). deleteLocalAvatar ENOENT'i sessiz geçer, gerçek hatayı loglar (yetim dosya).
   await deleteLocalAvatar(previousAvatarUrl);
 
+  // TT-03: iptal edilen her görüşmenin karşı tarafına normal iptaldeki e-posta (non-fatal, beklenmez).
+  void notifyCounterpartsOfClosure(userId, cancelledMeetings);
+
   const fieldsCleared = [
     'fullName', 'email', 'bioSummary', 'expertiseDetails', 'targetAudience',
     'volunteerHistory', 'pastProjects', 'education', 'selfProfile',
@@ -288,6 +309,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     'userReport.description', 'userReport.reviewNote', 'mentorshipAgreement.mentiGoal',
     'match.mentorArchetype', 'match.mentiArchetype',
     'meeting.status (ileri tarihli açık görüşmeler iptal)',
+    'match.status (aktif eşleşmeler kapatıldı)',
   ];
 
   void logger.info('SYSTEM', 'KVKK: Kullanıcı anonimleştirildi', {
@@ -301,6 +323,45 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     anonymizedAt: new Date().toISOString(),
     fieldsCleared,
   };
+}
+
+type CancelledByClosure = { tenantId: string; mentorUserId: string; mentiUserId: string; startsAt: Date };
+
+/** E-postada iptal edenin adı yerine geçen nötr ifade — kapanan hesabın adı zaten anonimleşti. */
+export const CLOSED_ACCOUNT_CANCELLER_LABEL = 'Hesabını kapatan görüşme tarafı';
+
+/**
+ * TT-03: hesap kapanınca iptal edilen görüşmelerin karşı tarafına "Görüşme İptal Edildi" e-postası
+ * (cancelMeeting ile aynı şablon). Hata ana akışı etkilemez; log'a kişi verisi yazılmaz.
+ */
+export async function notifyCounterpartsOfClosure(
+  closedUserId: string,
+  meetings: ReadonlyArray<CancelledByClosure>,
+): Promise<number> {
+  let sent = 0;
+  for (const m of meetings) {
+    const recipientId = m.mentorUserId === closedUserId ? m.mentiUserId : m.mentorUserId;
+    try {
+      const recipient = await prisma.user.findFirst({
+        where:  { id: recipientId, tenantId: m.tenantId, isActive: true },
+        select: USER_CONTACT_SELECT,
+      });
+      if (!recipient?.email) continue;
+      const ok = await sendMeetingCancelledEmail({
+        toEmail:         recipient.email,
+        recipientName:   recipient.fullName,
+        cancelledByName: CLOSED_ACCOUNT_CANCELLER_LABEL,
+        scheduledAt:     m.startsAt,
+      });
+      if (ok) sent++;
+    } catch (err) {
+      void logger.warn('EMAIL', 'Hesap kapanışı iptal bildirimi gönderilemedi', {
+        tenantId: m.tenantId,
+        message:  err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return sent;
 }
 
 // ─── 2. Hard Delete ───────────────────────────────────────────────────────────
