@@ -28,6 +28,9 @@ import { logger } from './logger.js';
 import { calculateMatchScore } from './scoring.service.js';
 import { resolveSectorScore } from './sector-scorer.service.js';
 import { NEUTRAL_SCORE, WEIGHTS } from './scoring.config.js';
+import { config } from '../config.js';
+import { parseBigFiveProfile } from './bigFiveProfileService.js';
+import { classifyArchetype } from './archetypeClassifier.js';
 
 /** Arketip hesaplanmamış tarafın Match satırına yazılan değer (kolon NOT NULL). FE "Belirlenmedi" gösterir. */
 export const UNKNOWN_ARCHETYPE = 'UNKNOWN';
@@ -94,7 +97,26 @@ async function computeScores(tenantId: string, mentor: UserProfile, menti: UserP
     where: { tenantId, userId: mentor.userId },
     select: { qualityMultiplier: true },
   });
-  return buildMatchScores(mentor.archetype, menti.archetype, sectorScore, membership?.qualityMultiplier ?? 1.0);
+  const [mentorArchetype, mentiArchetype] = await Promise.all([
+    resolveArchetype(mentor, 'MENTOR'),
+    resolveArchetype(menti, 'MENTI'),
+  ]);
+  return buildMatchScores(mentorArchetype, mentiArchetype, sectorScore, membership?.qualityMultiplier ?? 1.0);
+}
+
+/**
+ * PN-19/IC-14: Big Five açıkken ve kişinin Big Five profili varsa arketip ondan sınıflandırılır
+ * (kanonik ölçüm, KARAR-58 A); yoksa saklı `UserProfile.archetype` (eski DISC türevi) kullanılır.
+ * Yönetici eşleşmeler sayfası bu kodu ad olarak gösterir.
+ */
+async function resolveArchetype(profile: UserProfile, role: 'MENTOR' | 'MENTI'): Promise<string | null> {
+  if (config.features.bigFiveTestEnabled) {
+    // eslint-disable-next-line no-restricted-syntax -- çiftin kişisi: userId çağıranın doğruladığı görüşmeden gelir
+    const user = await prisma.user.findUnique({ where: { id: profile.userId }, select: { bigFiveProfile: true } });
+    const ocean = parseBigFiveProfile(user?.bigFiveProfile ?? null);
+    if (ocean) return classifyArchetype(ocean, role).primary;
+  }
+  return profile.archetype;
 }
 
 function linkPairMeetings(pair: MeetingPair, matchId: string): Promise<{ count: number }> {
