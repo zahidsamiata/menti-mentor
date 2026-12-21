@@ -120,9 +120,10 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
       _count: { id: true },
     }),
 
-    // Aktif eşleşmeler (APPROVED opt-in sayısı)
-    prisma.visibilityOptIn.count({
-      where: { tenantId, status: 'APPROVED' },
+    // Aktif eşleşmeler — S-08: kaynak `Match` (ilk onaylanan görüşmede açılır, meetingMatch.service).
+    // Eskiden APPROVED opt-in sayılıyordu; canlı akış (takvimden randevu) opt-in yazmadığı için hep 0'dı.
+    prisma.match.count({
+      where: { tenantId, status: 'ACTIVE' },
     }),
 
     // Bekleyen talep kuyruğu
