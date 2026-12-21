@@ -508,6 +508,23 @@ export function matchesSector(sectorTags: ReadonlyArray<string>, sector: string 
   return sectorTags.some((t) => normalizeSectorTag(t) === wanted);
 }
 
+/**
+ * KARAR-104 A: verilen mentörlerden en az biri randevuya açık mı? Açık = görünürlük açık VE en az bir
+ * aktif müsaitlik bloğu var (aşağıdaki isBookable ile aynı tanım). Tek sorgu, N+1 yok.
+ */
+async function anyBookableMentor(
+  mentors: ReadonlyArray<{ id: string; mentorVisibilityEnabled: boolean }>,
+  eligibleTenantIds: string[],
+): Promise<boolean> {
+  const visibleIds = mentors.filter((m) => m.mentorVisibilityEnabled).map((m) => m.id);
+  if (visibleIds.length === 0) return false;
+  const block = await prisma.availabilityBlock.findFirst({
+    where: { userId: { in: visibleIds }, tenantId: { in: eligibleTenantIds }, isActive: true },
+    select: { id: true },
+  });
+  return block !== null;
+}
+
 export async function rankMentorsForMenti(args: {
   mentiId: string;
   mentiTenantId: string;
@@ -645,8 +662,14 @@ export async function rankMentorsForMenti(args: {
   // durumuna (PS-10 boş-liste mesajı) yalnız GERÇEKTEN mentör yokken düşer, baraj yüzünden değil.
   // PILOT-D: kaçış "hiç geçen yok" yerine "MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD'dan az geçen var"
   // durumunda tetiklenir. `scored` skora göre sıralı olduğundan geçenler zaten önde kalır.
-  const withinThreshold =
-    aboveThreshold.length >= MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD ? aboveThreshold : scored;
+  // KARAR-104 A: barajı geçen mentörlerin HİÇBİRİ randevuya açık değilse (görünürlük kapalı ya da
+  // aktif müsaitlik bloğu yok) baraj altındakiler de gösterilir — menti "kimse yok" sanıp bırakmasın.
+  // Soluk kartlar yine soluk kalır; geçenler skor sırasıyla önde durur.
+  const thresholdApplies =
+    aboveThreshold.length >= MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD &&
+    aboveThreshold.length < scored.length &&
+    (await anyBookableMentor(aboveThreshold.map((s) => s.mentor), eligibleTenantIds));
+  const withinThreshold = thresholdApplies ? aboveThreshold : scored;
 
   // SEKTÖR filtresi eşik/kaçış hesabından SONRA uygulanır: filtreli liste, filtresiz listenin
   // birebir alt kümesidir (aynı skor, aynı sıra, aynı baraj). Önce uygulansaydı deadlock kaçışı
