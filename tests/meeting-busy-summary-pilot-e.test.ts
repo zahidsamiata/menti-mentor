@@ -123,7 +123,7 @@ describe('PILOT-E — çift randevu / dolu saatler / özet', () => {
     await meeting('SCHEDULED', atUtc(9));
     const res = await book(atUtc(9));
     expect(res.status).toBe(409);
-    expect(res.body.error).toBe('Bu saatte taraflardan birinin başka görüşmesi var.');
+    expect(res.body.error).toBe('Bu saat artık uygun değil: bu saatte onaylanmış bir görüşme var. Lütfen başka bir saat seç.');
   });
 
   it('iptal edilmiş görüşmenin saati ve bitişik saat serbest → 201', async () => {
