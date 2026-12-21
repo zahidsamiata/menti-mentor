@@ -121,11 +121,68 @@ describe('BF-3: /api/personality uçları', () => {
     expect(typeof last!.body.coreCompletedAt).toBe('string');
     expect(Number.isNaN(Date.parse(last!.body.coreCompletedAt))).toBe(false);
     expect(JSON.stringify(last!.body)).not.toMatch(/"[ocean]":/);
+    // PN-06: sonuç kartı — ana + yakın tip KODU (menti ailesi), puan yok.
+    expect(last!.body.archetype).toEqual({
+      primary: expect.stringMatching(/^m[1-4]$/),
+      secondary: expect.stringMatching(/^m[1-4]$/),
+      isClose: expect.any(Boolean),
+    });
+    expect(last!.body.archetype.primary).not.toBe(last!.body.archetype.secondary);
     const u = await testPrisma.user.findUnique({ where: { id: menti.id }, select: { bigFiveProfile: true } });
     expect(u!.bigFiveProfile).toMatchObject({ answered: 5 });
     // Başka kullanıcının profili etkilenmez
     const o = await testPrisma.user.findUnique({ where: { id: other.id }, select: { bigFiveProfile: true } });
     expect(o!.bigFiveProfile).toBeNull();
+  });
+});
+
+describe('I-01: /api/personality/approach-guides', () => {
+  let http: TestAgent;
+  beforeEach(async () => { await cleanDb(); setFlag(true); http = supertest.agent(createApp()); });
+  afterEach(() => setFlag(ORIGINAL_FLAG));
+
+  const PROFILE = { o: 40, c: 80, e: 50, a: 50, n: 50, answered: 5 }; // menti → m1, mentör → M1/M4 ailesi
+
+  async function meeting(tenantId: string, mentorUserId: string, mentiUserId: string, status: 'APPROVED' | 'PENDING') {
+    const startsAt = new Date('2026-12-01T10:00:00Z');
+    await testPrisma.meeting.create({
+      data: { tenantId, mentorUserId, mentiUserId, startsAt, endsAt: new Date(startsAt.getTime() + 3_600_000), status },
+    });
+  }
+
+  it('onaylı görüşmedeki karşı tarafın arketip kodu döner; ham profil dönmez; onaysız/başka çift görünmez', async () => {
+    const tenant = await createTenant();
+    const mentor = await createMentor(tenant.id);
+    const menti = await createMenti(tenant.id);
+    const pendingMenti = await createMenti(tenant.id);
+    for (const u of [mentor, menti, pendingMenti]) {
+      await testPrisma.user.update({ where: { id: u.id }, data: { bigFiveProfile: PROFILE } });
+    }
+    await meeting(tenant.id, mentor.id, menti.id, 'APPROVED');
+    await meeting(tenant.id, mentor.id, pendingMenti.id, 'PENDING');
+
+    const asMentor = await http.get('/api/personality/approach-guides').set(tenantHeaders(tenant.id, tokenFor(mentor))).expect(200);
+    expect(asMentor.body.items).toEqual([
+      { counterpartUserId: menti.id, counterpartName: menti.fullName, counterpartRole: 'MENTI', archetype: 'm1' },
+    ]);
+    expect(JSON.stringify(asMentor.body)).not.toContain('"c":80');
+
+    const asMenti = await http.get('/api/personality/approach-guides').set(tenantHeaders(tenant.id, tokenFor(menti))).expect(200);
+    expect(asMenti.body.items).toHaveLength(1);
+    expect(asMenti.body.items[0]).toMatchObject({ counterpartUserId: mentor.id, counterpartRole: 'MENTOR' });
+    expect(asMenti.body.items[0].archetype).toMatch(/^M[1-4]$/);
+
+    // Onaysız görüşmenin mentisi kimseyi görmez.
+    const asPending = await http.get('/api/personality/approach-guides').set(tenantHeaders(tenant.id, tokenFor(pendingMenti))).expect(200);
+    expect(asPending.body.items).toEqual([]);
+  });
+
+  it('bayrak kapalı → boş liste', async () => {
+    setFlag(false);
+    const tenant = await createTenant();
+    const menti = await createMenti(tenant.id);
+    const res = await http.get('/api/personality/approach-guides').set(tenantHeaders(tenant.id, tokenFor(menti))).expect(200);
+    expect(res.body.items).toEqual([]);
   });
 });
 

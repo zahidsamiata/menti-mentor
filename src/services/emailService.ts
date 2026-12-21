@@ -280,9 +280,9 @@ export async function sendAdminTestCompletedNotification(args: {
 }): Promise<void> {
   await send(
     args.toEmail,
-    `[${args.tenantName}] Kullanıcı DISC Testini Tamamladı — Onay Bekliyor`,
+    `[${args.tenantName}] Kullanıcı Kişilik Testini Tamamladı — Onay Bekliyor`,
     `<p>Merhaba ${escapeHtml(args.adminName)},</p>
-     <p><strong>${escapeHtml(args.userName)}</strong> (${escapeHtml(roleLabel(args.userRole))}) DISC kişilik analizini tamamladı.</p>
+     <p><strong>${escapeHtml(args.userName)}</strong> (${escapeHtml(roleLabel(args.userRole))}) kişilik testini tamamladı.</p>
      <p>Kullanıcı eşleşme havuzuna dahil edilebilmesi için onayınızı bekliyor.</p>
      <p>Lütfen admin panelinizden inceleyip onaylayın veya reddedin.</p>`,
   );
@@ -312,7 +312,7 @@ export async function sendAlgorithmAdjustmentProposal(args: {
      <table style="border-collapse:collapse;width:100%">
        <tr><th style="text-align:left;padding:8px;background:#f3f4f6">Kriter</th><th style="padding:8px;background:#f3f4f6">Önceki</th><th style="padding:8px;background:#f3f4f6">Önerilen</th></tr>
        <tr><td style="padding:8px">Sektör Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevSector)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newSector)}</strong></td></tr>
-       <tr><td style="padding:8px">Kişilik/DISC Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevDisc)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newDisc)}</strong></td></tr>
+       <tr><td style="padding:8px">Kişilik Uyumu Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevDisc)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newDisc)}</strong></td></tr>
      </table>
      <p><strong>Neden bu öneri?</strong><br>${escapeHtml(args.reason)}</p>
      <p>NPS Verileri: 1. ay = ${escapeHtml(formatNpsSample(args.phase1Nps))} | 3. ay = ${escapeHtml(formatNpsSample(args.phase3Nps))}</p>
@@ -523,16 +523,44 @@ export async function sendMentorNoResponseEscalationEmail(args: {
   adminName: string;
   mentorName: string;
   daysWaiting: number;
+  /** TT-03b: bekleyen görüşme (randevu) talebi için de kullanılır; varsayılan mesaj talebi. */
+  requestKind?: 'message' | 'meeting';
 }): Promise<boolean> {
   const panelUrl = `${config.frontendBaseUrl}/admin/kpi`;
+  const isMeeting = args.requestKind === 'meeting';
+  const what = isMeeting ? 'görüşme talebine' : 'mesaj talebine';
+  const actions = isMeeting
+    ? 'mentöre mesaj gönderebilir ya da iletişim bilgisini görebilirsiniz. Talep, görüşme saati geçince kendiliğinden kapanır.'
+    : 'mentöre mesaj gönderebilir, iletişim bilgisini görebilir ya da uyarıyı yoksayabilirsiniz.';
   return send(
     args.toEmail,
     'Yanıt bekleyen bir mentorluk talebi var',
     `<p>Merhaba ${escapeHtml(args.adminName)},</p>
-     <p>Mentör <strong>${escapeHtml(args.mentorName)}</strong>, bir mentinin mesaj talebine
+     <p>Mentör <strong>${escapeHtml(args.mentorName)}</strong>, bir mentinin ${what}
         <strong>${escapeHtml(args.daysWaiting)} gündür</strong> yanıt vermedi.</p>
-     <p>Yönetici panelindeki "Yanıt bekleyen talepler" listesinden mentöre mesaj gönderebilir,
-        iletişim bilgisini görebilir ya da uyarıyı yoksayabilirsiniz.</p>
+     <p>Yönetici panelindeki "Yanıt bekleyen talepler" listesinden ${actions}</p>
      <p><a href="${escapeHtml(panelUrl)}">Yönetici panelini açın</a></p>`,
+  );
+}
+
+// TT-03b: menti görüşme (randevu) talebi gönderdi, mentör onaylamadı/reddetmedi → 3. ve 7. gün
+// mentöre hatırlatma. Menti adı ve talep mesajı e-postaya KONMAZ — yalnız görüşme saati + bağlantı.
+export async function sendPendingMeetingReminderEmail(args: {
+  toEmail: string;
+  mentorName: string;
+  scheduledAt: Date;
+  reminderNo: 1 | 2;
+}): Promise<boolean> {
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
+  const opening = args.reminderNo === 1
+    ? 'Bir menti birkaç gün önce sizden görüşme talep etti ve yanıtınızı bekliyor.'
+    : 'Bir mentinin görüşme talebi yaklaşık bir haftadır yanıtınızı bekliyor.';
+  return send(
+    args.toEmail,
+    'Bir görüşme talebi yanıtınızı bekliyor',
+    `<p>Merhaba ${escapeHtml(args.mentorName)},</p>
+     <p>${opening} Talep edilen saat: <strong>${tarih}</strong> (Türkiye saati).</p>
+     <p>Uygunsanız onaylayabilir, değilseniz talebi nazikçe reddedebilirsiniz — menti böylece başka bir saat seçebilir.</p>
+     ${emailButton('/mentor', 'Talebi Görüntüle')}`,
   );
 }

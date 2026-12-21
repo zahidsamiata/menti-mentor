@@ -12,11 +12,21 @@
  *
  * Paylaşımlı havuz (mentör konuşmanın kurumunun üyesi değil): hatırlatma mentöre gider; yönetici
  * bildirimi ve panel listesi GİTMEZ — hangi kurumun yöneticisine gideceği KARAR-98 alt sorusu, cevapsız.
+ *
+ * TT-03b: bekleyen GÖRÜŞME (randevu) talepleri de aynı tarifle kapsanır (dosya sonu):
+ * `runPendingMeetingRequestReminderCron` + panel listesindeki `meetingItems`. Meeting tablosunda
+ * aşama işareti kolonu YOK (şema değişikliği yapılmadı) → aşama "günlük pencere" ile seçilir:
+ * cron günde bir kez (12:00 UTC) koşar, talep yaşı [3,4) / [7,8) / [10,11) gün aralığındaysa o
+ * aşama gönderilir — her talep her pencereye bir kez düşer. Bedeli: cron o gün koşmazsa aşama
+ * atlanır; elle iki kez tetiklenirse aynı gün tekrar gönderilebilir. Panelde yoksay da yoktur
+ * (işaret kolonu gerektirir); talep mentör yanıtlayınca ya da saati geçince listeden kendiliğinden düşer.
  */
 
 import { prisma } from '../db.js';
 import { logger } from './logger.js';
-import { sendMentorNoResponseEscalationEmail, sendMentorResponseReminderEmail } from './emailService.js';
+import {
+  sendMentorNoResponseEscalationEmail, sendMentorResponseReminderEmail, sendPendingMeetingReminderEmail,
+} from './emailService.js';
 import { notifyMentorResponseReminder } from './notificationService.js';
 
 export const MENTOR_REMINDER_CONFIG = {
@@ -359,4 +369,168 @@ export async function dismissStaleRequest(args: {
     tenantId: args.tenantId, conversationId: args.conversationId, byUserId: args.byUserId,
   });
   return 'dismissed';
+}
+
+// ─── TT-03b: bekleyen görüşme (randevu) talepleri ────────────────────────────
+
+/**
+ * Saf: bekleyen görüşme talebi için bugünkü aşama — günlük pencere (dosya başı). İşaret kolonu yok;
+ * cron günde bir koştuğu için her pencereye tam bir kez düşülür.
+ */
+export function computePendingMeetingReminderStage(createdAt: Date, now: Date): MentorReminderStage {
+  const ageDays = (now.getTime() - createdAt.getTime()) / DAY_MS;
+  const cfg = MENTOR_REMINDER_CONFIG;
+  const inWindow = (startDay: number) => ageDays >= startDay && ageDays < startDay + 1;
+  if (inWindow(cfg.escalateAfterDays)) return 'escalate';
+  if (inWindow(cfg.reminder2AfterDays)) return 'reminder2';
+  if (inWindow(cfg.reminder1AfterDays)) return 'reminder1';
+  return 'none';
+}
+
+/** Kurumların aktif yöneticileri — kurum başına liste (tek sorgu). */
+async function findTenantAdmins(tenantIds: string[]): Promise<Map<string, { email: string; fullName: string }[]>> {
+  const byTenant = new Map<string, { email: string; fullName: string }[]>();
+  if (tenantIds.length === 0) return byTenant;
+  const rows = await prisma.tenantMembership.findMany({
+    where:  {
+      tenantId: { in: tenantIds }, role: 'ADMIN', isActive: true,
+      user: { isActive: true, approvalStatus: { not: 'REJECTED' } },
+    },
+    select: { tenantId: true, user: { select: { email: true, fullName: true } } },
+  });
+  for (const m of rows) {
+    const list = byTenant.get(m.tenantId) ?? [];
+    list.push(m.user);
+    byTenant.set(m.tenantId, list);
+  }
+  return byTenant;
+}
+
+/**
+ * TT-03b: bekleyen görüşme taleplerine mentör hatırlatması (3./7. gün) + yönetici e-postası (10. gün).
+ * PN-16 mesaj talebi cron'uyla aynı zamanlayıcıda koşar. Log'a yalnız görüşme/kurum kimliği yazılır.
+ */
+export async function runPendingMeetingRequestReminderCron(now: Date = new Date()): Promise<{
+  reminder1: number;
+  reminder2: number;
+  escalated: number;
+  failed: number;
+}> {
+  const result = { reminder1: 0, reminder2: 0, escalated: 0, failed: 0 };
+  try {
+    const cfg = MENTOR_REMINDER_CONFIG;
+    const oldest = new Date(now.getTime() - (cfg.escalateAfterDays + 1) * DAY_MS);
+    const youngest = new Date(now.getTime() - cfg.reminder1AfterDays * DAY_MS);
+    const candidates = await prisma.meeting.findMany({
+      where: {
+        status:    'PENDING',
+        startsAt:  { gt: now },
+        createdAt: { gt: oldest, lte: youngest },
+        tenant:    { isActive: true },
+        menti:     { isActive: true },
+        mentor:    { isActive: true },
+      },
+      select: {
+        id: true, tenantId: true, mentorUserId: true, createdAt: true, startsAt: true,
+        mentor: { select: { email: true, fullName: true, tenantId: true } },
+      },
+    });
+    const planned = candidates
+      .map((m) => ({ m, stage: computePendingMeetingReminderStage(m.createdAt, now) }))
+      .filter((p) => p.stage !== 'none');
+    if (planned.length === 0) return result;
+
+    const activeMemberships = await findActiveMentorMemberships([...new Set(planned.map((p) => p.m.mentorUserId))]);
+    const escalationTenants = [...new Set(planned
+      .filter((p) => p.stage === 'escalate' && activeMemberships.has(`${p.m.mentorUserId}:${p.m.tenantId}`))
+      .map((p) => p.m.tenantId))];
+    const adminsByTenant = await findTenantAdmins(escalationTenants);
+
+    for (const { m, stage } of planned) {
+      const inMeetingTenant = activeMemberships.has(`${m.mentorUserId}:${m.tenantId}`);
+      if (!inMeetingTenant && !activeMemberships.has(`${m.mentorUserId}:${m.mentor.tenantId}`)) continue;
+      try {
+        if (stage === 'reminder1' || stage === 'reminder2') {
+          const ok = await sendPendingMeetingReminderEmail({
+            toEmail:     m.mentor.email,
+            mentorName:  m.mentor.fullName,
+            scheduledAt: m.startsAt,
+            reminderNo:  stage === 'reminder1' ? 1 : 2,
+          });
+          if (ok) result[stage]++;
+          else {
+            result.failed++;
+            void logger.warn('EMAIL', 'Görüşme talebi hatırlatması gönderilemedi', { meetingId: m.id, stage });
+          }
+          continue;
+        }
+        if (!inMeetingTenant) continue; // paylaşımlı havuz: yönetici bildirimi yok (PN-16 ile aynı)
+        const admins = adminsByTenant.get(m.tenantId) ?? [];
+        let anySent = false;
+        for (const admin of admins) {
+          const ok = await sendMentorNoResponseEscalationEmail({
+            toEmail:     admin.email,
+            adminName:   admin.fullName,
+            mentorName:  m.mentor.fullName,
+            daysWaiting: daysWaiting(m.createdAt, now),
+            requestKind: 'meeting',
+          });
+          if (ok) anySent = true;
+        }
+        if (anySent) result.escalated++;
+        else if (admins.length > 0) result.failed++;
+      } catch (err) {
+        result.failed++;
+        void logger.error('SYSTEM', 'Görüşme talebi hatırlatması başarısız', { meetingId: m.id, error: String(err) });
+      }
+    }
+    void logger.info('SYSTEM', 'Cron: Bekleyen görüşme talebi hatırlatması tamamlandı', result);
+    return result;
+  } catch (err) {
+    void logger.error('SYSTEM', 'Cron: Bekleyen görüşme talebi hatırlatması başarısız', { error: String(err) });
+    return result;
+  }
+}
+
+export interface StaleMeetingRequestItem {
+  meetingId: string;
+  createdAt: string;
+  startsAt: string;
+  daysWaiting: number;
+  mentor: { id: string; fullName: string; email: string };
+}
+
+/**
+ * TT-03b: kurumun 10+ gündür yanıtsız bekleyen görüşme talepleri (saati henüz geçmemiş). Konuşma
+ * listesiyle aynı kapsam: yalnız bu kurum, mentörü bu kurumda aktif MENTOR. Menti kimliği ve talep
+ * mesajı DÖNMEZ (veri minimizasyonu).
+ */
+export async function listStaleMeetingRequests(tenantId: string, now: Date = new Date()): Promise<StaleMeetingRequestItem[]> {
+  const cutoff = new Date(now.getTime() - MENTOR_REMINDER_CONFIG.escalateAfterDays * DAY_MS);
+  const meetings = await prisma.meeting.findMany({
+    where: {
+      tenantId,
+      status:    'PENDING',
+      startsAt:  { gt: now },
+      createdAt: { lte: cutoff },
+      menti:     { isActive: true },
+      mentor: {
+        isActive:    true,
+        memberships: { some: { tenantId, role: 'MENTOR', isActive: true } },
+      },
+    },
+    select: {
+      id: true, createdAt: true, startsAt: true,
+      mentor: { select: { id: true, fullName: true, email: true } },
+    },
+    orderBy: { createdAt: 'asc' },
+    take: MENTOR_REMINDER_CONFIG.staleListLimit,
+  });
+  return meetings.map((m) => ({
+    meetingId:   m.id,
+    createdAt:   m.createdAt.toISOString(),
+    startsAt:    m.startsAt.toISOString(),
+    daysWaiting: daysWaiting(m.createdAt, now),
+    mentor:      m.mentor,
+  }));
 }

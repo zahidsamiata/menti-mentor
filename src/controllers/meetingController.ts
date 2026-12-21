@@ -13,8 +13,12 @@ import { isPairBlocked } from '../services/blockList.js';
 import { isPairBlockedInTenants } from '../services/pairBlockGuard.js';
 import { USER_CONTACT_SELECT, USER_IDENTITY_SELECT } from '../utils/userSelect.js';
 import { activeMemberRoleWhere } from '../services/membership.js';
-import { AUTO_DECLINED_NOTE, MENTI_BOOKED_ELSEWHERE_NOTE, buildCancelNote, classifyCancellation, classifyMenteeUpdate } from '../services/meetingNotes.js';
-import { ensureMatchForMeetingPairSafe, MATCH_FORMING_MEETING_STATUSES } from '../services/meetingMatch.service.js';
+import { AUTO_DECLINED_NOTE, MENTI_BOOKED_ELSEWHERE_NOTE, NOT_HELD_NOTE, buildCancelNote, classifyCancellation, classifyMenteeUpdate } from '../services/meetingNotes.js';
+import { NOT_HELD_REPORT_WINDOW_DAYS, canReportNotHeld, isConfirmationPending } from '../services/meetingConfirmation.js';
+import { calendarWeekBounds } from '../services/weekBucket.js';
+import {
+  ensureMatchForMeetingPairSafe, syncMatchStatusForPairSafe, MATCH_FORMING_MEETING_STATUSES,
+} from '../services/meetingMatch.service.js';
 
 // ─── Yardımcılar ─────────────────────────────────────────────────────────────
 
@@ -127,12 +131,12 @@ async function isAdminBlockedPair(tenantId: string, userIdA: string, userIdB: st
   return isPairBlocked(tenant?.blockedPairs, userIdA, userIdB);
 }
 
-// Haftalık görüşme limiti — bir hafta = sabit 7 günlük UTC kova (bucket).
+// Haftalık görüşme limiti — bir hafta = Europe/Istanbul takvim haftası (Pazartesi–Pazar) kovası.
 // Neden kova, kayan-ileri pencere DEĞİL: yeni görüşmeden İLERİYE 7 gün penceresi, aynı hafta
 // içinde DAHA ÖNCE planlanmış görüşmeyi kaçırır (2. görüşme 1.'den saatler sonraysa 1. pencereye
-// girmez → limit çalışmaz). Sabit UTC kova, aynı 7-günlük dilimdeki TÜM görüşmeleri (önceki+sonraki)
-// birlikte sayar; takvim-haftası saat-dilimi/hafta-başı belirsizliği yoktur (saf UTC ms aritmetiği).
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+// girmez → limit çalışmaz). Kova, aynı haftadaki TÜM görüşmeleri (önceki+sonraki) birlikte sayar.
+// TT-08: eski kova UTC epoch'tan 7 günlük dilimdi (Perşembe–Çarşamba) — takvim haftasında sınır
+// aşılabiliyordu; artık `calendarWeekBounds` (services/weekBucket.ts).
 
 // Limit sayımına DAHİL edilen statüler — ONAYLI görüşmeler.
 // KARAR-56 → B (PO NOTU 2026-12-19): onay BEKLEYEN talepler sayılmaz; menti istediği kadar talep
@@ -171,10 +175,9 @@ async function checkWeeklyMeetingLimit(
     return { exceeded: false, limit: 0 };
   }
 
-  // Kova: newStart'ın düştüğü sabit 7-günlük UTC dilimi [bucketStart, bucketStart+7g).
+  // Kova: newStart'ın düştüğü İstanbul takvim haftası [Pazartesi 00:00, sonraki Pazartesi 00:00).
   // Aynı kovadaki önceki+sonraki tüm görüşmeler birlikte sayılır.
-  const bucketStart = new Date(Math.floor(newStart.getTime() / WEEK_MS) * WEEK_MS);
-  const bucketEnd = new Date(bucketStart.getTime() + WEEK_MS);
+  const { start: bucketStart, end: bucketEnd } = calendarWeekBounds(newStart);
 
   const existing = await db.meeting.count({
     where: {
@@ -191,6 +194,43 @@ async function checkWeeklyMeetingLimit(
 }
 
 const WEEKLY_LIMIT_MESSAGE = 'Bu hafta için görüşme limitinize ulaştınız.';
+
+/**
+ * TT-12: bekleyen (gelecek) talepler için "mentinin o haftaki onaylı görüşme sınırı dolu mu?"
+ * Menti talebinin neden onaylanmadığını görebilsin (talep PENDING kalır; mentör başka hafta önerebilir).
+ * İki sorgu: kurum ayarı + ilgili mentilerin pencere içindeki onaylı görüşmeleri. Yalnız boolean döner.
+ * @returns sınırı dolu bekleyen taleplerin kimlik kümesi.
+ */
+async function findWeeklyLimitBlockedPending(
+  tenantId: string,
+  meetings: ReadonlyArray<{ id: string; status: MeetingStatus; startsAt: Date; mentiUserId: string }>,
+  now: Date,
+): Promise<Set<string>> {
+  const pending = meetings.filter((m) => m.status === MeetingStatus.PENDING && m.startsAt > now);
+  if (pending.length === 0) return new Set();
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { maxMeetingsPerWeek: true } });
+  const limit = tenant?.maxMeetingsPerWeek;
+  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return new Set();
+
+  const bounds = pending.map((m) => ({ m, ...calendarWeekBounds(m.startsAt) }));
+  const windowStart = new Date(Math.min(...bounds.map((b) => b.start.getTime())));
+  const windowEnd = new Date(Math.max(...bounds.map((b) => b.end.getTime())));
+  const approved = await prisma.meeting.findMany({
+    where: {
+      tenantId,
+      mentiUserId: { in: [...new Set(pending.map((m) => m.mentiUserId))] },
+      status:      { in: [...LIMIT_COUNTED_STATUSES] },
+      startsAt:    { gte: windowStart, lt: windowEnd },
+    },
+    select: { mentiUserId: true, startsAt: true },
+  });
+  const blocked = new Set<string>();
+  for (const { m, start, end } of bounds) {
+    const used = approved.filter((a) => a.mentiUserId === m.mentiUserId && a.startsAt >= start && a.startsAt < end).length;
+    if (used >= limit) blocked.add(m.id);
+  }
+  return blocked;
+}
 
 /**
  * GET /api/meetings/weekly-limit — kurumun haftalık görüşme sıklığını kurum üyesine gösterir
@@ -346,6 +386,8 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
       // olmayan tamamlanmış görüşmeleri saymalı. Yalnız kendi kaydının varlığı okunur (id) —
       // karşı tarafın değerlendirmesi bu yanıttan sızmaz.
       checkIns: { where: { userId: meId ?? '' }, select: { id: true } },
+      // Teyit (PO 2026-12-21): yalnız SAYI okunur — kimin ne yazdığı bu yanıta girmez.
+      _count:   { select: { checkIns: true } },
     },
   });
 
@@ -353,12 +395,26 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
   // menti bu gerekçeyi ASLA görmez. Yalnız görüşmenin mentörü ve ADMIN görür.
   // QA A-02: `cancellationKind` yalnız kategori (ret / otomatik ret / iptal / süre / hesap kapandı) —
   // menti "Gerçekleşmedi" yerine talebinin neden kapandığını görür; gerekçe metni yine dönmez.
-  const items = meetings.map(({ checkIns, ...m }) => {
+  // Teyit: `anyCheckIn` (taraflardan biri değerlendirdi mi) + `confirmationPending` ("Teyit bekliyor")
+  // + `canReportNotHeld` ("Hayır, yapılmadı" düğmesi açık mı). Yalnız boolean — PII yok.
+  const now = new Date();
+  const weeklyBlocked = await findWeeklyLimitBlockedPending(req.tenant.tenantId, meetings, now);
+  const items = meetings.map(({ checkIns, _count, ...m }) => {
     const myCheckInDone = checkIns.length > 0;
     const cancellationKind = classifyCancellation(m);
+    const confirmation = { status: m.status, checkInCount: _count.checkIns, endsAt: m.endsAt };
+    const flags = {
+      myCheckInDone,
+      cancellationKind,
+      anyCheckIn:          _count.checkIns > 0,
+      confirmationPending: isConfirmationPending(confirmation),
+      canReportNotHeld:    canReportNotHeld(confirmation, now),
+      // TT-12: bekleyen talep, mentinin o haftaki onaylı görüşme sınırı dolu olduğu için onaylanamaz.
+      weeklyLimitReached:  weeklyBlocked.has(m.id),
+    };
     return isAdmin || m.mentorUserId === meId
-      ? { ...m, myCheckInDone, cancellationKind }
-      : { ...m, notes: null, myCheckInDone, cancellationKind };
+      ? { ...m, ...flags }
+      : { ...m, notes: null, ...flags };
   });
 
   return res.json({ items, total: items.length });
@@ -401,6 +457,12 @@ export async function updateMeetingStatus(req: RequestWithTenant, res: Response)
       tenantId: req.tenant.tenantId, mentorUserId: existing.mentorUserId, mentiUserId: existing.mentiUserId,
     });
     if (m && m.kind !== 'other_tenant' && !updated.matchId) updated = { ...updated, matchId: m.matchId };
+  }
+  // TT-04: iptal, çiftin son sayılan görüşmesiyse eşleşme kapanır (non-fatal).
+  if (updated.status === MeetingStatus.CANCELLED) {
+    await syncMatchStatusForPairSafe({
+      tenantId: req.tenant.tenantId, mentorUserId: existing.mentorUserId, mentiUserId: existing.mentiUserId,
+    });
   }
 
   if (parsed.data.status === 'APPROVED') {
@@ -738,7 +800,7 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
     return res.status(409).json({
       error: ownDuplicateOnly
         ? 'Bu saat için bu mentöre zaten bir talebin var.'
-        : 'Bu saatte taraflardan birinin başka görüşmesi var.',
+        : 'Bu saat artık uygun değil: bu saatte onaylanmış bir görüşme var. Lütfen başka bir saat seç.',
     });
   }
 
@@ -1173,6 +1235,9 @@ export async function cancelMeeting(req: RequestWithTenant, res: Response) {
     select: { id: true, status: true, startsAt: true, endsAt: true, mentorUserId: true, mentiUserId: true },
   });
 
+  // TT-04: iptal edilen, çiftin son sayılan görüşmesiyse eşleşme kapanır (non-fatal).
+  await syncMatchStatusForPairSafe({ tenantId, mentorUserId: meeting.mentorUserId, mentiUserId: meeting.mentiUserId });
+
   void notifyMeetingCancelled(
     tenantId,
     userId,
@@ -1231,7 +1296,7 @@ export async function markMeetingNotHappened(req: RequestWithTenant, res: Respon
 
   const meeting = await prisma.meeting.findFirst({
     where:  { id: meetingId, tenantId, mentorUserId: userId, status: MeetingStatus.COMPLETED },
-    select: { id: true },
+    select: { id: true, mentiUserId: true, _count: { select: { checkIns: true } } },
   });
   if (!meeting) {
     return res.status(404).json({
@@ -1239,13 +1304,76 @@ export async function markMeetingNotHappened(req: RequestWithTenant, res: Respon
       message: 'Tamamlanmış görüşme bulunamadı veya yetkiniz yok.',
     });
   }
+  // TT-02: taraflardan biri değerlendirdiyse (check-in) görüşme yapılmış sayılır — komşu
+  // reportMeetingNotHeld ile AYNI kural. Aksi halde mentinin "yapıldı" beyanı yetim kalıyordu.
+  if (meeting._count.checkIns > 0) {
+    return res.status(409).json({ error: 'ZATEN_DEGERLENDIRILDI', message: 'Bu görüşme değerlendirildiği için yapıldı sayılıyor.' });
+  }
 
-  const updated = await prisma.meeting.update({
-    where: { id: meetingId },
+  // Eşzamanlı check-in yarışı: koşullu güncelle — arada değerlendirme geldiyse dokunma.
+  const { count } = await prisma.meeting.updateMany({
+    where: { id: meeting.id, tenantId, status: MeetingStatus.COMPLETED, checkIns: { none: {} } },
     data:  { status: MeetingStatus.CANCELLED, notes: parsed.data.reason ?? 'Mentör tarafından "gerçekleşmedi" olarak işaretlendi.' },
   });
+  if (count === 0) {
+    return res.status(409).json({ error: 'DURUM_DEGISTI', message: 'Görüşmenin durumu değişti, lütfen sayfayı yenileyin.' });
+  }
+  await syncMatchStatusForPairSafe({ tenantId, mentorUserId: userId, mentiUserId: meeting.mentiUserId });
 
+  const updated = await prisma.meeting.findFirst({ where: { id: meeting.id, tenantId } });
   return res.json({ meeting: updated });
+}
+
+// 4-d) reportMeetingNotHeld — "Görüşme yapıldı mı?" sorusuna "Hayır, yapılmadı" (PO 2026-12-21).
+//
+// markMeetingNotHappened'ın (yalnız mentör, gerekçe metni) TARAF-GENEL ikizi: görüşmenin
+// iki tarafı da bildirebilir — ama yalnız henüz KİMSE değerlendirmediyse (biri değerlendirdiyse
+// görüşme teyitli yapılmıştır → 409) ve bitişten sonra NOT_HELD_REPORT_WINDOW_DAYS gün içinde.
+// Serbest metin alınmaz; sabit NOT_HELD_NOTE yazılır (menti için ret gerekçesi gibi gizli metin yok).
+// Yetki deseni cancelMeeting ile AYNI: kimlik oturumdan, kayıt { id, tenantId, taraf } ile aranır →
+// başka kurumun ya da tarafı olmadığın görüşme 404. İdempotent: zaten "yapılmadı" ise 200.
+export async function reportMeetingNotHeld(req: RequestWithTenant, res: Response) {
+  const ctx = getCtx(req);
+  if (!ctx) return res.status(401).json({ error: 'Kimlik veya tenant bağlamı yok.' });
+  const { userId, tenantId } = ctx;
+
+  const meetingId = req.params['meetingId'] as string;
+  const meeting = await prisma.meeting.findFirst({
+    where:  { id: meetingId, tenantId, OR: [{ mentorUserId: userId }, { mentiUserId: userId }] },
+    select: {
+      id: true, status: true, notes: true, endsAt: true, updatedAt: true, mentorUserId: true, mentiUserId: true,
+      _count: { select: { checkIns: true } },
+    },
+  });
+  if (!meeting) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Görüşme bulunamadı veya yetkiniz yok.' });
+  }
+  if (meeting.status === MeetingStatus.CANCELLED && classifyCancellation(meeting) === 'not_happened') {
+    return res.json({ meeting: { id: meeting.id, status: meeting.status }, alreadyReported: true });
+  }
+  if (meeting.status !== MeetingStatus.COMPLETED) {
+    return res.status(409).json({ error: 'DURUM_UYGUN_DEGIL', message: 'Yalnız saati geçmiş görüşmeler için bildirilebilir.' });
+  }
+  if (meeting._count.checkIns > 0) {
+    return res.status(409).json({ error: 'ZATEN_DEGERLENDIRILDI', message: 'Bu görüşme değerlendirildiği için yapıldı sayılıyor.' });
+  }
+  const windowStart = new Date(Date.now() - NOT_HELD_REPORT_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+  if (meeting.endsAt < windowStart) {
+    return res.status(409).json({ error: 'SURE_DOLDU', message: `Bildirim süresi doldu (${NOT_HELD_REPORT_WINDOW_DAYS} gün).` });
+  }
+
+  // Eşzamanlı check-in yarışı: koşullu güncelle — arada değerlendirme geldiyse dokunma.
+  const { count } = await prisma.meeting.updateMany({
+    where: { id: meeting.id, tenantId, status: MeetingStatus.COMPLETED, checkIns: { none: {} } },
+    data:  { status: MeetingStatus.CANCELLED, notes: NOT_HELD_NOTE },
+  });
+  if (count === 0) {
+    return res.status(409).json({ error: 'DURUM_DEGISTI', message: 'Görüşmenin durumu değişti, lütfen sayfayı yenileyin.' });
+  }
+  void logger.info('AUDIT', 'Görüşme yapılmadı olarak bildirildi', { meetingId: meeting.id, userId, tenantId });
+  await syncMatchStatusForPairSafe({ tenantId, mentorUserId: meeting.mentorUserId, mentiUserId: meeting.mentiUserId });
+
+  return res.json({ meeting: { id: meeting.id, status: MeetingStatus.CANCELLED } });
 }
 
 // 4) getActiveMeetings — Kullanıcının aktif + yakın geçmiş görüşmeleri

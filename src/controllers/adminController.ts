@@ -34,6 +34,8 @@ import {
 import { computeHealthMetrics } from '../services/retentionMetrics.service.js';
 import { findTenantMember } from '../services/tenantMember.js';
 import { discLettersFromVector } from '../services/discLetters.js';
+import { config } from '../config.js';
+import { parseBigFiveProfile } from '../services/bigFiveProfileService.js';
 import { wasRecentlyNudged, sendNudge, NUDGE_COOLDOWN_HOURS } from '../services/nudgeService.js';
 import { validateRequest } from '../middleware/validate.js';
 import { USER_APPROVAL_SELECT } from '../utils/userSelect.js';
@@ -72,7 +74,7 @@ export async function getKpiDashboard(req: RequestWithTenant, res: Response) {
         successRateDetail: stats.feedback.successRateDetail,
       },
       activeJobListings: stats.activeJobListings,
-      // AJ-78: kayıt/DISC tamamlama oranları (pay VE payda k-anonim) + tamamlanan görüşme.
+      // AJ-78: kayıt/kişilik testi tamamlama oranları (pay VE payda k-anonim) + tamamlanan görüşme.
       completion: stats.completion,
       mentiNeeds,
     },
@@ -245,10 +247,13 @@ export async function adminListUsers(req: RequestWithTenant, res: Response) {
   // Modeli") — User.role/home tenant değil. Sorgu üyelik tablosundan başlar: prisma RLS eklentisi
   // (db.ts) üst-düzey `user` okumalarına User.tenantId (home tenant) enjekte eder, bu yüzden başka
   // kurumda home'u olan üye `prisma.user` ile hiç bulunamaz. Rol filtresi ve gösterilen rol bu
-  // kurumdaki üyelik rolüdür. Üyelik isActive şartı konmaz: yönetici pasife aldığında User.isActive
-  // düşer (üyelik aktif kalır) — "Pasif" filtresi User.isActive ile çalışır.
+  // kurumdaki üyelik rolüdür. "Pasif" filtresi User.isActive ile çalışır.
+  // TT-05: hesabını kapatan (KVKK anonimleştirme) üyenin TÜM üyelikleri pasife alınır — havuzda
+  // "[Silinmiş Kullanıcı]" kartı ve KPI'dan farklı toplam (32 ≠ 31) çıkmasın diye üyelik aktif olmalı.
+  // Yönetici askısı yalnız User.isActive'i düşürür (üyelik aktif kalır) → "Pasif" filtresi etkilenmez.
   const where = {
     tenantId: req.tenant.tenantId,
+    isActive: true,
     ...(role !== undefined && { role }),
     user: {
       ...(isActive !== undefined && { isActive }),
@@ -272,6 +277,9 @@ export async function adminListUsers(req: RequestWithTenant, res: Response) {
             // #12: DISC çoklu-harf gösterimi (KARAR 1) — vektör yalnız harfi TÜRETMEK için çekilir,
             // ham vektör response'a KONMAZ (aşağıda base map'te çıkarılır). Admin havuz kartı harfi gösterir.
             discVector: true,
+            // PN-19: Big Five profili yalnız "kişilik testi tamamlandı mı" bayrağını TÜRETMEK için
+            // çekilir; ham profil response'a KONMAZ (aşağıda base map'te çıkarılır).
+            bigFiveProfile: true,
             rematchPriority: true, rematchCount: true,
             needsOrientation: true, approvalStatus: true, createdAt: true,
             avatarUrl: true, // Kart/havuz gösterimi — public profil görseli (PII değil)
@@ -307,10 +315,16 @@ export async function adminListUsers(req: RequestWithTenant, res: Response) {
   // Kişi-geneli sertifika: herhangi bir kurumda sertifikalıysa true (üyelik dizisi response'a sızmaz).
   // #12: discVector'dan DISC harf dizgesi türetilir; ham vektör response'tan ÇIKARILIR (destructure ile
   // dışarıda bırakılır → yalnız türetilmiş discLetters gider, KARAR 5/PII ile uyumlu).
-  const base = rows.map(({ memberships, discVector, ...rest }) => ({
+  // PN-19: Big Five açıkken (varsayılan) havuz/bekleme odası DISC harfi yerine "kişilik testi
+  // tamamlandı mı" gösterir — Big Five profili (5 çekirdek senaryo) varsa tamam; eski DISC tipi
+  // sayılmaz (KARAR-58 A: herkes yeni testten geçer). Kapalıyken eski ölçüt: DISC tipi dolu.
+  const bigFive = config.features.bigFiveTestEnabled;
+  const base = rows.map(({ memberships, discVector, bigFiveProfile, ...rest }) => ({
     ...rest,
     isCertified: memberships.length > 0,
     discLetters: discLettersFromVector(discVector),
+    personalityModel: bigFive ? ('BIG_FIVE' as const) : ('DISC' as const),
+    personalityComplete: bigFive ? parseBigFiveProfile(bigFiveProfile) !== null : rest.discType !== null,
   }));
 
   // İş 2: onaylayan/reddeden yönetici ADI. Tek sorgu (N+1 yok), TENANT-SCOPED (çapraz-tenant

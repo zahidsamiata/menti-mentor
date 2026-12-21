@@ -49,6 +49,11 @@ describe('Y5 — POST /api/scoring/compute-profile IDOR + rol flip', () => {
       .send({ userId: userA, role: 'MENTI' });
     expect(res.status).toBe(200);
     expect(res.body.userId).toBe(userA);
+    // KARAR-60 A: ham OCEAN yüzdeleri dönmez; PN-06: ana + yakın tip kodu döner.
+    expect(res.body).not.toHaveProperty('ocean');
+    expect(typeof res.body.archetype).toBe('string');
+    expect(typeof res.body.archetypeSecondary).toBe('string');
+    expect(typeof res.body.archetypeClose).toBe('boolean');
   });
 
   it('gövdeyle rol FLIP edilemez: MENTI, role:ADMIN gönderse de archetypeRole MENTI kalır', async () => {

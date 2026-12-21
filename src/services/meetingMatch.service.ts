@@ -16,18 +16,27 @@
  *  - Skor: arketipler hesaplanmışsa ve çift hard-gate'e takılmıyorsa `calculateMatchScore`.
  *    Aksi halde karakter skoru NÖTR (50) — görüşme zaten gerçekleşiyor, skor yalnız bilgi amaçlı.
  *    Sektör skoru her durumda `resolveSectorScore` (profil etiketleri boşsa doğal olarak düşük).
- *  - Var olan eşleşmenin DURUMU değiştirilmez (feshedilmiş/erken bitmiş eşleşme yeniden açılmaz —
- *    o karar geri bildirim/yönetici akışına ait); yalnız görüşmeler bağlanır.
+ *  - Var olan eşleşmenin DURUMU yalnız şu durumda değişir: TT-04 ile sistemin kendisinin kapattığı
+ *    (DISSOLVED) eşleşme, çiftin yeni bir görüşmesi onaylanınca yeniden ACTIVE olur. Erken bitmiş
+ *    (EARLY_EXIT — geri bildirim akışı) ya da COMPLETED eşleşme yeniden AÇILMAZ; o karar başka akışa ait.
+ *  - TT-04 kapanış: çiftin sayılan (onaylı/planlı/sürüyor/yapılmış) hiç görüşmesi kalmadıysa —
+ *    hepsi iptal, ret ya da "yapılmadı" — eşleşme DISSOLVED olur (`syncMatchStatusForPair`).
+ *    Taraflardan biri hesabını kapatınca eşleşmeleri DISSOLVED olur (`dissolveMatchesForProfileTx`).
+ *    DISSOLVED seçildi çünkü bu enum değerini yazan başka akış yok: "sistem kapattı" anlamı tek
+ *    başına okunabilir ve yeniden açma yalnız bunu hedefler (şema değişikliği gerekmedi).
  *  - `Match` benzersizliği (mentorId, mentiId) kurumdan bağımsızdır. Aynı çiftin BAŞKA kurumda
  *    eşleşmesi varsa bu kurumda kayıt açılamaz; o kayda görüşme de BAĞLANMAZ (kurumlar arası skor
  *    sızıntısı olmasın) → `other_tenant` döner, çağıran yalnız loglar.
  */
-import { Prisma, type MeetingStatus, type UserProfile } from '@prisma/client';
+import { Prisma, type MatchStatus, type MeetingStatus, type UserProfile } from '@prisma/client';
 import { prisma } from '../db.js';
 import { logger } from './logger.js';
 import { calculateMatchScore } from './scoring.service.js';
 import { resolveSectorScore } from './sector-scorer.service.js';
 import { NEUTRAL_SCORE, WEIGHTS } from './scoring.config.js';
+import { config } from '../config.js';
+import { parseBigFiveProfile } from './bigFiveProfileService.js';
+import { classifyArchetype } from './archetypeClassifier.js';
 
 /** Arketip hesaplanmamış tarafın Match satırına yazılan değer (kolon NOT NULL). FE "Belirlenmedi" gösterir. */
 export const UNKNOWN_ARCHETYPE = 'UNKNOWN';
@@ -94,7 +103,26 @@ async function computeScores(tenantId: string, mentor: UserProfile, menti: UserP
     where: { tenantId, userId: mentor.userId },
     select: { qualityMultiplier: true },
   });
-  return buildMatchScores(mentor.archetype, menti.archetype, sectorScore, membership?.qualityMultiplier ?? 1.0);
+  const [mentorArchetype, mentiArchetype] = await Promise.all([
+    resolveArchetype(mentor, 'MENTOR'),
+    resolveArchetype(menti, 'MENTI'),
+  ]);
+  return buildMatchScores(mentorArchetype, mentiArchetype, sectorScore, membership?.qualityMultiplier ?? 1.0);
+}
+
+/**
+ * PN-19/IC-14: Big Five açıkken ve kişinin Big Five profili varsa arketip ondan sınıflandırılır
+ * (kanonik ölçüm, KARAR-58 A); yoksa saklı `UserProfile.archetype` (eski DISC türevi) kullanılır.
+ * Yönetici eşleşmeler sayfası bu kodu ad olarak gösterir.
+ */
+async function resolveArchetype(profile: UserProfile, role: 'MENTOR' | 'MENTI'): Promise<string | null> {
+  if (config.features.bigFiveTestEnabled) {
+    // eslint-disable-next-line no-restricted-syntax -- çiftin kişisi: userId çağıranın doğruladığı görüşmeden gelir
+    const user = await prisma.user.findUnique({ where: { id: profile.userId }, select: { bigFiveProfile: true } });
+    const ocean = parseBigFiveProfile(user?.bigFiveProfile ?? null);
+    if (ocean) return classifyArchetype(ocean, role).primary;
+  }
+  return profile.archetype;
 }
 
 function linkPairMeetings(pair: MeetingPair, matchId: string): Promise<{ count: number }> {
@@ -113,7 +141,93 @@ function linkPairMeetings(pair: MeetingPair, matchId: string): Promise<{ count: 
 function findMatchInTenant(tenantId: string, mentorProfileId: string, mentiProfileId: string) {
   return prisma.match.findFirst({
     where: { tenantId, mentorId: mentorProfileId, mentiId: mentiProfileId },
-    select: { id: true },
+    select: { id: true, status: true },
+  });
+}
+
+/** Sistemin kendi kapattığı eşleşme durumu (TT-04) — yalnız bu yeniden açılır. */
+export const AUTO_CLOSED_MATCH_STATUS = 'DISSOLVED' as const;
+
+/**
+ * Saf: çiftin görüşme durumlarına göre eşleşmenin olması gereken durumu. `null` → dokunma.
+ * EARLY_EXIT/COMPLETED başka akışların kararıdır, hiç değişmez. Yeniden açma (`allowReactivate`)
+ * YALNIZ onay yolunda istenir: iptal/"yapılmadı" yolları geçmişte yapılmış görüşmesi olan ama
+ * taraflarından biri hesabını kapatmış (DISSOLVED) çifti yanlışlıkla yeniden açmasın.
+ */
+export function decideMatchStatus(
+  current: MatchStatus,
+  hasFormingMeeting: boolean,
+  allowReactivate: boolean,
+): MatchStatus | null {
+  if (current === 'ACTIVE' && !hasFormingMeeting) return AUTO_CLOSED_MATCH_STATUS;
+  if (current === AUTO_CLOSED_MATCH_STATUS && hasFormingMeeting && allowReactivate) return 'ACTIVE';
+  return null;
+}
+
+export type MatchSyncResult = 'none' | 'unchanged' | 'dissolved' | 'reactivated';
+
+/**
+ * TT-04: çiftin eşleşme durumunu görüşmelerine göre günceller (idempotent). Görüşme iptal/
+ * "yapılmadı" sonrası (yalnız kapatır) ve onay sonrası (`allowReactivate`) çağrılır.
+ * Eşleşme yoksa hiçbir şey açmaz (açma `ensureMatchForMeetingPair`'in işi).
+ */
+export async function syncMatchStatusForPair(
+  pair: MeetingPair,
+  opts: { allowReactivate?: boolean } = {},
+): Promise<MatchSyncResult> {
+  const match = await prisma.match.findFirst({
+    where: {
+      tenantId: pair.tenantId,
+      mentor:   { userId: pair.mentorUserId },
+      menti:    { userId: pair.mentiUserId },
+    },
+    select: { id: true, status: true },
+  });
+  if (!match) return 'none';
+
+  const formingCount = await prisma.meeting.count({
+    where: {
+      tenantId:     pair.tenantId,
+      mentorUserId: pair.mentorUserId,
+      mentiUserId:  pair.mentiUserId,
+      status:       { in: MATCH_FORMING_MEETING_STATUSES },
+    },
+  });
+  const next = decideMatchStatus(match.status, formingCount > 0, opts.allowReactivate ?? false);
+  if (!next) return 'unchanged';
+  // Koşullu yazım: arada başka akış durumu değiştirdiyse (ör. EARLY_EXIT) üzerine yazma.
+  const { count } = await prisma.match.updateMany({
+    where: { id: match.id, tenantId: pair.tenantId, status: match.status },
+    data:  { status: next },
+  });
+  if (count === 0) return 'unchanged';
+  return next === 'ACTIVE' ? 'reactivated' : 'dissolved';
+}
+
+/** Görüşme akışı için: eşleşme durumu yazımı ASLA ana işlemi düşürmez — hata loglanır (PII yok). */
+export async function syncMatchStatusForPairSafe(pair: MeetingPair): Promise<MatchSyncResult | null> {
+  try {
+    return await syncMatchStatusForPair(pair);
+  } catch (err) {
+    void logger.error('SYSTEM', 'Eşleşme durumu güncellenemedi', {
+      tenantId: pair.tenantId,
+      message:  err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
+/**
+ * TT-04: hesabını kapatan kullanıcının (profil kimliği) AKTİF eşleşmelerini kapatır — KVKK
+ * anonimleştirme işleminin içinde (`tx`) çağrılır. Kurumdan bağımsız: hesap her kurumda kapanır.
+ */
+export function dissolveMatchesForProfileTx(
+  tx: { match: { updateMany(args: Prisma.MatchUpdateManyArgs): PromiseLike<{ count: number }> } },
+  profileId: string,
+): PromiseLike<{ count: number }> {
+  return tx.match.updateMany({
+    where: { OR: [{ mentorId: profileId }, { mentiId: profileId }], status: 'ACTIVE' },
+    data:  { status: AUTO_CLOSED_MATCH_STATUS },
   });
 }
 
@@ -134,7 +248,7 @@ export async function ensureMatchForMeetingPair(pair: MeetingPair): Promise<Ensu
     try {
       match = await prisma.match.create({
         data: { mentorId: mentorProfile.id, mentiId: mentiProfile.id, tenantId: pair.tenantId, ...scores },
-        select: { id: true },
+        select: { id: true, status: true },
       });
       kind = 'created';
     } catch (err) {
@@ -146,6 +260,10 @@ export async function ensureMatchForMeetingPair(pair: MeetingPair): Promise<Ensu
   }
 
   const linked = await linkPairMeetings(pair, match.id);
+  // TT-04: sistemin kapattığı eşleşme, yeni onaylı görüşmeyle yeniden açılır (dosya başı).
+  if (kind === 'existing' && match.status === AUTO_CLOSED_MATCH_STATUS) {
+    await syncMatchStatusForPair(pair, { allowReactivate: true });
+  }
   return { kind, matchId: match.id, linkedMeetings: linked.count };
 }
 

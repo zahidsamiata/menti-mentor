@@ -20,6 +20,7 @@ import { BIG_FIVE_BANK, BIG_FIVE_CORE, type BigFiveScenario, type BigFiveOptionK
 import { scoreMostLeast } from './sjt-scorer.js';
 import type { OceanKey, OceanVector } from './scoring.config.js';
 import { BigFiveProfileWriteSchema, toValidatedJson } from './jsonFieldSchemas.js';
+import { classifyArchetype, type ArchetypeClassification } from './archetypeClassifier.js';
 
 export const BIG_FIVE_TOTAL = BIG_FIVE_BANK.length;
 export const BIG_FIVE_CORE_TOTAL = BIG_FIVE_CORE.length;
@@ -70,6 +71,11 @@ export type BigFiveStatus =
        * Ön yüz "günün senaryosu" penceresini kişinin ilk gününde (çekirdeği bitirdiği gün) göstermez.
        */
       coreCompletedAt: string | null;
+      /**
+       * PN-06: kişinin kendi sonuç kartı — ana tip + yakın tip KODU ve "şimdilik" bayrağı.
+       * 5 çekirdek bitmeden null. Boyut puanı (o/c/e/a/n) ASLA dönmez (KARAR-60 A).
+       */
+      archetype: ArchetypeClassification | null;
     };
 
 // ─── Saf fonksiyonlar ──────────────────────────────────────────────────────────
@@ -172,20 +178,25 @@ export function findCoreCompletedAt(answers: ReadonlyArray<AnswerWithTime>): Dat
   return core.reduce<Date>((latest, a) => (a.createdAt > latest ? a.createdAt : latest), core[0]!.createdAt);
 }
 
-function statusFrom(answers: ReadonlyArray<AnswerWithTime>): BigFiveStatus {
+type StoredAnswer = AnswerWithTime & { mostKey: string; leastKey: string };
+
+/** Rol: mentör ailesi yalnız MENTOR'da; diğerleri menti ailesi (`archetypeFamily`). */
+function statusFrom(answers: ReadonlyArray<StoredAnswer>, role: string): BigFiveStatus {
   const answeredCodes = new Set(answers.map((a) => a.scenarioCode));
   const next = findNextScenario(answeredCodes);
+  const profile = computeBigFiveProfile(answers);
   return {
     enabled: true,
     progress: buildProgress(answeredCodes),
     next: next ? toPublicScenario(next) : null,
     coreCompletedAt: findCoreCompletedAt(answers)?.toISOString() ?? null,
+    archetype: profile ? classifyArchetype(profile, role) : null,
   };
 }
 
-/** Kişinin kendi durumu (ilerleme + sıradaki senaryo). Bayrak kontrolü çağıranda. */
-export async function getBigFiveStatus(userId: string): Promise<BigFiveStatus> {
-  return statusFrom(await readAnswers(userId));
+/** Kişinin kendi durumu (ilerleme + sıradaki senaryo + sonuç kartı kodu). Bayrak kontrolü çağıranda. */
+export async function getBigFiveStatus(userId: string, role: string): Promise<BigFiveStatus> {
+  return statusFrom(await readAnswers(userId), role);
 }
 
 /**
@@ -193,7 +204,7 @@ export async function getBigFiveStatus(userId: string): Promise<BigFiveStatus> {
  * kabul edilir — herkes aynı sırayı çözer (KARAR-62 C); atlama/geri dönme yok.
  * Bildirim YOK (KARAR-57 md.7): profil sessizce güncellenir.
  */
-export async function submitBigFiveAnswer(args: { userId: string } & BigFiveAnswer): Promise<BigFiveStatus> {
+export async function submitBigFiveAnswer(args: { userId: string; role: string } & BigFiveAnswer): Promise<BigFiveStatus> {
   if (!isKnownScenario(args.scenarioCode)) throw new BigFiveScenarioUnknownError();
 
   try {
@@ -224,7 +235,7 @@ export async function submitBigFiveAnswer(args: { userId: string } & BigFiveAnsw
       }
       return all;
     });
-    return statusFrom(answers);
+    return statusFrom(answers, args.role);
   } catch (err) {
     // İki sekmeden aynı anda gönderim: benzersiz indeks yakalar.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {

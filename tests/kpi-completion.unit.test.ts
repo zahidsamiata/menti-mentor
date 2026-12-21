@@ -1,6 +1,6 @@
 /**
  * AJ-78 — KPI tamamlama oranları (saf fonksiyonlar, DB yok).
- * "Kaydını tamamlayan üye %", "DISC tamamlama %" ve "tamamlanan görüşme" — panel ile CSV aynı kaynaktan.
+ * "Kaydını tamamlayan üye %", "Kişilik testi tamamlama %" ve "tamamlanan görüşme" — panel ile CSV aynı kaynaktan.
  * k-anonimlik PAY ve PAYDA için ayrı ayrı: biri eşik altındaysa yüzde de sayılar da gizli.
  */
 import { buildCheckInSuccessRate } from '../src/services/checkInMetrics.js';
@@ -56,7 +56,7 @@ describe('buildKpiReportRows — Tamamlama bölümü', () => {
     const rows = buildKpiReportRows(
       statsWith({
         registration: { completed: 9, eligible: 11, percent: 82, suppressed: false },
-        disc: { completed: 4, eligible: 11, percent: 36, suppressed: false },
+        personality: { completed: 4, eligible: 11, percent: 36, suppressed: false },
         completedMeetings: 7,
         minGroupSize: 3,
       }),
@@ -64,12 +64,12 @@ describe('buildKpiReportRows — Tamamlama bölümü', () => {
     );
     expect(rows.filter((r) => r[0] === 'Tamamlama').map((r) => r[1])).toEqual([
       'Kaydını tamamlayan üye (%)',
-      'DISC tamamlama (%)',
+      'Kişilik testi tamamlama (%)',
       'Tamamlanan görüşme',
     ]);
     expect(rowOf(rows, 'Kaydını tamamlayan üye (%)')?.[2]).toBe(82);
     expect(String(rowOf(rows, 'Kaydını tamamlayan üye (%)')?.[3])).toMatch(/^9\/11 kişi\./);
-    expect(rowOf(rows, 'DISC tamamlama (%)')?.[2]).toBe(36);
+    expect(rowOf(rows, 'Kişilik testi tamamlama (%)')?.[2]).toBe(36);
     expect(rowOf(rows, 'Tamamlanan görüşme')?.[2]).toBe(7);
   });
 
@@ -77,13 +77,13 @@ describe('buildKpiReportRows — Tamamlama bölümü', () => {
     const rows = buildKpiReportRows(
       statsWith({
         registration: { completed: 0, eligible: 0, percent: null, suppressed: true },
-        disc: { completed: 0, eligible: 0, percent: null, suppressed: true },
+        personality: { completed: 0, eligible: 0, percent: null, suppressed: true },
         completedMeetings: 0,
         minGroupSize: 3,
       }),
       meta,
     );
-    for (const metric of ['Kaydını tamamlayan üye (%)', 'DISC tamamlama (%)']) {
+    for (const metric of ['Kaydını tamamlayan üye (%)', 'Kişilik testi tamamlama (%)']) {
       const row = rowOf(rows, metric);
       expect(row?.[2]).toBe(SUPPRESSED_CELL_TEXT);
       expect(String(row?.[3])).not.toMatch(/\d+\/\d+/);

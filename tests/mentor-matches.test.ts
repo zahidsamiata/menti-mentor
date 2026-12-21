@@ -57,6 +57,23 @@ describe('GET /mentis/:mentiId/mentor-matches — menti uyum kartı (KARAR 5 + I
     }
   });
 
+  it('TT-01: kişilik sonucu olmayan tarafta "İletişim tarzları uyumlu" gösterilmez', async () => {
+    // Big Five açık (varsayılan) ve kimsenin Big Five profili yok → kişilik skoru nötr 50.
+    const menti = await createMenti(tenant.id, { discType: 'D', sectorTags: ['teknoloji'] });
+    await createMentor(tenant.id, { discType: 'C', sectorTags: ['teknoloji'] });
+    const tokens = await loginAs(http, menti.email, menti.rawPassword);
+    const res = await http
+      .get(`/api/mentis/${menti.id}/mentor-matches`)
+      .set(tenantHeaders(tenant.id, tokens.accessToken))
+      .expect(200);
+    const items = (res.body as { items: Array<Record<string, unknown>> }).items;
+    expect(items.length).toBeGreaterThan(0);
+    for (const item of items) {
+      expect(String(item['compatibilityReason'])).not.toContain('İletişim tarzları uyumlu');
+      expect(item).not.toHaveProperty('personalityKnown');
+    }
+  });
+
   it('IDOR: başka bir menti, bu menti\'nin uyum listesine erişemez (403)', async () => {
     const owner   = await createMenti(tenant.id);
     const other   = await createMenti(tenant.id);

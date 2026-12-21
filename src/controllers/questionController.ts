@@ -29,6 +29,9 @@ import {
   calcAdaptiveProgress,
   upsertSingleResponse,
   validateQuestionIds,
+  checkReanswerLocks,
+  REANSWER_COOLDOWN_DAYS,
+  type ReanswerLock,
   listHiddenQuestions,
 } from '../services/questionService.js';
 import { notifyAdminsPendingUser } from '../services/notificationService.js';
@@ -284,6 +287,16 @@ export async function unhideGlobalQuestion(req: RequestWithTenant, res: Response
   return res.status(204).send();
 }
 
+/** KARAR-122 B: cevabı değiştirmek için beklenmesi gereken süre dolmadıysa 409. */
+function sendReanswerLocked(res: Response, locks: ReanswerLock[]) {
+  const nextAllowedAt = locks.reduce((max, l) => (l.nextAllowedAt > max ? l.nextAllowedAt : max), locks[0]!.nextAllowedAt);
+  return res.status(409).json({
+    error: 'YENIDEN_CEVAP_BEKLEMEDE',
+    message: `Bir cevabını en fazla ${REANSWER_COOLDOWN_DAYS} günde bir değiştirebilirsin. Bir sonraki güncelleme: ${nextAllowedAt.toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })}.`,
+    nextAllowedAt: nextAllowedAt.toISOString(),
+  });
+}
+
 // ─── POST /api/questions/:questionId/respond ─────────────────────────────────
 
 /**
@@ -314,6 +327,9 @@ export async function respondToQuestion(req: RequestWithTenant, res: Response) {
   }
 
   const userId = req.auth.userId;
+
+  const locks = await checkReanswerLocks(userId, [{ questionId, value: parsed.data.value }]);
+  if (locks.length > 0) return sendReanswerLocked(res, locks);
 
   // Yanıtı kaydet + vektörü güncelle (paralel değil — vektör hesabı yanıt sonrası)
   await upsertSingleResponse(userId, questionId, parsed.data.value);
@@ -369,6 +385,9 @@ export async function submitResponses(req: RequestWithTenant, res: Response) {
 
   const userId = req.auth.userId;
 
+  const locks = await checkReanswerLocks(userId, responses);
+  if (locks.length > 0) return sendReanswerLocked(res, locks);
+
   const { prisma } = await import('../db.js');
   await prisma.$transaction(
     responses.map((r) =>
@@ -395,10 +414,12 @@ export async function submitResponses(req: RequestWithTenant, res: Response) {
 // ─── Bekleme Odası Bildirim Tetikleyici ──────────────────────────────────────
 
 /**
- * CORE testi ilk kez tamamlandığında (discAssessmentCompletedAt null → now) admin'lere
+ * Kişilik testinin çekirdeği ilk kez tamamlandığında (discAssessmentCompletedAt null → now) admin'lere
  * e-posta + push bildirim gönderir. İdempotent: ikinci çağrıda hiçbir şey yapmaz.
+ * Çağıranlar: eski DISC yanıt ucu (bu dosya) ve Big Five 5 çekirdek senaryo (bigFiveController) —
+ * alan adı tarihsel (`disc…`), anlamı "kişilik testi çekirdeği bitti".
  */
-async function triggerWaitingRoomNotificationIfNeeded(
+export async function triggerWaitingRoomNotificationIfNeeded(
   userId: string,
   tenantId: string,
 ): Promise<void> {
