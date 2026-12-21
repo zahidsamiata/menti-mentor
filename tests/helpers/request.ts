@@ -27,6 +27,7 @@ import sjtScoringRoutes    from '../../src/routes/sjtScoringRoutes.js';
 import learningJourneyRoutes      from '../../src/routes/learningJourneyRoutes.js';
 import learningJourneyAdminRoutes from '../../src/routes/learningJourneyAdminRoutes.js';
 import conversationRoutes         from '../../src/routes/conversationRoutes.js';
+import notificationRoutes         from '../../src/routes/notificationRoutes.js';
 import { notFoundHandler, globalErrorHandler } from '../../src/middleware/errorHandler.js';
 import { generalRateLimiter } from '../../src/middleware/rateLimiter.js';
 import { suggestTag } from '../../src/controllers/tagController.js';
@@ -63,6 +64,7 @@ export function createTestApp(): Express {
   app.use('/api/learning-journey', learningJourneyRoutes);
   app.use('/api/agreements',   agreementRoutes);
   app.use('/api/conversations', conversationRoutes);
+  app.use('/api/notifications', notificationRoutes);
   app.use('/api/meetings',     meetingRoutes);
   app.use('/api/scoring',      sjtScoringRoutes);
   app.post('/api/tags/suggest', suggestTag as unknown as RequestHandler);

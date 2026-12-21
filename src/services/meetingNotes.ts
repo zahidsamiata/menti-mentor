@@ -20,6 +20,12 @@ export const AUTO_DECLINED_NOTE = 'Mentör bu saat için başka bir talebi onayl
 /** gdprService (QA A-03): taraflardan biri hesabını kapattığı için kapanan gelecek görüşme. */
 export const ACCOUNT_CLOSED_NOTE = 'İptal edildi: taraflardan biri hesabını kapattı.';
 
+/**
+ * POST /api/meetings/:meetingId/not-held: taraflardan biri "görüşme yapılmadı" dedi
+ * (otomatik tamamlanmış, kimsenin değerlendirmediği görüşme). Serbest metin YOK — sabit not.
+ */
+export const NOT_HELD_NOTE = 'Görüşme yapılmadı (katılımcı bildirdi).';
+
 export type CancelRole = 'mentör' | 'menti';
 
 /** cancelMeeting'in `notes`'a yazdığı metin. */
@@ -82,6 +88,7 @@ export function classifyCancellation(m: MeetingForClassification): CancellationK
   if (notes === EXPIRED_PENDING_NOTE) return 'expired';
   if (notes === AUTO_DECLINED_NOTE) return 'auto_declined';
   if (notes === ACCOUNT_CLOSED_NOTE) return 'account_closed';
+  if (notes === NOT_HELD_NOTE) return 'not_happened';
   const by = cancelledBy(notes);
   if (by === 'mentör') return 'cancelled_by_mentor';
   if (by === 'menti') return 'cancelled_by_menti';
