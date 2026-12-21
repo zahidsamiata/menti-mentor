@@ -69,6 +69,8 @@ const yuksekIds = ['yuksek', ...yuksekler.map((m) => m.id)];
 describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
   beforeEach(() => {
     userFindMany.mockReset();
+    // QA A-05: ilk çağrı aday listesi (mockResolvedValueOnce); sonraki tanıtım metni okuması boş döner.
+    userFindMany.mockResolvedValue([]);
     tenantFindUnique.mockReset();
   });
 

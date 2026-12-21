@@ -30,11 +30,12 @@
  *   - createdAt (zaman analizi)
  */
 
-import { Prisma } from '@prisma/client';
+import { MeetingStatus, Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { logger } from './logger.js';
 import { deleteLocalAvatar } from './avatarStorage.js';
 import { revokeConsent } from './consentService.js';
+import { ACCOUNT_CLOSED_NOTE } from './meetingNotes.js';
 import {
   MEMBERSHIP_EXPORT_SELECT,
   type MembershipExport,
@@ -212,6 +213,18 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
       where: { OR: [{ mentorUserId: userId }, { mentiUserId: userId }] },
       data: { notes: null, requestMessage: null, phoneNumber: null, locationText: null, locationUrl: null },
     });
+    // QA A-03: kapanan hesabın İLERİ tarihli açık görüşmeleri (bekleyen talep + onaylı) iptal edilir —
+    // aksi halde karşı tarafın panelinde "[Silinmiş Kullanıcı]" için Onayla/Reddet ya da onaylı görüşme
+    // kalıyordu (kapatma penceresi "görüşmeleriniz kapanır" diyor). Metin temizliğinden SONRA:
+    // sabit not PII içermez ve karşı tarafa nedeni "hesap kapandı" olarak gösterir (meetingNotes).
+    await tx.meeting.updateMany({
+      where: {
+        OR: [{ mentorUserId: userId }, { mentiUserId: userId }],
+        status: { in: [MeetingStatus.PENDING, MeetingStatus.SCHEDULED, MeetingStatus.APPROVED] },
+        startsAt: { gt: new Date() },
+      },
+      data: { status: MeetingStatus.CANCELLED, notes: ACCOUNT_CLOSED_NOTE },
+    });
     // Görüşme check-in notları — yazarı userId (sahiplik net).
     await tx.meetingCheckIn.updateMany({
       where: { userId },
@@ -274,6 +287,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     'matchRequest.requestMessage', 'visibilityOptIn.iceBreaker', 'visibilityOptIn.requestMessage',
     'userReport.description', 'userReport.reviewNote', 'mentorshipAgreement.mentiGoal',
     'match.mentorArchetype', 'match.mentiArchetype',
+    'meeting.status (ileri tarihli açık görüşmeler iptal)',
   ];
 
   void logger.info('SYSTEM', 'KVKK: Kullanıcı anonimleştirildi', {
