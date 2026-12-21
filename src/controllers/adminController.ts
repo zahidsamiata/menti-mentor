@@ -21,6 +21,7 @@ import { notifyRematchRequested } from '../services/notificationService.js';
 import { sendUserApprovalNotification } from '../services/emailService.js';
 import { generateSuggestions } from '../services/coachingSuggestions.js';
 import { computePairSignalFromCheckIns, PAIR_SIGNAL_CONFIG } from '../services/pairSignal.service.js';
+import { CONFIRMED_HELD_WHERE } from '../services/meetingConfirmation.js';
 import {
   getPendingAdjustment,
   applyPendingAdjustment,
@@ -410,7 +411,8 @@ export async function adminListMatches(req: RequestWithTenant, res: Response) {
         mentorArchetype: true, mentiArchetype: true, status: true, createdAt: true,
         mentor: { select: { user: { select: { fullName: true } } } },
         menti: { select: { user: { select: { fullName: true } } } },
-        _count: { select: { meetings: true } },
+        // Teyitli yapılmış görüşme sayısı (PO 2026-12-21) — iptal/bekleyen/teyitsiz görüşme sayılmaz.
+        _count: { select: { meetings: { where: CONFIRMED_HELD_WHERE } } },
       },
       orderBy: { createdAt: 'desc' },
       take: pageSize,

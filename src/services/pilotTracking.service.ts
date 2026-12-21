@@ -11,6 +11,7 @@
  * profili yazılmış (BF-3: profil yalnız 5 çekirdek senaryo bitince yazılır — bigFiveProfileService).
  */
 import { prisma } from '../db.js';
+import { CONFIRMED_HELD_WHERE } from './meetingConfirmation.js';
 
 export type PilotRole = 'MENTOR' | 'MENTI';
 
@@ -116,14 +117,15 @@ export async function computePilotTracking(
       where: { tenantId, mentiUserId: { in: ids } },
       _count: { _all: true },
     }),
+    // Teyitli yapılmış görüşme (PO 2026-12-21): saat geçti ama kimse değerlendirmediyse sayılmaz.
     prisma.meeting.groupBy({
       by: ['mentorUserId'],
-      where: { tenantId, status: 'COMPLETED', mentorUserId: { in: ids } },
+      where: { tenantId, ...CONFIRMED_HELD_WHERE, mentorUserId: { in: ids } },
       _count: { _all: true },
     }),
     prisma.meeting.groupBy({
       by: ['mentiUserId'],
-      where: { tenantId, status: 'COMPLETED', mentiUserId: { in: ids } },
+      where: { tenantId, ...CONFIRMED_HELD_WHERE, mentiUserId: { in: ids } },
       _count: { _all: true },
     }),
     prisma.meetingCheckIn.groupBy({
