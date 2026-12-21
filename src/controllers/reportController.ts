@@ -70,7 +70,9 @@ const REPORT_SELECT = {
   reviewNote: true,
   createdAt: true,
   reporter: { select: { id: true, fullName: true } },
-  target: { select: { id: true, fullName: true } },
+  // B-07: isActive → şikâyet kartında "Üyeyi askıya al / yeniden etkinleştir" düğmesinin durumu
+  // (admin üye listesi de aynı alanı döner).
+  target: { select: { id: true, fullName: true, isActive: true } },
 } as const;
 
 /** GET /api/admin/reports — ADMIN kendi tenant'ının şikayetlerini görür. */

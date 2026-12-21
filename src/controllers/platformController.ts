@@ -288,6 +288,9 @@ type PendingTenantRow = {
  * içinde ADMIN e-postasını yeniden çekerek gönderilir — yani ham e-posta bu listede İŞ İÇİN GEREKMEZ.
  * `maskEmail` domain'i korur → admin başvuru domain'ini (ör. `@kurum.com`) doğrulayabilir, kimlik gizli kalır.
  * Diğer platform-admin PII listeleriyle (suspicion/user-reports) aynı desen. Saf fonksiyon — DB gerektirmez.
+ * ⚠️ GÜNCELLEME (2026-12-20, B-08): `listPendingTenants` artık bunu değil `toPendingReviewRow`'u
+ * kullanır (inceleme için ad/e-posta açık — gerekçe orada). Maskeleme deseni karantinadaki komşu uç
+ * (`adminSettingsController` super-admin pending) ile aynı kalsın diye fonksiyon korunur.
  */
 export function maskPendingTenantRow(t: PendingTenantRow) {
   return {
@@ -296,6 +299,61 @@ export function maskPendingTenantRow(t: PendingTenantRow) {
       fullName: maskName(u.fullName),
       email: maskEmail(u.email),
     })),
+  };
+}
+
+/** Başvuru kanıtının ayrıştırılmış hâli — platform inceleme ekranı görev ve kanıtı ayrı satırda gösterir. */
+export interface ParsedVerificationNote {
+  institutionRole: string | null;
+  proof: string | null;
+  /** Yalnız `http:`/`https:` şemalı kanıt adresi; aksi hâlde null (javascript: vb. link olmaz). */
+  proofUrl: string | null;
+}
+
+function toSafeHttpUrl(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * B-08: `verificationNote` kurum kaydında `JSON.stringify({ institutionRole, proof })` olarak yazılır
+ * (`selfServeController.selfServeRegister`); eski kayıtlarda düz metin olabilir. Saf fonksiyon.
+ */
+export function parseVerificationNote(note: string | null): ParsedVerificationNote {
+  if (!note) return { institutionRole: null, proof: null, proofUrl: null };
+  let institutionRole: string | null = null;
+  let proof: string | null = note;
+  try {
+    const parsed: unknown = JSON.parse(note);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>;
+      institutionRole = typeof obj['institutionRole'] === 'string' && obj['institutionRole'] ? obj['institutionRole'] : null;
+      proof = typeof obj['proof'] === 'string' && obj['proof'] ? obj['proof'] : null;
+    }
+  } catch {
+    // düz metin kanıt (eski kayıt) — olduğu gibi
+  }
+  return { institutionRole, proof, proofUrl: toSafeHttpUrl(proof) };
+}
+
+/**
+ * B-08 (2026-12-20): bekleyen başvuru listesi platform yöneticisinin İNCELEME işidir — kimi onayladığını
+ * bilmesi (ad) ve gerekirse başvuranla iletişime geçebilmesi (e-posta) gerekir; maskeli "D***" ile
+ * inceleme yapılamıyordu. Bu yüzden YALNIZ bu listede (yalnız platform oturumu, `requirePlatformAdmin`)
+ * başvuran yöneticinin adı ve e-postası açık döner; her okuma `VIEW_PENDING_TENANTS` ile denetim izine
+ * yazılır. Diğer platform PII listeleri (şüphe/kullanıcı bildirimleri) ve karantinadaki komşu uç
+ * `/api/super-admin/tenants/pending` maskeli kalır (`maskPendingTenantRow`). Saf fonksiyon.
+ */
+export function toPendingReviewRow(t: PendingTenantRow) {
+  return {
+    ...t,
+    ...parseVerificationNote(t.verificationNote),
+    users: t.users.map((u) => ({ fullName: u.fullName ?? '', email: u.email })),
   };
 }
 
@@ -321,7 +379,7 @@ export async function listPendingTenants(req: Request, res: Response) {
     orderBy: { createdAt: 'asc' },
   });
 
-  const items = tenants.map(maskPendingTenantRow);
+  const items = tenants.map(toPendingReviewRow);
   await auditPlatformAction('VIEW_PENDING_TENANTS', req, { count: items.length });
   return res.json({ items, total: items.length });
 }

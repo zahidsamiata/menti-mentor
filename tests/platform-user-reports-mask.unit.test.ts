@@ -11,7 +11,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { maskUserReportRow, maskPendingTenantRow } from '../src/controllers/platformController.js';
+import { maskUserReportRow, maskPendingTenantRow, toPendingReviewRow, parseVerificationNote } from '../src/controllers/platformController.js';
 
 const tenantNameById = new Map<string, string>([['t1', 'Örnek Kurum']]);
 
@@ -110,5 +110,37 @@ describe('maskPendingTenantRow — başvuran yönetici kimliği maskeli döner (
 
     const noAdmin = maskPendingTenantRow({ ...baseRow, users: [] });
     expect(noAdmin.users).toHaveLength(0);
+  });
+});
+
+describe('B-08: toPendingReviewRow / parseVerificationNote — inceleme listesi', () => {
+  const baseRow = {
+    id: 'ten1',
+    name: 'Örnek Kurum',
+    displayName: 'Örnek',
+    slug: 'ornek',
+    isActive: true,
+    verificationStatus: 'PENDING_REVIEW',
+    createdAt: new Date('2026-08-25T00:00:00Z'),
+  };
+
+  it('başvuranın adı ve e-postası açık; görev ve kanıt ayrı alanlarda; https kanıt link olur', () => {
+    const out = toPendingReviewRow({
+      ...baseRow,
+      verificationNote: JSON.stringify({ institutionRole: 'Koordinatör', proof: 'https://instagram.com/ornek' }),
+      users: [{ fullName: 'Alfa Yonetici', email: 'basvuran@gmail.com' }],
+    });
+    expect(out.users[0]).toEqual({ fullName: 'Alfa Yonetici', email: 'basvuran@gmail.com' });
+    expect(out.institutionRole).toBe('Koordinatör');
+    expect(out.proof).toBe('https://instagram.com/ornek');
+    expect(out.proofUrl).toBe('https://instagram.com/ornek');
+  });
+
+  it('NEGATİF: http(s) dışı kanıt link olmaz; düz metin eski kayıt olduğu gibi kanıt sayılır', () => {
+    expect(parseVerificationNote(JSON.stringify({ institutionRole: 'Başkan', proof: 'javascript:alert(1)' })))
+      .toEqual({ institutionRole: 'Başkan', proof: 'javascript:alert(1)', proofUrl: null });
+    expect(parseVerificationNote('Dernek tüzüğü ekte')).toEqual({ institutionRole: null, proof: 'Dernek tüzüğü ekte', proofUrl: null });
+    expect(parseVerificationNote(null)).toEqual({ institutionRole: null, proof: null, proofUrl: null });
+    expect(parseVerificationNote(JSON.stringify({ institutionRole: 'Başkan' })).proof).toBeNull();
   });
 });

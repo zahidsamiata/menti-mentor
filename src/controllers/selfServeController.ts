@@ -8,7 +8,7 @@ import { logoUrlSchema } from '../services/logoUrl.js';
 import { passwordSchema } from '../services/passwordPolicy.js';
 import { signToken, TOKEN_TYPES } from '../middleware/jwtAuth.js';
 import { authenticateTenantAdmin, authenticateTenantAdminForParam } from '../middleware/tenantAdminAuth.js';
-import { isTenantSuspended, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../middleware/tenantSuspension.js';
+import { isTenantSuspended, isTenantVerified, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../middleware/tenantSuspension.js';
 import { invalidateTenant } from '../services/tenantCache.js';
 import { ensureMembership } from '../services/membership.js';
 import { recordSignupConsent } from '../services/consentService.js';
@@ -606,10 +606,11 @@ export async function createInvitation(req: Request, res: Response) {
     return res.status(404).json({ error: 'TENANT_BULUNAMADI', message: 'Kurum bulunamadı.' });
   }
 
-  if (tenant.verificationStatus === 'PENDING_REVIEW') {
+  // B-06: düzeltme istenen (CORRECTION_REQUESTED) kurum da onaylı değildir → davet yok.
+  if (!isTenantVerified(tenant.verificationStatus)) {
     return res.status(403).json({
       error:   'TENANT_ONAY_BEKLENIYOR',
-      message: 'Başvurunuz inceleniyor. Onay alındıktan sonra davet gönderebilirsiniz.',
+      message: 'Kurumunuzun başvurusu henüz onaylanmadı. Onay alındıktan sonra davet gönderebilirsiniz.',
     });
   }
 
@@ -731,6 +732,16 @@ export async function joinViaInvitation(req: Request, res: Response) {
   // burada kapatmak kullanıcıyı boşuna form doldurtmaz). Token imzalı → numaralandırma yok.
   if (isTenantSuspended(tenant)) {
     return res.status(403).json({ ...TENANT_CLOSED_FOR_SIGNUP_BODY, valid: false });
+  }
+
+  // B-06: onaylanmamış (inceleme / düzeltme bekleyen) kurumun daha önce üretilmiş davet linki de
+  // kayda götürmez — kayıt ucundaki TENANT_ONAY_BEKLENIYOR kapısıyla aynı.
+  if (!isTenantVerified(tenant.verificationStatus)) {
+    return res.status(403).json({
+      error:   'TENANT_ONAY_BEKLENIYOR',
+      message: 'Bu kurum henüz platform tarafından onaylanmamıştır. Onaylandığında kayıt olabilirsiniz.',
+      valid:   false,
+    });
   }
 
   return res.json({

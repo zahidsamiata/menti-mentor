@@ -28,6 +28,17 @@ export function isTenantSuspended(tenant: TenantStatusFields): boolean {
 }
 
 /**
+ * B-06 — Kurum platform onayı almış mı? Yalnız `AUTO_APPROVED` ve `APPROVED` "onaylı"dır.
+ * `PENDING_REVIEW` ve `CORRECTION_REQUESTED` (düzeltme istenen kurum da HENÜZ onaylı değildir)
+ * kurumlarına davet üretilmez, davetle/formla/OAuth ile yeni üye alınmaz. Eskiden yalnız
+ * `PENDING_REVIEW` kontrol ediliyordu → düzeltme istenen kurum davet üretip davetliyi APPROVED
+ * olarak içeri alabiliyordu. `REJECTED` zaten `isTenantSuspended` ile kapalıdır.
+ */
+export function isTenantVerified(status: TenantVerificationStatus): boolean {
+  return status === 'AUTO_APPROVED' || status === 'APPROVED';
+}
+
+/**
  * Askı kapısından MUAF uçlar — TEK liste (requireTenant adım 4b burayı okur).
  *
  * - `GET /api/auth/me`: oturum/durum okuma. Reddedilen kurumun yöneticisi ret ekranını

@@ -29,7 +29,7 @@ import { hashRefreshToken, refreshTokenLookupKeys, refreshTokenWhere } from '../
 import { verifyActiveInvitationToken } from '../services/invitationToken.js';
 import { config } from '../config.js';
 import { validateRequest } from '../middleware/validate.js';
-import { isTenantSuspended, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../middleware/tenantSuspension.js';
+import { isTenantSuspended, isTenantVerified, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../middleware/tenantSuspension.js';
 import { passwordSchema } from '../services/passwordPolicy.js';
 import { fullNameSchema } from '../services/fullName.js';
 import {
@@ -140,7 +140,8 @@ export async function register(req: Request, res: Response) {
     return res.status(403).json(TENANT_CLOSED_FOR_SIGNUP_BODY);
   }
 
-  if (tenant.verificationStatus === 'PENDING_REVIEW') {
+  // B-06: yalnız PENDING_REVIEW değil, onaylanmamış her durum (CORRECTION_REQUESTED dahil) kapalı.
+  if (!isTenantVerified(tenant.verificationStatus)) {
     return res.status(403).json({
       error: 'TENANT_ONAY_BEKLENIYOR',
       message: REGISTER_MESSAGES.TENANT_PENDING,
