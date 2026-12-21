@@ -9,8 +9,6 @@ import {
   adminListCertResults,
   triggerRematch,
   confirmDoubleOptIn,
-  manualRunTuning,
-  manualRunPurge,
   approveUser,
   rejectUser,
   requestCorrection,
@@ -90,8 +88,8 @@ router.post('/algorithm-tuner/approve', approvePendingTuning as unknown as Reque
 router.post('/algorithm-tuner/reject',  rejectPendingTuning  as unknown as RequestHandler);
 
 // ─── Cron Manuel Tetikleme ────────────────────────────────────────────────────
-router.post('/cron/run-tuning', manualRunTuning as unknown as RequestHandler);
-router.post('/cron/run-purge', manualRunPurge as unknown as RequestHandler);
+// KARAR-79 A: kurum yöneticisinden ALINDI → POST /api/platform/cron/run-tuning | run-purge
+// (yalnız platform yöneticisi). Arşiv: çatı docs/arsiv/silinenler-2026-12-21.md § KARAR-79.
 
 // ─── Kullanıcı Şikayetleri (kendi kurumu) ─────────────────────────────────────
 router.get('/reports', listTenantReports as unknown as RequestHandler);
