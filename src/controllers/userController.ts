@@ -21,6 +21,7 @@ import { validateRequest, sendValidationError } from '../middleware/validate.js'
 import { TemperamentResultWriteSchema } from '../services/jsonFieldSchemas.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { checkSuspensionAllowed } from '../services/memberSuspension.js';
+import { rejectIfTenantUnverified } from '../services/tenantVerificationGate.js';
 
 // ─── Security: Tag Poisoning Prevention ───────────────────────────────────────
 // Etiketlerdeki XSS, injection ve kimlik gizleme girişimlerini önler.
@@ -526,6 +527,9 @@ export async function patchSelfProfile(req: RequestWithTenant, res: Response) {
 export async function createUser(req: RequestWithTenant, res: Response) {
   const parsed = validateRequest(CreateUserSchema, req.body, res);
   if (!parsed.success) return parsed.response;
+
+  // B-06: onaysız kurumda yönetici doğrudan üye açamaz (davet/kayıt kapısıyla aynı kural).
+  if (await rejectIfTenantUnverified(req.tenant.tenantId, res)) return;
 
   const user = await prisma.user.create({
     data: {
