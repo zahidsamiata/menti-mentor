@@ -99,7 +99,7 @@ export async function submitCheckIn(req: RequestWithTenant, res: Response) {
 // GET /api/meetings/:meetingId/check-ins
 // GV-04: yalnız görüşmenin tarafları ve kurum yöneticisi. Taraf YALNIZ KENDİ kaydını görür;
 // karşı tarafın değerlendirmesini görmez (feedbackController.getMeetingFeedback "KARAR 1" ve
-// KARAR-77 A ile aynı ilke). Yönetici görüşmenin tüm kayıtlarını görür.
+// KARAR-77 A ile aynı ilke). Yönetici görüşmenin tüm kayıtlarını görür — serbest not HARİÇ (KARAR-67 A).
 export async function getCheckIns(req: RequestWithTenant, res: Response) {
   if (!req.auth) return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI' });
 
@@ -125,7 +125,21 @@ export async function getCheckIns(req: RequestWithTenant, res: Response) {
     },
   });
 
-  return res.json({ items: checkIns, total: checkIns.length });
+  // KARAR-67 A: kurum yöneticisi puanları ve durum etiketlerini görür, SERBEST METNİ görmez
+  // (openNote, nextTopicNote). Not yalnız yazanında kalır; yönetici kendi yazdığı kaydı tam görür.
+  const items = isAdmin
+    ? checkIns.map((c) => (c.userId === userId ? c : stripFreeText(c)))
+    : checkIns;
+
+  return res.json({ items, total: items.length });
+}
+
+/** KARAR-67 A: serbest metin alanlarını kayıttan çıkarır (yönetici görünümü). Saf. */
+export function stripFreeText<T extends { openNote: string | null; nextTopicNote: string | null }>(
+  record: T,
+): Omit<T, 'openNote' | 'nextTopicNote'> {
+  const { openNote: _openNote, nextTopicNote: _nextTopicNote, ...rest } = record;
+  return rest;
 }
 
 // ─── Verimsizlik tespiti: son N check-in'e bakarak çift risk skoru ─────────────

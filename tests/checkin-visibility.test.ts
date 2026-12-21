@@ -71,9 +71,18 @@ describe('GV-04: check-in kayıtlarını kim görür', () => {
     expect(res.body.items[0].menteePreparedness ?? null).toBeNull();
   });
 
-  it('kurum yöneticisi görüşmenin tüm kayıtlarını görür', async () => {
+  it('kurum yöneticisi görüşmenin tüm kayıtlarını görür — serbest not HARİÇ (KARAR-67 A)', async () => {
     const res = await http.get(`/api/meetings/${meetingId}/check-ins`).set(tenantHeaders(tenantId, tokenFor(admin))).expect(200);
     expect(res.body.total).toBe(2);
+    // Puanlar ve durum alanları görünür…
+    expect(res.body.items.map((i: { overallRating: number }) => i.overallRating).sort()).toEqual([4, 5]);
+    expect(res.body.items.some((i: { menteePreparedness: number | null }) => i.menteePreparedness === 2)).toBe(true);
+    // …serbest metin yanıta HİÇ girmez.
+    for (const item of res.body.items) {
+      expect(item).not.toHaveProperty('openNote');
+      expect(item).not.toHaveProperty('nextTopicNote');
+    }
+    expect(JSON.stringify(res.body)).not.toContain('notu');
   });
 
   it('negatif: görüşmenin tarafı olmayan kurum üyesi 403 alır ve hiçbir kayıt görmez', async () => {
