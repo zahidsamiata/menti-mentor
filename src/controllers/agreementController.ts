@@ -159,7 +159,9 @@ export async function getActiveAgreement(req: RequestWithTenant, res: Response) 
     orderBy: { createdAt: 'desc' },
   });
 
-  if (!agreement) return res.status(404).json({ error: 'NOT_FOUND', message: 'Aktif anlaşma bulunamadı.' });
+  // S-14 (2026-12-20): aktif anlaşmanın olmaması hata değil, olağan durum (çoğu kullanıcıda yok) →
+  // 200 + null. Eskiden 404 dönüyor, her menti paneli açılışında tarayıcı konsoluna hata düşüyordu.
+  if (!agreement) return res.json(null);
   return res.json(agreement);
 }
 

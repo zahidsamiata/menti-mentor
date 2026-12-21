@@ -49,6 +49,11 @@ describe('KR-18: anlaşma yenileme sonrası', () => {
     expect(active.body.id).toBe(a.id);
   });
 
+  it('S-14: aktif anlaşma yoksa 200 + null (404 değil)', async () => {
+    const res = await http.get('/api/agreements/active').set(tenantHeaders(tenantId, tokenFor(menti))).expect(200);
+    expect(res.body).toBeNull();
+  });
+
   it('yenilenen anlaşma bitirilebilir', async () => {
     const a = await agreementWith('RENEWAL_PENDING');
     await http.post(`/api/agreements/${a.id}/renew`).set(tenantHeaders(tenantId, tokenFor(menti))).expect(200);
