@@ -314,6 +314,16 @@ export function platformFeedbackRateLimiter(req: Request, res: Response, next: N
   return next();
 }
 
+// ─── U-12C — kişiye özel davet e-postası ───────────────────────────────────────
+// Her çağrı bir e-posta gönderir → yönetici başına dakikalık sıkı limit (spam/maliyet). Uç kimliği
+// controller'da doğruladığı için (authenticateTenantAdminForParam) limit de oradan, yönetici id'siyle
+// sorulur. 24 saatlik kurum üst sınırı ayrıca controller'da (DB sayımı).
+/** true → bu yönetici bu dakika içinde bir davet daha gönderebilir (varsayılan 10/dk). */
+export function takePersonalInvitationQuota(adminUserId: string): boolean {
+  const limit = Number(process.env['PERSONAL_INVITE_RATE_RPM'] ?? 10);
+  return checkLimit(`personal-invite:${adminUserId}`, limit);
+}
+
 /** Test yardımcısı: in-memory sayaçları sıfırlar (yalnızca testlerde kullanılır). */
 export function resetRateLimiters(): void {
   counters.clear();

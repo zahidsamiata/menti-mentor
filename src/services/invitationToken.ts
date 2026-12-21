@@ -13,7 +13,7 @@
 
 import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
-import { prisma } from '../db.js';
+import { prisma, type PrismaExtended } from '../db.js';
 import { TOKEN_TYPES } from '../middleware/jwtAuth.js';
 
 export interface InvitationTokenClaims {
@@ -63,29 +63,37 @@ export function verifyInvitationToken(token: string): InvitationTokenClaims | nu
   }
 }
 
-/** U-12B — iptal kararı için okunan kayıt alanları. */
+/** U-12B — iptal kararı için okunan kayıt alanları. U-12C: tek kullanım + süre alanları. */
 export interface InvitationLinkState {
   tenantId:  string;
   revokedAt: Date | null;
+  /** U-12C — kişiye özel davet kullanıldıysa dolu (tek kullanım). Toplu bağlantıda her zaman null. */
+  usedAt?:   Date | null;
+  /** Kayıttaki son geçerlilik anı (U-12B'den beri yazılıyor). */
+  expiresAt?: Date;
 }
 
 /**
- * Saf karar (DB'siz birim testlenir): `lid` taşıyan token yalnız kaydı VARSA, aynı kuruma aitse ve
- * İPTAL EDİLMEDİYSE geçerlidir. `lid` taşımayan (U-12B öncesi) token kayıtsız kabul edilir — en geç
- * 7 günde (INVITATION_TTL_DAYS) kendiliğinden kapanır.
+ * Saf karar (DB'siz birim testlenir): `lid` taşıyan token yalnız kaydı VARSA, aynı kuruma aitse,
+ * İPTAL EDİLMEDİYSE, (U-12C) KULLANILMADIYSA ve kayıttaki süresi DOLMADIYSA geçerlidir. `lid`
+ * taşımayan (U-12B öncesi) token kayıtsız kabul edilir — en geç 7 günde (INVITATION_TTL_DAYS) kapanır.
  */
 export function isInvitationLinkUsable(
   claims: Pick<InvitationTokenClaims, 'tenantId' | 'lid'>,
   link: InvitationLinkState | null,
+  now: Date = new Date(),
 ): boolean {
   if (!claims.lid) return true;
   if (!link) return false;
-  return link.tenantId === claims.tenantId && link.revokedAt === null;
+  if (link.tenantId !== claims.tenantId || link.revokedAt !== null) return false;
+  if (link.usedAt) return false;
+  if (link.expiresAt && link.expiresAt.getTime() <= now.getTime()) return false;
+  return true;
 }
 
 /**
- * İmza + tür + yaş (verifyInvitationToken) VE iptal kontrolü. Davetle katılım/kayıt yapan HER yol
- * (katılım önizleme, form kaydı, Google/LinkedIn kaydı) bunu kullanır — tek kural.
+ * İmza + tür + yaş (verifyInvitationToken) VE iptal/kullanım kontrolü. Davet önizlemesi bunu kullanır;
+ * kayıt yolları (form + OAuth) e-posta eşleşmesini de kontrol eden `evaluateSignupInvitation`'ı kullanır.
  */
 export async function verifyActiveInvitationToken(token: string): Promise<InvitationTokenClaims | null> {
   const claims = verifyInvitationToken(token);
@@ -93,13 +101,84 @@ export async function verifyActiveInvitationToken(token: string): Promise<Invita
   return (await isInvitationLinkActive(claims)) ? claims : null;
 }
 
-/** İmzası doğrulanmış claim'lerin bağlantı kaydı hâlâ geçerli mi (iptal edilmemiş, aynı kurum)? */
+const LINK_STATE_SELECT = { tenantId: true, revokedAt: true, usedAt: true, expiresAt: true, email: true } as const;
+
+/** İmzası doğrulanmış claim'lerin bağlantı kaydı hâlâ geçerli mi (iptal/kullanılmamış, süresi içinde, aynı kurum)? */
 export async function isInvitationLinkActive(claims: Pick<InvitationTokenClaims, 'tenantId' | 'lid'>): Promise<boolean> {
   if (!claims.lid) return true;
-  const link = await prisma.invitationLink.findUnique({
-    where:  { id: claims.lid },
-    select: { tenantId: true, revokedAt: true },
-  });
+  const link = await prisma.invitationLink.findUnique({ where: { id: claims.lid }, select: LINK_STATE_SELECT });
   return isInvitationLinkUsable(claims, link);
 }
 
+// ─── U-12C (KARAR-82 C): kişiye özel, e-postaya bağlı, tek kullanımlık davet ──────
+
+/** Davet e-postası karşılaştırma biçimi: baş/son boşluk atılır, küçük harf (kayıt e-postası olduğu gibi saklanır). */
+export function normalizeInviteEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+/**
+ * Saf: kayıt e-postası daveti kullanabilir mi? Toplu bağlantı (`linkEmail` null) herkese açıktır;
+ * kişiye özel bağlantı yalnız aynı e-postaya (büyük/küçük harf ve baş/son boşluk farkı yok sayılır).
+ */
+export function personalInviteEmailMatches(linkEmail: string | null, signupEmail: string): boolean {
+  if (linkEmail === null) return true;
+  return normalizeInviteEmail(linkEmail) === normalizeInviteEmail(signupEmail);
+}
+
+export interface SignupInvitationDecision {
+  /** true → kayıt otomatik onaylı (davet = onay, PO kararı 2026-09-01). */
+  approved: boolean;
+  /** Kişiye özel davetse kaydı; kullanıcı oluşturulurken `consumePersonalInvitation` ile TÜKETİLMELİ. */
+  personalLinkId: string | null;
+}
+
+const NOT_APPROVED: SignupInvitationDecision = { approved: false, personalLinkId: null };
+
+/**
+ * Kayıt (form + Google/LinkedIn) için TEK davet kararı. Onay için hepsi gerekir: imza/tür/yaş geçerli,
+ * token'ın kurumu ve rolü kayıttakiyle aynı, bağlantı iptal edilmemiş/kullanılmamış/süresi içinde ve —
+ * kişiye özelse — kayıt e-postası davet e-postasıyla aynı.
+ * Herhangi biri tutmazsa kayıt REDDEDİLMEZ, yalnız onay verilmez (PENDING → yönetici onaylar): mevcut
+ * "sahte/iptal token onay kazandırmaz" kuralıyla aynı. NEDEN reddetmiyoruz: e-posta uyuşmazlığına ayrı
+ * hata dönmek, sızan bir bağlantıyı tutan kişiye "davet edilen adres bu değil" kâhinini verir (adresi
+ * deneyerek bulabilir); ayrıca kurum slug'ı herkese açık olduğundan davetsiz PENDING kayıt zaten mümkündür.
+ */
+export async function evaluateSignupInvitation(
+  token: string,
+  signup: { tenantId: string; role: string; email: string },
+): Promise<SignupInvitationDecision> {
+  const claims = verifyInvitationToken(token);
+  if (!claims || claims.tenantId !== signup.tenantId || claims.role !== signup.role) return NOT_APPROVED;
+  if (!claims.lid) return { approved: true, personalLinkId: null };
+
+  const link = await prisma.invitationLink.findUnique({ where: { id: claims.lid }, select: LINK_STATE_SELECT });
+  if (!link || !isInvitationLinkUsable(claims, link)) return NOT_APPROVED;
+  if (link.email === null) return { approved: true, personalLinkId: null };
+  if (!personalInviteEmailMatches(link.email, signup.email)) return NOT_APPROVED;
+  return { approved: true, personalLinkId: claims.lid };
+}
+
+/**
+ * Kişiye özel daveti TEK SEFER tüketir — kullanıcıyı oluşturan transaction'ın İÇİNDE çağrılır.
+ * Koşullu updateMany (kullanılmamış + iptal edilmemiş + süresi içinde + aynı e-posta): iki eşzamanlı
+ * kayıttan yalnız biri 1 satır günceller. `false` → yarışı kaybetti / bu arada iptal edildi: çağıran
+ * kaydı onaysız (PENDING) bırakır.
+ */
+export async function consumePersonalInvitation(
+  tx: Pick<PrismaExtended, 'invitationLink'>,
+  args: { linkId: string; userId: string; email: string },
+): Promise<boolean> {
+  const now = new Date();
+  const result = await tx.invitationLink.updateMany({
+    where: {
+      id:        args.linkId,
+      usedAt:    null,
+      revokedAt: null,
+      expiresAt: { gt: now },
+      email:     normalizeInviteEmail(args.email),
+    },
+    data: { usedAt: now, usedById: args.userId },
+  });
+  return result.count === 1;
+}

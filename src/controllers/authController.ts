@@ -26,7 +26,7 @@ import { recordSignupConsent, hasCurrentSignupConsent } from '../services/consen
 import { recordUserActivity } from '../services/activityService.js';
 import { discLettersFromVector } from '../services/discLetters.js';
 import { hashRefreshToken, refreshTokenLookupKeys, refreshTokenWhere } from '../services/refreshToken.js';
-import { verifyActiveInvitationToken } from '../services/invitationToken.js';
+import { consumePersonalInvitation, evaluateSignupInvitation } from '../services/invitationToken.js';
 import { config } from '../config.js';
 import { validateRequest } from '../middleware/validate.js';
 import { isTenantSuspended, isTenantVerified, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../middleware/tenantSuspension.js';
@@ -156,12 +156,16 @@ export async function register(req: Request, res: Response) {
   // bu doğrulama o yolu da kapatır. Sahte token onay KAZANDIRMAZ; kaydı da reddetmeyiz (admin onaylar).
   // ⚠️ GÜNCELLEME (2026-09-25, U-06): OAuth kaydı da artık davet token'ını state içinde taşır ve
   // aynı kuralı uygular (`oauthService.handleNewUser`).
+  // U-12B: iptal edilmiş bağlantı otomatik onay vermez (kayıt yine PENDING olarak açılır).
+  // U-12C: kişiye özel davet yalnız davet edilen e-postayla, bir kez, süresi içinde onay verir —
+  // karar `evaluateSignupInvitation`'da (OAuth kaydıyla TEK kural); tüketim aşağıda transaction içinde.
   let approvalStatus: 'PENDING' | 'APPROVED' = 'PENDING';
+  let personalLinkId: string | null = null;
   if (inviteToken) {
-    // U-12B: iptal edilmiş bağlantı otomatik onay vermez (kayıt yine PENDING olarak açılır).
-    const claims = await verifyActiveInvitationToken(inviteToken);
-    if (claims && claims.tenantId === tenant.id && claims.role === role) {
+    const invitation = await evaluateSignupInvitation(inviteToken, { tenantId: tenant.id, role, email });
+    if (invitation.approved) {
       approvalStatus = 'APPROVED';
+      personalLinkId = invitation.personalLinkId;
     }
   }
 
@@ -176,7 +180,8 @@ export async function register(req: Request, res: Response) {
   const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
 
   if (existing) {
-    // E-posta numaralandırmasını önle: kayıtlı ve kayıtsız e-posta için aynı yanıt
+    // E-posta numaralandırmasını önle: kayıtlı ve kayıtsız e-posta için aynı yanıt.
+    // U-12C: kişiye özel davet burada TÜKETİLMEZ (hesap oluşmadı).
     void sendAlreadyRegisteredEmail({ toEmail: email, userName: existing.fullName });
     return res.status(201).json(REGISTER_SUCCESS_BODY);
   }
@@ -199,6 +204,15 @@ export async function register(req: Request, res: Response) {
       select: { id: true, role: true, tenantId: true },
     });
     await recordSignupConsent({ userId: created.id }, 'FORM', { db: tx });
+    // U-12C: kişiye özel davet tek kullanımlık — aynı transaction'da tüket. Yarış kaybedildiyse
+    // (eşzamanlı ikinci kayıt / bu arada iptal) kayıt onaysız kalır (yönetici onaylar).
+    if (personalLinkId) {
+      const consumed = await consumePersonalInvitation(tx, { linkId: personalLinkId, userId: created.id, email });
+      if (!consumed) {
+        await tx.user.update({ where: { id: created.id }, data: { approvalStatus: 'PENDING' } });
+        approvalStatus = 'PENDING';
+      }
+    }
     return created;
   });
 

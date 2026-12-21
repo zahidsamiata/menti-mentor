@@ -1499,6 +1499,10 @@ enum ConsentSource {
 /// ya da kaydı bulunmayan `lid` taşıyan token reddedilir. `lid` taşımayan eski bağlantılar (bu değişiklikten
 /// önce üretilmiş) en geç 7 günde (U-12) kendiliğinden kapanır.
 /// Kişisel veri: yalnız üreten/iptal eden yöneticinin kimliği (ad/e-posta yok).
+/// U-12C (KARAR-82 C): `email` doluysa bağlantı KİŞİYE ÖZELDİR — yalnız o e-postayla, bir kez, süresi
+/// içinde otomatik onaylı kayıt verir (`usedAt` dolunca kapanır). `email` null = toplu bağlantı (U-12B).
+/// Kişisel veri (U-12C): davet edilen e-posta — yalnız aynı kurumun yöneticisi görür; kişi silinince
+/// değil kurum silinince gider (davet kaydı kurumundur). Token'a e-posta KONMAZ (yalnız `lid`).
 model InvitationLink {
   id          String    @id @default(cuid())
   tenantId    String
@@ -1508,6 +1512,9 @@ model InvitationLink {
   expiresAt   DateTime
   revokedAt   DateTime?
   revokedById String?
+  email       String? // U-12C — küçük harfe çevrilmiş davetli e-postası; null = toplu bağlantı
+  usedAt      DateTime? // U-12C — kişiye özel davetle kayıt olunduğu an (tek kullanım)
+  usedById    String? // U-12C — davetle oluşan kullanıcının id'si (iz)
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 

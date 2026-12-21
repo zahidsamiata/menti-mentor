@@ -14,11 +14,20 @@ import { ensureMembership } from '../services/membership.js';
 import { recordSignupConsent } from '../services/consentService.js';
 import { hashRefreshToken } from '../services/refreshToken.js';
 import { config } from '../config.js';
-import { INVITATION_EXPIRES_IN, INVITATION_TTL_SECONDS, isInvitationLinkActive, isInvitationTooOld } from '../services/invitationToken.js';
+import {
+  INVITATION_EXPIRES_IN,
+  INVITATION_TTL_DAYS,
+  INVITATION_TTL_SECONDS,
+  isInvitationLinkActive,
+  isInvitationTooOld,
+  normalizeInviteEmail,
+} from '../services/invitationToken.js';
 import { validateRequest } from '../middleware/validate.js';
 import { parseDiscVector, type DiscVector } from '../services/scoring.js';
 import { invitationFormatSchema, mentorshipSideSchema, onboardingStepSchema, programTemplateSchema } from '../services/statusFieldSchemas.js';
-import { sendAlreadyRegisteredEmail } from '../services/emailService.js';
+import { sendAlreadyRegisteredEmail, sendPersonalInvitationEmail } from '../services/emailService.js';
+import { maskEmail } from '../services/mask.js';
+import { takePersonalInvitationQuota } from '../middleware/rateLimiter.js';
 import { setRefreshCookie, refreshTokenExpiresAt } from '../utils/authCookies.js';
 
 const BCRYPT_ROUNDS = 12;
@@ -655,9 +664,11 @@ export async function listInvitationLinks(req: Request, res: Response) {
   if (!ctx) return;
 
   const since = new Date(Date.now() - INVITATION_LINK_LIST_DAYS * 24 * 60 * 60 * 1000);
+  // U-12C: kişiye özel davetin e-postası ve kullanım anı da döner (yalnız aynı kurumun yöneticisine;
+  // e-postayı zaten bu yönetici yazdı). Davetle oluşan kullanıcının id'si (usedById) DÖNMEZ.
   const links = await prisma.invitationLink.findMany({
     where:   { tenantId: ctx.tenantId, createdAt: { gte: since } },
-    select:  { id: true, role: true, createdAt: true, expiresAt: true, revokedAt: true },
+    select:  { id: true, role: true, createdAt: true, expiresAt: true, revokedAt: true, email: true, usedAt: true },
     orderBy: { createdAt: 'desc' },
     take:    INVITATION_LINK_LIST_LIMIT,
   });
@@ -665,9 +676,21 @@ export async function listInvitationLinks(req: Request, res: Response) {
   return res.json({
     items: links.map((l) => ({
       ...l,
-      status: l.revokedAt ? 'REVOKED' : l.expiresAt.getTime() <= now ? 'EXPIRED' : 'ACTIVE',
+      kind:   l.email ? 'PERSONAL' : 'BULK',
+      status: invitationLinkStatus(l, now),
     })),
   });
+}
+
+/** Liste durumu (saf): iptal > kullanıldı (U-12C) > süresi doldu > geçerli. */
+export function invitationLinkStatus(
+  link: { revokedAt: Date | null; usedAt: Date | null; expiresAt: Date },
+  nowMs: number,
+): 'REVOKED' | 'USED' | 'EXPIRED' | 'ACTIVE' {
+  if (link.revokedAt) return 'REVOKED';
+  if (link.usedAt) return 'USED';
+  if (link.expiresAt.getTime() <= nowMs) return 'EXPIRED';
+  return 'ACTIVE';
 }
 
 // POST /api/tenants/:id/invitations/:linkId/revoke — bağlantıyı iptal et (geri alınmaz; yeni link üretilir).
@@ -677,14 +700,122 @@ export async function revokeInvitationLink(req: Request, res: Response) {
 
   const linkId = req.params['linkId'] as string;
   // Kurum filtresi sorguda: başka kurumun bağlantısı 0 satır günceller → 404 (var/yok ayrımı verilmez).
+  // U-12C: kullanılmış kişiye özel davet iptal edilmez (iptal edilecek bir erişim kalmadı).
   const result = await prisma.invitationLink.updateMany({
-    where: { id: linkId, tenantId: ctx.tenantId, revokedAt: null },
+    where: { id: linkId, tenantId: ctx.tenantId, revokedAt: null, usedAt: null },
     data:  { revokedAt: new Date(), revokedById: ctx.payload.sub },
   });
   if (result.count === 0) {
     return res.status(404).json({ error: 'DAVET_BULUNAMADI', message: 'Davet linki bulunamadı ya da zaten iptal edilmiş.' });
   }
   return res.json({ ok: true });
+}
+
+// ─── U-12C (KARAR-82 C): kişiye özel, e-postaya bağlı, tek kullanımlık davet ──────
+
+/** Bir kurum 24 saatte en fazla bu kadar kişiye özel davet gönderebilir (e-posta maliyeti/spam). */
+const PERSONAL_INVITATION_DAILY_LIMIT = 50;
+const PERSONAL_INVITATION_EMAIL_MAX = 254;
+
+const CreatePersonalInvitationSchema = z.object({
+  email: z.string().trim().max(PERSONAL_INVITATION_EMAIL_MAX).email('Geçerli bir e-posta adresi girin'),
+  role:  z.enum(['MENTOR', 'MENTI']),
+}).strict();
+
+/**
+ * POST /api/tenants/:id/invitations/personal — kurum yöneticisi bir e-posta + rol girer; o adrese
+ * yalnız o adresle, bir kez, 7 gün içinde çalışan davet bağlantısı gider.
+ * Komşu uç (toplu bağlantı, createInvitation) ile aynı kapılar: yalnız KENDİ kurumunun yöneticisi
+ * (authenticateTenantAdminForParam), kurum onaylı olmalı. Ek: yönetici başı dakikalık + kurum başı
+ * günlük sınır. Aynı e-postaya önceki kullanılmamış davetler iptal edilir (yalnız en son bağlantı çalışır).
+ * Token'a e-posta KONMAZ (JWT gövdesi okunabilir) — yalnız kayıt id'si (`lid`).
+ */
+export async function createPersonalInvitation(req: Request, res: Response) {
+  const ctx = await authenticateTenantAdminForParam(req, res, 'Başka bir kurum adına davet gönderemezsiniz.');
+  if (!ctx) return;
+  const { tenantId } = ctx;
+
+  const parsed = validateRequest(CreatePersonalInvitationSchema, req.body, res);
+  if (!parsed.success) return parsed.response;
+
+  if (!takePersonalInvitationQuota(ctx.payload.sub)) {
+    return res.status(429).json({ error: 'RATE_LIMIT', message: 'Çok sık davet gönderdiniz. Lütfen bir dakika sonra tekrar deneyin.', retryAfter: 60 });
+  }
+
+  const tenant = await prisma.tenant.findUnique({
+    where:  { id: tenantId },
+    select: { id: true, name: true, displayName: true, verificationStatus: true },
+  });
+  if (!tenant) {
+    return res.status(404).json({ error: 'TENANT_BULUNAMADI', message: 'Kurum bulunamadı.' });
+  }
+  if (!isTenantVerified(tenant.verificationStatus)) {
+    return res.status(403).json({
+      error:   'TENANT_ONAY_BEKLENIYOR',
+      message: 'Kurumunuzun başvurusu henüz onaylanmadı. Onay alındıktan sonra davet gönderebilirsiniz.',
+    });
+  }
+
+  const sentToday = await prisma.invitationLink.count({
+    where: { tenantId, email: { not: null }, createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
+  });
+  if (sentToday >= PERSONAL_INVITATION_DAILY_LIMIT) {
+    return res.status(429).json({
+      error:   'GUNLUK_SINIR',
+      message: `Kurumunuz bir günde en fazla ${PERSONAL_INVITATION_DAILY_LIMIT} kişiye özel davet gönderebilir. Toplu davet bağlantısını kullanabilirsiniz.`,
+    });
+  }
+
+  const email = normalizeInviteEmail(parsed.data.email);
+  const { role } = parsed.data;
+
+  // Zaten bu kurumun üyesiyse davet anlamsız. Yalnız BU kurumun üyeliğine bakılır (yönetici kendi
+  // üyelerini zaten görür) — e-postanın platformda başka kurumda kayıtlı olup olmadığı SIZDIRILMAZ.
+  const alreadyMember = await prisma.tenantMembership.findFirst({
+    where:  { tenantId, user: { email: { equals: email, mode: 'insensitive' } } },
+    select: { id: true },
+  });
+  if (alreadyMember) {
+    return res.status(409).json({ error: 'ZATEN_UYE', message: 'Bu e-posta adresi zaten kurumunuzun üyesi.' });
+  }
+
+  const now = new Date();
+  const link = await prisma.$transaction(async (tx) => {
+    // Aynı adrese önceki kullanılmamış davetler kapanır → ortada tek geçerli bağlantı kalır.
+    await tx.invitationLink.updateMany({
+      where: { tenantId, email, revokedAt: null, usedAt: null },
+      data:  { revokedAt: now, revokedById: ctx.payload.sub },
+    });
+    return tx.invitationLink.create({
+      data: {
+        tenantId,
+        role,
+        email,
+        createdById: ctx.payload.sub,
+        expiresAt:   new Date(now.getTime() + INVITATION_TTL_SECONDS * 1000),
+      },
+      select: { id: true, expiresAt: true },
+    });
+  });
+
+  const invitationToken = signInvitationToken(tenantId, role, link.id);
+  const invitationLink  = `${config.frontendBaseUrl}/join?token=${invitationToken}`;
+  const tenantName      = tenant.displayName ?? tenant.name;
+
+  const emailSent = await sendPersonalInvitationEmail({
+    toEmail: email, tenantName, role, invitationLink, validDays: INVITATION_TTL_DAYS,
+  });
+
+  // emailSent=false (SMTP kapalı/hatalı): yönetici bağlantıyı kişiye kendisi iletebilsin diye döner.
+  // Bağlantı yine yalnız bu e-postayla, bir kez çalışır — başkasının eline geçse onay kazandırmaz.
+  return res.status(201).json({
+    id:        link.id,
+    email,
+    role,
+    expiresAt: link.expiresAt,
+    emailSent,
+    invitationLink,
+  });
 }
 
 // ─── GET /api/invitations/:token/join ────────────────────────────────────────
@@ -744,8 +875,16 @@ export async function joinViaInvitation(req: Request, res: Response) {
     });
   }
 
+  // U-12C: kişiye özel davette kayıt ekranı "bu davet yalnız a***@alan.com için" uyarısı gösterir.
+  // E-postanın TAMAMI dönmez — bağlantı sızarsa davetlinin adresi de sızmasın.
+  const personalEmail = claims.lid
+    ? (await prisma.invitationLink.findUnique({ where: { id: claims.lid }, select: { email: true } }))?.email ?? null
+    : null;
+
   return res.json({
     valid:           true,
+    personal:        personalEmail !== null,
+    emailHint:       personalEmail ? maskEmail(personalEmail) : null,
     role:            claims.role,
     tenantName:      tenant.displayName ?? tenant.name,
     slug:            tenant.slug,

@@ -9,6 +9,7 @@ import {
   createInvitation,
   listInvitationLinks,
   revokeInvitationLink,
+  createPersonalInvitation,
   unsubscribeTenant,
   getInvitationTemplates,
   saveInvitationTemplate,
@@ -35,6 +36,8 @@ router.post('/:id/invitations',      createInvitation      as RequestHandler);
 // U-12B (KARAR-82 B): kurum yöneticisi toplu davet bağlantılarını görür ve iptal eder — admin JWT (controller içinde).
 router.get('/:id/invitations',       listInvitationLinks   as RequestHandler);
 router.post('/:id/invitations/:linkId/revoke', revokeInvitationLink as RequestHandler);
+// U-12C (KARAR-82 C): kişiye özel, e-postaya bağlı, tek kullanımlık davet — admin JWT (controller içinde).
+router.post('/:id/invitations/personal', createPersonalInvitation as RequestHandler);
 
 // Davet şablonu — admin JWT ile korunan
 router.get('/:id/invitation-templates', getInvitationTemplates as RequestHandler);
