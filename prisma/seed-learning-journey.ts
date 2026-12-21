@@ -301,7 +301,7 @@ const MENTOR_STAGES: StageSeed[] = [
     id: 'seed-ls-mentor-8',
     audience: 'MENTOR',
     order: 8,
-    title: 'Gizlilik & güven',
+    title: 'Mahremiyet ve güven',
     learningGoal: 'Mentinin paylaştığını korumak; güven mentorluğun temelidir.',
     isStkSpecific: false,
     situationText:
