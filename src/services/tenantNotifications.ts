@@ -43,6 +43,11 @@ interface TenantNotificationArgs {
   note?: string;
 }
 
+/** Serbest metin notu HTML'e güvenle çevirir: önce kaçış, sonra satır sonları <br>. */
+function formatNoteHtml(note: string): string {
+  return escapeHtml(note.trim()).replace(/\r?\n/g, '<br>');
+}
+
 /** Bildirim türüne göre Türkçe e-posta konusu + gövdesi. Saf fonksiyon — test edilebilir. */
 export function buildTenantNotification(args: {
   kind: TenantNotificationKind;
@@ -67,16 +72,22 @@ export function buildTenantNotification(args: {
   }
 
   if (kind === 'CORRECTION_REQUESTED') {
-    const noteBlock = note ? `<p><strong>Güncellenmesi istenenler:</strong> ${escapeHtml(note)}</p>` : '';
+    // DK-02: kurum ne düzelteceğini e-postadan okuyabilmeli → not (zorunlu alan, 10-1000 karakter) satır
+    // sonları korunarak gövdeye girer; panel bağlantısı verilir ("giriş yapın" deyip adres vermemek için).
+    const noteBlock = note
+      ? `<p><strong>Güncellenmesi istenenler:</strong></p>` +
+        `<p style="padding:12px;border-left:3px solid #ccc;color:#444;">${formatNoteHtml(note)}</p>`
+      : '';
+    const loginUrl = escapeHtml(`${config.frontendBaseUrl.replace(/\/+$/, '')}/login`);
     return {
       subject: `[${tenantName}] Başvurunuz Hakkında — Bilgi Güncellemesi`,
       html:
         greeting +
         `<p><strong>${safeTenantName}</strong> kurum başvurunuzu inceledik. Başvurunuzu tamamlayabilmemiz için ` +
-        `bazı bilgileri güncellemenizi rica ediyoruz — <strong>başvurunuz reddedilmedi</strong>, yalnızca ` +
-        `küçük bir düzenleme gerekiyor.</p>` +
+        `bazı bilgileri güncellemenizi rica ediyoruz — <strong>başvurunuz reddedilmedi</strong>.</p>` +
         noteBlock +
-        `<p>Panelinize giriş yapıp bilgilerinizi güncelledikten sonra başvurunuz yeniden incelemeye alınacaktır. ` +
+        `<p><a href="${loginUrl}">Panelinize giriş yapıp</a> sayfanın üstündeki bilgilendirme alanından ` +
+        `bilgilerinizi güncelledikten sonra başvurunuz yeniden incelemeye alınacaktır. ` +
         `Daha önce girdiğiniz bilgiler korunur, baştan doldurmanız gerekmez.</p>` +
         `<p>İlginiz için teşekkür ederiz.</p>`,
     };

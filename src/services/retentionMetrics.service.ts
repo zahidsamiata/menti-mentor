@@ -55,7 +55,10 @@ export async function computeHealthMetrics(
   const mentors = roleCounts.find((r) => r.role === 'MENTOR')?._count.id ?? 0;
   const mentis = roleCounts.find((r) => r.role === 'MENTI')?._count.id ?? 0;
 
-  // ── Mentörsüz menti: onaylı aktif menti, APPROVED opt-in'i olmayan ─────────
+  // ── Mentörsüz menti: onaylı aktif menti, bu kurumda AKTİF eşleşmesi olmayan ──
+  // S-08: "mentörü var" = bu kurumda ACTIVE `Match` (ilk onaylanan görüşmede açılır,
+  // meetingMatch.service) YA DA (eski akış) APPROVED opt-in. Eskiden yalnız opt-in'e bakılıyordu;
+  // takvimden randevu alıp görüşen menti de "mentörsüz" sayılıyordu.
   // AJ-40: "menti" = BU kurumda aktif MENTI üyeliği olan kişi (TenantMembership.role, CLAUDE.md
   // "Veri Modeli") — User.role/home tenant değil. Sorgu üyelik tablosundan başlar: prisma RLS
   // eklentisi (db.ts) üst-düzey `user` okumalarına User.tenantId (home tenant) enjekte eder.
@@ -68,6 +71,10 @@ export async function computeHealthMetrics(
       isActive: true,
       approvalStatus: 'APPROVED' as const,
       mentiOptIns: { none: { tenantId, status: 'APPROVED' as const } },
+      OR: [
+        { userProfile: { is: null } },
+        { userProfile: { is: { mentiMatches: { none: { tenantId, status: 'ACTIVE' as const } } } } },
+      ],
     },
   };
 

@@ -15,6 +15,7 @@ import { USER_CONTACT_SELECT, USER_IDENTITY_SELECT } from '../utils/userSelect.j
 import { activeMemberRoleWhere } from '../services/membership.js';
 import { AUTO_DECLINED_NOTE, NOT_HELD_NOTE, buildCancelNote, classifyCancellation, classifyMenteeUpdate } from '../services/meetingNotes.js';
 import { NOT_HELD_REPORT_WINDOW_DAYS, canReportNotHeld, isConfirmationPending } from '../services/meetingConfirmation.js';
+import { ensureMatchForMeetingPairSafe, MATCH_FORMING_MEETING_STATUSES } from '../services/meetingMatch.service.js';
 
 // ─── Yardımcılar ─────────────────────────────────────────────────────────────
 
@@ -403,10 +404,18 @@ export async function updateMeetingStatus(req: RequestWithTenant, res: Response)
     return res.status(403).json({ error: 'YETKISIZ', message: 'Yalnızca görüşmenin mentörü bu işlemi yapabilir.' });
   }
 
-  const updated = await prisma.meeting.update({
+  let updated = await prisma.meeting.update({
     where: { id: meetingId },
     data:  { status: parsed.data.status },
   });
+
+  // S-08: bu yol da görüşmeyi onaylı/tamamlanmış duruma taşıyabilir → çiftin eşleşme kaydı (non-fatal).
+  if (MATCH_FORMING_MEETING_STATUSES.includes(updated.status)) {
+    const m = await ensureMatchForMeetingPairSafe({
+      tenantId: req.tenant.tenantId, mentorUserId: existing.mentorUserId, mentiUserId: existing.mentiUserId,
+    });
+    if (m && m.kind !== 'other_tenant' && !updated.matchId) updated = { ...updated, matchId: m.matchId };
+  }
 
   if (parsed.data.status === 'APPROVED') {
     sendMeetingApprovalEmail({
@@ -968,8 +977,16 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
       error: 'Mentinin bu hafta için onaylı görüşme sınırı dolu. Talebi başka bir haftaya almasını isteyebilirsiniz.',
     });
   }
-  const { updated } = outcome;
+  let { updated } = outcome;
   const meeting = { mentiUserId: outcome.mentiUserId };
+
+  // S-08: ilk onaylanan görüşmede çiftin eşleşme (Match) kaydı açılır, görüşme ona bağlanır.
+  // Serileştirilebilir işlemin DIŞINDA: onay zaten kesinleşti; eşleşme yazımı başarısız olsa da
+  // onay düşmez (log + devam) — kaçan çift geriye dönük doldurma betiğiyle tamamlanır.
+  const matchResult = await ensureMatchForMeetingPairSafe({ tenantId, mentorUserId: userId, mentiUserId: meeting.mentiUserId });
+  if (matchResult && matchResult.kind !== 'other_tenant' && !updated.matchId) {
+    updated = { ...updated, matchId: matchResult.matchId };
+  }
 
   // Mentiye onay bildirimi (stub — yalnız log). PILOT-E: eskiden yanlışlıkla "profiliniz
   // onaylandı" (görünürlük) mesajı çağrılıyordu; artık görüşme onayı mesajı.
