@@ -1,5 +1,7 @@
 import { prisma } from '../db.js';
 import { findTenantMember } from './tenantMember.js';
+import { config } from '../config.js';
+import { parseBigFiveProfile } from './bigFiveProfileService.js';
 
 export type SuggestionSeverity = 'INFO' | 'WARN' | 'CRITICAL';
 
@@ -23,7 +25,7 @@ export async function generateSuggestions(
 
   // AJ-56: kişi ÜYELİKTEN bulunur (misafir üye — ev-sahibi kurumu başka — de bu kurumun üyesidir).
   const member = await findTenantMember(tenantId, userId, {
-    id: true, discType: true, needsOrientation: true, rematchCount: true, createdAt: true,
+    id: true, discType: true, bigFiveProfile: true, needsOrientation: true, rematchCount: true, createdAt: true,
   });
   if (!member) return [];
   // Yeniden eşleşme sayısı ev-sahibi kurum yöneticisinin kararıdır (AJ-40 FOREIGN_MEMBER_DECISION_MASK,
@@ -89,7 +91,7 @@ export async function generateSuggestions(
         actions: [
           'Kullanıcıyla birebir görüşme planla',
           'Eşleşmeyi sonlandır ve yeniden eşleştir',
-          'DISC testini yenilemeyi öner',
+          'Kişilik testinin kalan senaryolarını çözmesini öner',
         ],
       });
     } else if (avg < 3.5) {
@@ -149,12 +151,17 @@ export async function generateSuggestions(
     });
   }
 
-  // ── 5. DISC profili eksik ─────────────────────────────────────────────────
-  if (!user.discType && daysSinceCreated > 14) {
+  // ── 5. Kişilik profili eksik ──────────────────────────────────────────────
+  // PN-19: Big Five açıkken ölçüt Big Five profili (5 çekirdek senaryo); kapalıyken eski DISC tipi.
+  // Kod (`DISC_INCOMPLETE`) istemci sözleşmesi olduğu için değişmez.
+  const personalityDone = config.features.bigFiveTestEnabled
+    ? parseBigFiveProfile(user.bigFiveProfile) !== null
+    : Boolean(user.discType);
+  if (!personalityDone && daysSinceCreated > 14) {
     suggestions.push({
       code: 'DISC_INCOMPLETE',
       severity: 'INFO',
-      title: 'DISC profili tamamlanmamış',
+      title: 'Kişilik profili tamamlanmamış',
       description: `Kayıt üzerinden ${daysSinceCreated} gün geçmesine rağmen test bitmemiş.`,
       actions: [
         'Hatırlatma e-postası gönder',

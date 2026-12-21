@@ -9,7 +9,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { agent, loginAs, tenantHeaders, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant, createAdminUser, createUser } from './helpers/factories.js';
-import type { Tenant } from '@prisma/client';
+import { Prisma, type Tenant } from '@prisma/client';
+import { config } from '../src/config.js';
 
 // ─── Onboarding Onay Modülü ───────────────────────────────────────────────────
 
@@ -277,6 +278,30 @@ describe('Admin: User List', () => {
     expect(item).toBeDefined();
     expect(item!['discLetters']).toBe('Di');
     expect(item!['discVector']).toBeUndefined(); // ham vektör response'ta YOK (KARAR 5/PII)
+  });
+
+  it('PN-19: kişilik testi durumu — Big Five açıkken profil varsa tamam, yalnız DISC tipi sayılmaz; ham profil sızmaz', async () => {
+    const original = config.features.bigFiveTestEnabled;
+    const setFlag = (on: boolean) => { (config.features as { bigFiveTestEnabled: boolean }).bigFiveTestEnabled = on; };
+    const bf = await createUser({ tenantId: tenant.id, role: 'MENTI', approvalStatus: 'APPROVED' });
+    await testPrisma.user.update({ where: { id: bf.id }, data: { bigFiveProfile: { o: 61, c: 52, e: 50, a: 47, n: 44, answered: 5 } } });
+    const old = await createUser({ tenantId: tenant.id, role: 'MENTI', approvalStatus: 'APPROVED' });
+    await testPrisma.user.update({ where: { id: old.id }, data: { discType: 'I', bigFiveProfile: Prisma.DbNull } });
+    try {
+      setFlag(true);
+      const on = await http.get('/api/admin/users?role=MENTI').set(tenantHeaders(tenant.id, adminToken)).expect(200);
+      const byId = (body: { items: Array<Record<string, unknown>> }, id: string) => body.items.find((x) => x['id'] === id)!;
+      expect(byId(on.body, bf.id)).toMatchObject({ personalityModel: 'BIG_FIVE', personalityComplete: true });
+      expect(byId(on.body, old.id)).toMatchObject({ personalityModel: 'BIG_FIVE', personalityComplete: false });
+      expect(byId(on.body, bf.id)['bigFiveProfile']).toBeUndefined();
+      expect(JSON.stringify(on.body)).not.toContain('"o":61');
+
+      setFlag(false);
+      const off = await http.get('/api/admin/users?role=MENTI').set(tenantHeaders(tenant.id, adminToken)).expect(200);
+      expect(byId(off.body, old.id)).toMatchObject({ personalityModel: 'DISC', personalityComplete: true });
+    } finally {
+      setFlag(original);
+    }
   });
 });
 

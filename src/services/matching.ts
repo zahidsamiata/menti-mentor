@@ -332,8 +332,10 @@ function scoreAndFilter(
     // İdari blok kontrolü — her fallback kademesinde uygulanır, atlanamaz
     if (opts.blockedMentiIds?.has(c.id)) continue;
 
-    // Mentor'ın DISC dışlama listesi — mentor panelinden gelen özel filtre
-    if (opts.excludeDiscTypes && opts.excludeDiscTypes.length > 0 && c.discType) {
+    // Mentor'ın DISC dışlama listesi — mentor panelinden gelen özel filtre. PN-19: Big Five açıkken
+    // UYGULANMAZ (filtre ekranda gizli; Big Five mentisinde DISC tipi yok, eski kayıtlı tercih
+    // görünmeyen bir eleme yapmasın). Tercih silinmez — bayrak kapanırsa eski davranış döner.
+    if (!config.features.bigFiveTestEnabled && opts.excludeDiscTypes && opts.excludeDiscTypes.length > 0 && c.discType) {
       if (opts.excludeDiscTypes.includes(c.discType as 'D' | 'I' | 'S' | 'C')) continue;
     }
 
