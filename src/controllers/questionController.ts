@@ -33,6 +33,13 @@ import {
   REANSWER_COOLDOWN_DAYS,
   type ReanswerLock,
   listHiddenQuestions,
+  listInstitutionQuestions,
+  findAnswerableInstitutionQuestion,
+  isValidInstitutionAnswer,
+  upsertSingleResponse as saveInstitutionAnswer,
+  CHOICE_OPTIONS_MIN,
+  CHOICE_OPTIONS_MAX,
+  CHOICE_OPTION_TEXT_MAX,
 } from '../services/questionService.js';
 import { notifyAdminsPendingUser } from '../services/notificationService.js';
 import { sendAdminTestCompletedNotification } from '../services/emailService.js';
@@ -51,6 +58,24 @@ const CreateQuestionSchema = z.object({
   order: z.number().int().min(0).default(0),
   /** true: yalnızca bu tenant'a özgü soru; false: tüm tenantlara görünür (global) */
   tenantScoped: z.boolean().default(false),
+  // KARAR-21 A: cevap tipi. LIKERT (varsayılan, eski davranış) ya da MULTIPLE_CHOICE (kurumun şıkları).
+  answerType: z.enum(['LIKERT', 'MULTIPLE_CHOICE']).default('LIKERT'),
+  options: z
+    .array(z.string().trim().min(1, 'boş şık olamaz').max(CHOICE_OPTION_TEXT_MAX, `en fazla ${CHOICE_OPTION_TEXT_MAX} karakter`))
+    .max(CHOICE_OPTIONS_MAX, `en fazla ${CHOICE_OPTIONS_MAX} şık eklenebilir`)
+    .default([]),
+}).superRefine((data, ctx) => {
+  if (data.answerType === 'MULTIPLE_CHOICE') {
+    if (data.options.length < CHOICE_OPTIONS_MIN) {
+      ctx.addIssue({ code: 'custom', path: ['options'], message: `çoktan seçmeli soruda en az ${CHOICE_OPTIONS_MIN} şık olmalı` });
+    }
+    const lowered = data.options.map((o) => o.toLocaleLowerCase('tr-TR'));
+    if (new Set(lowered).size !== lowered.length) {
+      ctx.addIssue({ code: 'custom', path: ['options'], message: 'aynı şık iki kez yazılmış' });
+    }
+  } else if (data.options.length > 0) {
+    ctx.addIssue({ code: 'custom', path: ['options'], message: 'şıklar yalnız çoktan seçmeli soruda kullanılır' });
+  }
 });
 
 const SingleResponseSchema = z.object({
@@ -90,6 +115,8 @@ const FIELD_LABELS: Record<string, string> = {
   value: 'Cevap değeri',
   responses: 'Yanıtlar',
   questionId: 'Soru',
+  answerType: 'Cevap tipi',
+  options: 'Şıklar',
 };
 
 function firstValidationMessage(error: z.ZodError): string {
@@ -487,4 +514,49 @@ export async function getMyResponses(req: RequestWithTenant, res: Response) {
 
   const progress = await calcAdaptiveProgress(req.auth.userId, req.tenant.tenantId);
   return res.json(progress);
+}
+
+// ─── KARAR-21 A — kurum anketi (STK_CUSTOM) ──────────────────────────────────
+
+/**
+ * GET /api/questions/institution — kişinin kurumundaki anket soruları (Likert + çoktan seçmeli) ve
+ * kişinin KENDİ cevabı. Kimlik ve kurum oturumdan; başka kişinin cevabı dönmez.
+ */
+export async function listInstitutionSurvey(req: RequestWithTenant, res: Response) {
+  if (!req.auth) return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI', message: 'Giriş gerekli.' });
+  const items = await listInstitutionQuestions(req.auth.userId, req.tenant.tenantId);
+  return res.json({ items, total: items.length });
+}
+
+const InstitutionAnswerSchema = z.object({
+  value: z.number().int(),
+}).strict();
+
+/**
+ * POST /api/questions/institution/:questionId/answer — kurum anketi sorusunu cevapla (tekrar
+ * gönderim cevabı günceller). Değer sorunun tipine göre doğrulanır: Likert 1-5, çoktan seçmeli
+ * 1..şık sayısı. Komşu uç (`/:questionId/respond`) ile aynı kapılar: kimlik oturumdan, soru yalnız
+ * kişinin kurumundan (ya da gizlenmemiş global) — başka kurumun sorusu 404. Kişilik (DISC) vektörüne
+ * KATILMAZ, bu yüzden 30 günlük yeniden cevap kilidi (KARAR-122 B) burada uygulanmaz.
+ */
+export async function answerInstitutionQuestion(req: RequestWithTenant, res: Response) {
+  if (!req.auth) return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI', message: 'Giriş gerekli.' });
+
+  const parsed = validateRequest(InstitutionAnswerSchema, req.body ?? {}, res, { message: firstValidationMessage });
+  if (!parsed.success) return parsed.response;
+
+  const questionId = req.params['questionId'] as string;
+  const question = await findAnswerableInstitutionQuestion(questionId, req.tenant.tenantId);
+  if (!question) {
+    return res.status(404).json({ error: 'SORU_BULUNAMADI', message: 'Soru bulunamadı veya erişim reddedildi.' });
+  }
+  if (!isValidInstitutionAnswer(question, parsed.data.value)) {
+    return res.status(400).json({
+      error: 'GECERSIZ_CEVAP',
+      message: question.answerType === 'MULTIPLE_CHOICE' ? 'Lütfen şıklardan birini seçin.' : 'Cevap 1 ile 5 arasında olmalı.',
+    });
+  }
+
+  await saveInstitutionAnswer(req.auth.userId, question.id, parsed.data.value);
+  return res.json({ questionId: question.id, value: parsed.data.value });
 }

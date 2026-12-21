@@ -442,6 +442,8 @@ export type MentorAbout = {
   bioSummary: string | null;
   expertiseDetails: string | null;
   targetAudience: string | null;
+  // KARAR-2 A: mentörün profiline koyduğu tek serbest bağlantı (yalnız https, kayıtta doğrulanır).
+  websiteUrl: string | null;
 };
 
 // AJ-90: menti mentör havuzu sayfalaması. `total` = eşik sonrası TÜM uygun mentör sayısı
@@ -690,7 +692,7 @@ export async function rankMentorsForMenti(args: {
   const aboutRows = sameTenantTopIds.length > 0
     ? await prisma.user.findMany({
         where:  { id: { in: sameTenantTopIds }, tenantId: args.mentiTenantId },
-        select: { id: true, bioSummary: true, expertiseDetails: true, targetAudience: true },
+        select: { id: true, bioSummary: true, expertiseDetails: true, targetAudience: true, websiteUrl: true },
       })
     : [];
   const aboutById = new Map(aboutRows.map(({ id, ...about }) => [id, about]));

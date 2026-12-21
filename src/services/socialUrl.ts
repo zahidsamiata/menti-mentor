@@ -41,3 +41,40 @@ export function socialUrlSchema(platform: SocialPlatform) {
       .optional(),
   );
 }
+
+/**
+ * KARAR-2 A: profildeki tek serbest bağlantı (kişisel site, portfolyo, YouTube…). Sosyal alanların
+ * aksine alan adı serbesttir; ama mentör kartında başkasına tıklatılan bir bağlantı olduğu için:
+ * yalnız `https:` (javascript:/data:/http: yok), kullanıcı adı/parola gömülü adres yok
+ * (`https://kullanici:parola@…` — oltalama deseni), gerçek bir alan adı (nokta içeren host).
+ */
+export const WEBSITE_URL_MAX = 300;
+
+export function isSafeWebsiteUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:') return false;
+  if (url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  if (!host.includes('.') || host.startsWith('.') || host.endsWith('.')) return false;
+  return true;
+}
+
+export function websiteUrlSchema() {
+  return z.preprocess(
+    (v) => (v === '' ? null : v),
+    z
+      .string()
+      .trim()
+      .max(WEBSITE_URL_MAX, `Bağlantı en fazla ${WEBSITE_URL_MAX} karakter olabilir.`)
+      .refine(isSafeWebsiteUrl, {
+        message: 'Bağlantı https:// ile başlayan geçerli bir web adresi olmalı.',
+      })
+      .nullable()
+      .optional(),
+  );
+}

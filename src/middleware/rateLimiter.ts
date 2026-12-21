@@ -297,6 +297,33 @@ export function selfServeRegisterRateLimiter(req: Request, res: Response, next: 
   return next();
 }
 
+// ─── PN-12 — genel öneri / hata bildirimi ───────────────────────────────────────
+// Her gönderim tabloya bir satır yazar → kullanıcı başına dakikalık sıkı limit (24 saatlik üst sınır
+// ayrıca servis katmanında: services/platformFeedback.ts). requireAuth SONRASINDA mount edilir.
+/** POST /api/platform-feedback — kullanıcı başına dakikada sınırlı gönderim (varsayılan 3/dk). */
+export function platformFeedbackRateLimiter(req: Request, res: Response, next: NextFunction) {
+  const userId = (req as unknown as { auth?: { userId?: string } }).auth?.userId ?? clientIp(req);
+  const limit = Number(process.env['PLATFORM_FEEDBACK_RATE_RPM'] ?? 3);
+  if (!checkLimit(`platform-feedback:${userId}`, limit)) {
+    return res.status(429).json({
+      error: 'RATE_LIMIT',
+      message: 'Çok sık bildirim gönderdiniz. Lütfen bir dakika sonra tekrar deneyin.',
+      retryAfter: 60,
+    });
+  }
+  return next();
+}
+
+// ─── U-12C — kişiye özel davet e-postası ───────────────────────────────────────
+// Her çağrı bir e-posta gönderir → yönetici başına dakikalık sıkı limit (spam/maliyet). Uç kimliği
+// controller'da doğruladığı için (authenticateTenantAdminForParam) limit de oradan, yönetici id'siyle
+// sorulur. 24 saatlik kurum üst sınırı ayrıca controller'da (DB sayımı).
+/** true → bu yönetici bu dakika içinde bir davet daha gönderebilir (varsayılan 10/dk). */
+export function takePersonalInvitationQuota(adminUserId: string): boolean {
+  const limit = Number(process.env['PERSONAL_INVITE_RATE_RPM'] ?? 10);
+  return checkLimit(`personal-invite:${adminUserId}`, limit);
+}
+
 /** Test yardımcısı: in-memory sayaçları sıfırlar (yalnızca testlerde kullanılır). */
 export function resetRateLimiters(): void {
   counters.clear();

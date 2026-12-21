@@ -29,6 +29,7 @@ import {
   getTenantMeetings,
   getTenantAnalytics,
 } from '../controllers/platformTenantController.js';
+import { listPlatformFeedbackForAdmin } from '../controllers/platformFeedbackController.js';
 
 const router = Router();
 
@@ -74,5 +75,8 @@ router.post('/suspicion-reports/:id/review', reviewSuspicionReport);
 router.get('/user-reports', listUserReports);
 router.patch('/user-reports/:id', reviewUserReport);
 router.get('/anomalies', getAnomalies);
+
+// ─── PN-12: üyelerin öneri / hata bildirimleri (YALNIZ platform yöneticisi okur) ──
+router.get('/feedback', listPlatformFeedbackForAdmin);
 
 export default router;

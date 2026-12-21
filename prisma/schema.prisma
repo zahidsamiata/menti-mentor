@@ -143,6 +143,14 @@ enum QuestionCategory {
   STK_CUSTOM // STK'nın kendi amaçları için eklediği sorular (DISC'e katılmaz)
 }
 
+// KARAR-21 A: kurumun eklediği (STK_CUSTOM) sorunun cevap tipi. LIKERT = 1-5 katılım ölçeği (eski
+// davranış, varsayılan); MULTIPLE_CHOICE = kurumun yazdığı şıklardan biri seçilir. Cevap yine
+// UserResponse.value'ya yazılır: çoktan seçmelide seçilen şıkkın 1'den başlayan sırası.
+enum QuestionAnswerType {
+  LIKERT
+  MULTIPLE_CHOICE
+}
+
 enum DiscDimension {
   D // Dominant — karar verme, liderlik
   I // Influential — iletişim, ikna
@@ -338,6 +346,9 @@ model Tenant {
 
   // AN-52 — ürün-içi otomatik geri bildirim anketi cevapları (tenant-bazlı sorgu için)
   productSurveyResponses ProductSurveyResponse[]
+
+  // PN-12 — üyelerin platforma yazdığı öneri/hata bildirimleri (yalnız platform yöneticisi okur)
+  platformFeedbacks PlatformFeedback[]
 }
 
 model User {
@@ -419,6 +430,10 @@ model User {
   avatarUrl    String?
   linkedinUrl  String?
   instagramUrl String?
+  // KARAR-2 A: tek serbest bağlantı (kişisel site, portfolyo, YouTube…). Yalnız https; boş = yok.
+  // Kişi kendisi yazar, mentör kartında kurum içi akrana görünür. PII (doğrudan tanımlayıcı olabilir):
+  // KVKK dışa aktarımında var, anonimleştirmede null'a çekilir.
+  websiteUrl   String?
 
   // Son kimlik-doğrulama aktivitesi (login VEYA token yenileme anı). Retention/pasiflik
   // metriklerinin temel verisi — hem tenant admin paneli hem platform admin kullanır.
@@ -473,6 +488,9 @@ model User {
 
   // BF-3 — Big Five senaryo cevapları ("en çok ben / en az ben")
   bigFiveResponses BigFiveResponse[]
+
+  // PN-12 — kişinin platforma yazdığı öneri/hata bildirimleri
+  platformFeedbacks PlatformFeedback[]
 
   // email @unique ile global unique; ayrıca tenant bazlı sorgular için index
   @@index([tenantId, role, isActive])
@@ -872,6 +890,9 @@ model Question {
   type          QuestionType     @default(CORE)
   discDimension DiscDimension    @default(GENERAL)
   category      QuestionCategory @default(DISC_ASSESSMENT) // DISC testi mi, STK özel mi?
+  // KARAR-21 A — cevap tipi + şıklar (yalnız MULTIPLE_CHOICE'ta dolu, 2-10 şık). Mevcut sorular LIKERT kalır.
+  answerType    QuestionAnswerType @default(LIKERT)
+  options       String[]           @default([])
   order         Int              @default(0)
   isActive      Boolean          @default(true)
   isRequired    Boolean          @default(true)
@@ -1478,6 +1499,10 @@ enum ConsentSource {
 /// ya da kaydı bulunmayan `lid` taşıyan token reddedilir. `lid` taşımayan eski bağlantılar (bu değişiklikten
 /// önce üretilmiş) en geç 7 günde (U-12) kendiliğinden kapanır.
 /// Kişisel veri: yalnız üreten/iptal eden yöneticinin kimliği (ad/e-posta yok).
+/// U-12C (KARAR-82 C): `email` doluysa bağlantı KİŞİYE ÖZELDİR — yalnız o e-postayla, bir kez, süresi
+/// içinde otomatik onaylı kayıt verir (`usedAt` dolunca kapanır). `email` null = toplu bağlantı (U-12B).
+/// Kişisel veri (U-12C): davet edilen e-posta — yalnız aynı kurumun yöneticisi görür; kişi silinince
+/// değil kurum silinince gider (davet kaydı kurumundur). Token'a e-posta KONMAZ (yalnız `lid`).
 model InvitationLink {
   id          String    @id @default(cuid())
   tenantId    String
@@ -1487,6 +1512,9 @@ model InvitationLink {
   expiresAt   DateTime
   revokedAt   DateTime?
   revokedById String?
+  email       String? // U-12C — küçük harfe çevrilmiş davetli e-postası; null = toplu bağlantı
+  usedAt      DateTime? // U-12C — kişiye özel davetle kayıt olunduğu an (tek kullanım)
+  usedById    String? // U-12C — davetle oluşan kullanıcının id'si (iz)
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
@@ -1555,4 +1583,27 @@ model BigFiveResponse {
 
   // Her senaryo kişi başına bir kez — iki sekmeden çift gönderim DB seviyesinde engellenir.
   @@unique([userId, scenarioCode])
+}
+
+// ─── PN-12 — Genel öneri / hata bildirimi (KARAR-44 C md.6) ──────────────────
+// Giriş yapmış her üye her sayfadan platform hakkında öneri ya da hata yazabilir. YALNIZ platform
+// yöneticisi okur (/api/platform/feedback); kurum yöneticisi ve diğer üyeler göremez.
+// Gönderen ve kurum OTURUMDAN alınır (istek gövdesinden değil). TENANT_SCOPED DEĞİL (src/db.ts):
+// platform yöneticisi tüm kurumları birlikte okur; yazma tek uçtan, kimlik oturumdan.
+// KVKK: serbest metin kişisel veri içerebilir → PII. "Verilerimi indir"e girer
+// (gdprOwnDataExport.ts EXPORT_PLATFORM_FEEDBACK_SELECT), anonimleştirmede silinir (deleteMany —
+// ProductSurveyResponse ile aynı muamele). Saklama: kişi silinene/anonimleşene kadar.
+model PlatformFeedback {
+  id        String   @id @default(cuid())
+  userId    String
+  tenantId  String
+  message   String // en fazla 2000 karakter (PLATFORM_FEEDBACK_MESSAGE_MAX)
+  pagePath  String? // bildirimin yapıldığı sayfanın YOLU (sorgu dizesi/parça atılır — davet tokenı vb. sızmasın)
+  createdAt DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
 }

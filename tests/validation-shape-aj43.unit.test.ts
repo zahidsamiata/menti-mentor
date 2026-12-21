@@ -21,7 +21,9 @@ const prismaMock = vi.hoisted(() => ({
 
 vi.mock('../src/db.js', () => ({ prisma: prismaMock }));
 
-vi.mock('../src/services/questionService.js', () => ({
+vi.mock('../src/services/questionService.js', async (importOriginal) => ({
+  // Sabitler (KARAR-21 şık sınırları vb.) gerçek modülden; fonksiyonlar sahte.
+  ...(await importOriginal<typeof import('../src/services/questionService.js')>()),
   buildQuestionList: vi.fn(),
   calcAdaptiveProgress: vi.fn(),
   upsertSingleResponse: vi.fn(),

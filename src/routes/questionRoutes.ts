@@ -24,6 +24,8 @@ import {
   hideGlobalQuestion,
   unhideGlobalQuestion,
   listHiddenGlobalQuestions,
+  listInstitutionSurvey,
+  answerInstitutionQuestion,
 } from '../controllers/questionController.js';
 
 const router = Router();
@@ -50,6 +52,12 @@ router.get('/my-responses', requireAuth(), getMyResponses as unknown as RequestH
 
 /** GET /api/questions/hidden — bu kurumun gizlediği global sorular (yalnız ADMIN, tenant-scoped) */
 router.get('/hidden', requireRole('ADMIN'), listHiddenGlobalQuestions as unknown as RequestHandler);
+
+/** GET /api/questions/institution — KARAR-21 A: kurum anketi soruları + kişinin kendi cevabı */
+router.get('/institution', requireAuth(), listInstitutionSurvey as unknown as RequestHandler);
+
+/** POST /api/questions/institution/:questionId/answer — KARAR-21 A: kurum anketi cevabı (Likert ya da şık) */
+router.post('/institution/:questionId/answer', requireAuth(), answerInstitutionQuestion as unknown as RequestHandler);
 
 // ── Soru Yönetimi (ADMIN — sabit path'lerden sonra, parametrik'ten önce) ─────
 

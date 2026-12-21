@@ -86,7 +86,7 @@ export async function buildQuestionList(tenantId: string) {
     },
     orderBy: [{ type: 'asc' }, { order: 'asc' }],
     // tenantId: yönetici ekranı global (null) / kuruma özel ayrımını bununla yapar (E-3c). PII değildir.
-    select: { id: true, tenantId: true, text: true, type: true, discDimension: true, order: true, category: true },
+    select: { id: true, tenantId: true, text: true, type: true, discDimension: true, order: true, category: true, answerType: true, options: true },
   });
 
   // Gizlenmiş soruları listeden çıkar
@@ -296,10 +296,84 @@ export async function validateQuestionIds(
     where: {
       id: { in: questionIds },
       isActive: true,
+      // KARAR-21 A: bu yol 1-5 ölçek cevabı yazar → çoktan seçmeli soru buradan cevaplanamaz
+      // (şık sayısı 5'ten az olabilir). O sorular /api/questions/institution yolundan cevaplanır.
+      answerType: 'LIKERT',
       OR: [{ tenantId: null }, { tenantId }],
     },
     select: { id: true },
   });
   const validSet = new Set(valid.map((q) => q.id));
   return questionIds.filter((id) => !validSet.has(id));
+}
+
+// ─── KARAR-21 A — kurum anketi (STK_CUSTOM) soruları: listele + cevapla ─────────
+
+/** Likert ölçeği uçları (UserResponse.value). */
+export const LIKERT_MIN = 1;
+export const LIKERT_MAX = 5;
+/** Çoktan seçmeli şık sınırları — kurum yöneticisinin soru formu ve sunucu doğrulaması aynı değerleri kullanır. */
+export const CHOICE_OPTIONS_MIN = 2;
+export const CHOICE_OPTIONS_MAX = 10;
+export const CHOICE_OPTION_TEXT_MAX = 200;
+
+export type InstitutionAnswerType = 'LIKERT' | 'MULTIPLE_CHOICE';
+
+/**
+ * Saf: cevap değeri sorunun tipine uyuyor mu? LIKERT → 1..5; MULTIPLE_CHOICE → 1..şık sayısı
+ * (seçilen şıkkın 1'den başlayan sırası). Şıksız çoktan seçmeli soru (bozuk kayıt) hiçbir değeri kabul etmez.
+ */
+export function isValidInstitutionAnswer(
+  question: { answerType: InstitutionAnswerType; options: readonly string[] },
+  value: number,
+): boolean {
+  if (!Number.isInteger(value)) return false;
+  if (question.answerType === 'MULTIPLE_CHOICE') return value >= 1 && value <= question.options.length;
+  return value >= LIKERT_MIN && value <= LIKERT_MAX;
+}
+
+const INSTITUTION_QUESTION_SELECT = {
+  id: true, text: true, answerType: true, options: true, isRequired: true, order: true,
+} as const;
+
+/**
+ * Kişinin kurumunda görünen aktif kurum anketi soruları (kurumun kendi + gizlenmemiş global
+ * STK_CUSTOM) ve kişinin kendi cevabı. Tenant izolasyonu: yalnız `tenantId` ya da global soru.
+ */
+export async function listInstitutionQuestions(userId: string, tenantId: string) {
+  const [hidden, questions] = await Promise.all([
+    prisma.questionHide.findMany({ where: { tenantId }, select: { questionId: true } }),
+    prisma.question.findMany({
+      where: { isActive: true, category: 'STK_CUSTOM', OR: [{ tenantId: null }, { tenantId }] },
+      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+      select: INSTITUTION_QUESTION_SELECT,
+    }),
+  ]);
+  const hiddenSet = new Set(hidden.map((h) => h.questionId));
+  const visible = questions.filter((q) => !hiddenSet.has(q.id));
+  const answers = visible.length
+    ? await prisma.userResponse.findMany({
+        where: { userId, questionId: { in: visible.map((q) => q.id) } },
+        select: { questionId: true, value: true },
+      })
+    : [];
+  const answerById = new Map(answers.map((a) => [a.questionId, a.value]));
+  return visible.map((q) => ({ ...q, myValue: answerById.get(q.id) ?? null }));
+}
+
+/** Kişinin kurumunda cevaplanabilir (aktif, STK_CUSTOM, kurumun ya da gizlenmemiş global) tek soru; yoksa null. */
+export async function findAnswerableInstitutionQuestion(questionId: string, tenantId: string) {
+  const question = await prisma.question.findFirst({
+    where: { id: questionId, isActive: true, category: 'STK_CUSTOM', OR: [{ tenantId: null }, { tenantId }] },
+    select: { id: true, tenantId: true, answerType: true, options: true },
+  });
+  if (!question) return null;
+  if (question.tenantId === null) {
+    const hidden = await prisma.questionHide.findUnique({
+      where: { questionId_tenantId: { questionId, tenantId } },
+      select: { id: true },
+    });
+    if (hidden) return null;
+  }
+  return question;
 }

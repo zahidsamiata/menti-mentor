@@ -370,6 +370,28 @@ export async function sendAlreadyRegisteredEmail(args: {
   );
 }
 
+/**
+ * U-12C (KARAR-82 C) — kişiye özel davet. Bağlantı yalnız bu e-posta adresiyle, bir kez ve süresi
+ * içinde çalışır (sunucu doğrular). Gönderim sonucu çağırana döner (yönetici "gönderilemedi" görür).
+ */
+export async function sendPersonalInvitationEmail(args: {
+  toEmail: string;
+  tenantName: string;
+  role: string;
+  invitationLink: string;
+  validDays: number;
+}): Promise<boolean> {
+  return send(
+    args.toEmail,
+    `${args.tenantName} mentörlük programına davetlisin`,
+    `<p>Merhaba,</p>
+     <p><strong>${escapeHtml(args.tenantName)}</strong> seni mentörlük programına <strong>${escapeHtml(roleLabel(args.role))}</strong> olarak davet etti.</p>
+     <p><a href="${escapeHtml(args.invitationLink)}">Daveti kabul etmek ve hesabını oluşturmak için tıkla</a></p>
+     <p>Bu bağlantı yalnız bu e-posta adresiyle (${escapeHtml(args.toEmail)}), bir kez ve ${args.validDays} gün içinde kullanılabilir. Lütfen başkasıyla paylaşma.</p>
+     <p>Bu daveti beklemiyorsan e-postayı yok sayabilirsin.</p>`,
+  );
+}
+
 // Not: Mentöre otomatik sertifika hatırlatma maili KALDIRILDI (maliyet). Yerine STK
 // yöneticisine uygulama-içi bildirim kullanılıyor (notificationService.notifyAdminsMentorCertLapsed).
 // İleride kurum kendi mail hesabından göndermek isterse buraya bir e-posta fonksiyonu eklenebilir.

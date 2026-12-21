@@ -69,6 +69,7 @@ import {
   EXPORT_MESSAGE_SELECT,
   EXPORT_PRODUCT_SURVEY_RESPONSE_SELECT,
   EXPORT_BIG_FIVE_RESPONSE_SELECT,
+  EXPORT_PLATFORM_FEEDBACK_SELECT,
 } from './gdprOwnDataExport.js';
 
 const JsonNull = Prisma.JsonNull;
@@ -155,6 +156,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
         avatarUrl: null,          // PII: profil fotoğrafı bağlantısı (fiziksel dosya aşağıda silinir)
         linkedinUrl: null,        // PII: sosyal medya (doğrudan tanımlayıcı)
         instagramUrl: null,       // PII: sosyal medya (doğrudan tanımlayıcı)
+        websiteUrl: null,         // KARAR-2 A — PII: kişisel site/portfolyo (doğrudan tanımlayıcı olabilir)
         isActive: false,      // Hesabı pasife al
         // GV-08 (güvenlik konseyi §2.B.2): daha önce atlanan 4 alandan 2'si — password ve
         // rejectionReason KARAR-39'dan BAĞIMSIZ, tartışmasız birer PII/kimlik-bilgisi bug'ıydı.
@@ -173,6 +175,10 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     // UserResponse ile AYNI muamele — anonimleştirme sonrası korunacak bir "analitik" değeri yok,
     // her satır zaten yalnız bu kullanıcıya ait — bkz. schema.prisma ProductSurveyResponse).
     await tx.productSurveyResponse.deleteMany({ where: { userId } });
+
+    // PN-12 — platforma yazılan öneri/hata metinlerini sil (serbest metin, PII olabilir;
+    // ProductSurveyResponse ile AYNI muamele — her satır yalnız bu kişiye ait).
+    await tx.platformFeedback.deleteMany({ where: { userId } });
 
     // UserProfile: PII/kişilik alanlarını temizle, Analitik (skill/goal/industry/yearsExp) koru.
     // updateMany kullanılır — profil satırı yoksa sessizce no-op olur.
@@ -298,8 +304,8 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     'fullName', 'email', 'bioSummary', 'expertiseDetails', 'targetAudience',
     'volunteerHistory', 'pastProjects', 'education', 'selfProfile',
     'discVector', 'discType', 'temperamentJson', 'discResultCard', 'enneagramWing',
-    'avatarUrl', 'avatarFile', 'linkedinUrl', 'instagramUrl', 'password', 'rejectionReason',
-    'userResponses', 'sessions', 'productSurveyResponses', 'bigFiveProfile', 'bigFiveResponses',
+    'avatarUrl', 'avatarFile', 'linkedinUrl', 'instagramUrl', 'websiteUrl', 'password', 'rejectionReason',
+    'userResponses', 'sessions', 'productSurveyResponses', 'bigFiveProfile', 'bigFiveResponses', 'platformFeedbacks',
     'userProfile.schools', 'userProfile.companies', 'userProfile.communities',
     'userProfile.disc', 'userProfile.ocean', 'userProfile.archetype',
     'message.content', 'message.proposedStartAt', 'meeting.notes', 'meeting.requestMessage', 'meeting.phoneNumber',
@@ -469,6 +475,8 @@ export type UserDataExport = {
   productSurveyResponses: ExportRow[];
   /** BF-3 — kişinin Big Five senaryo cevapları (kişi-geneli, kurum kolonu yok). */
   bigFiveResponses: ExportRow[];
+  /** PN-12 — kişinin platforma yazdığı öneri / hata bildirimleri. */
+  platformFeedbacks: ExportRow[];
 };
 
 /** Kurum-filtreli (src/db.ts TENANT_SCOPED) kendi kayıtlarının kişi-ilişkisi seçimleri. */
@@ -582,7 +590,7 @@ async function findOwnUnscopedRecords(userId: string, tenantId: string, scope: M
   const [
     userProfile, mentorFilter, meetingCheckIns, matchFeedbacks, reportsMade,
     agreementsAsMentor, agreementsAsMenti, conversationsAsMentor, conversationsAsMenti, messagesSent,
-    productSurveyResponses,
+    productSurveyResponses, platformFeedbacks,
   ] = await Promise.all([
     prisma.userProfile.findUnique({ where: { userId }, select: EXPORT_USER_PROFILE_SELECT }),
     prisma.mentorFilter.findUnique({ where: { mentorId: userId }, select: EXPORT_MENTOR_FILTER_SELECT }),
@@ -607,11 +615,17 @@ async function findOwnUnscopedRecords(userId: string, tenantId: string, scope: M
       select: EXPORT_PRODUCT_SURVEY_RESPONSE_SELECT,
       orderBy: { shownAt: 'asc' },
     }),
+    // PN-12 — TENANT_SCOPED dışı; yönetici yolunda kurum filtresi açıkça (inTenant).
+    prisma.platformFeedback.findMany({
+      where: { userId, ...inTenant },
+      select: EXPORT_PLATFORM_FEEDBACK_SELECT,
+      orderBy: { createdAt: 'asc' },
+    }),
   ]);
   return {
     userProfile, mentorFilter, meetingCheckIns, matchFeedbacks, reportsMade,
     agreementsAsMentor, agreementsAsMenti, conversationsAsMentor, conversationsAsMenti, messagesSent,
-    productSurveyResponses,
+    productSurveyResponses, platformFeedbacks,
   };
 }
 
@@ -703,6 +717,7 @@ export async function exportUserData(
     messagesSent: unscoped.messagesSent,
     productSurveyResponses: unscoped.productSurveyResponses,
     bigFiveResponses,
+    platformFeedbacks: unscoped.platformFeedbacks,
   };
 }
 

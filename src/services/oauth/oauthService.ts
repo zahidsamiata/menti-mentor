@@ -17,7 +17,7 @@
 
 import crypto from 'node:crypto';
 import { prisma } from '../../db.js';
-import { verifyActiveInvitationToken } from '../invitationToken.js';
+import { consumePersonalInvitation, evaluateSignupInvitation } from '../invitationToken.js';
 import { signToken } from '../../middleware/jwtAuth.js';
 import { isTenantSuspended, isTenantVerified, TENANT_CLOSED_FOR_SIGNUP_BODY } from '../../middleware/tenantSuspension.js';
 import { sendAdminNewUserNotification } from '../emailService.js';
@@ -124,9 +124,13 @@ async function handleNewUser(
   // U-06: geçerli davet token'ı (doğru kurum + doğru rol) → davetli APPROVED; form kaydıyla
   // (authController.register) BİREBİR aynı kural. Token yok / geçersiz / uyuşmuyor → PENDING.
   // U-12B: iptal edilmiş bağlantı otomatik onay vermez (form kaydıyla aynı kural).
-  const claims = state.inviteToken ? await verifyActiveInvitationToken(state.inviteToken) : null;
-  const approvalStatus: 'PENDING' | 'APPROVED' =
-    claims && claims.tenantId === tenant.id && claims.role === state.role ? 'APPROVED' : 'PENDING';
+  // U-12C: kişiye özel davet yalnız sağlayıcının bildirdiği e-posta davet e-postasıyla aynıysa onay
+  // verir (form kaydıyla TEK kural — evaluateSignupInvitation); tüketim aşağıda transaction içinde.
+  const invitation = state.inviteToken
+    ? await evaluateSignupInvitation(state.inviteToken, { tenantId: tenant.id, role: state.role, email: profile.email })
+    : null;
+  let approvalStatus: 'PENDING' | 'APPROVED' = invitation?.approved ? 'APPROVED' : 'PENDING';
+  const personalLinkId = invitation?.approved ? invitation.personalLinkId : null;
 
   // KVKK: rızasız kayıt olmamalı → user.create + tipli rıza AYNI transaction'da atomik.
   // YALNIZ yeni kullanıcıda (bu fonksiyon mevcut kullanıcıda çağrılmaz) → tekrar rıza yazılmaz.
@@ -150,6 +154,14 @@ async function handleNewUser(
     });
     // Tipli rıza (G1-07): AYDINLATMA + ACIK_RIZA, source=OAUTH.
     await recordSignupConsent({ userId: created.id }, 'OAUTH', { db: tx });
+    // U-12C: kişiye özel davet tek kullanımlık — aynı transaction'da tüket; yarış kaybı → PENDING.
+    if (personalLinkId) {
+      const consumed = await consumePersonalInvitation(tx, { linkId: personalLinkId, userId: created.id, email: profile.email });
+      if (!consumed) {
+        await tx.user.update({ where: { id: created.id }, data: { approvalStatus: 'PENDING' } });
+        approvalStatus = 'PENDING';
+      }
+    }
     return created;
   });
 

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
-import { socialUrlSchema } from '../services/socialUrl.js';
+import { socialUrlSchema, websiteUrlSchema } from '../services/socialUrl.js';
 import { fullNameSchema } from '../services/fullName.js';
 import { sendAdminNewUserNotification } from '../services/emailService.js';
 import { notifyAdminsPendingUser } from '../services/notificationService.js';
@@ -187,6 +187,7 @@ const USER_PUBLIC_SELECT = {
   bioSummary: true,
   expertiseDetails: true,
   targetAudience: true,
+  websiteUrl: true,          // KARAR-2 A — kişinin kendi koyduğu serbest bağlantı (mentör kartında da görünür)
   avatarUrl: true,
   createdAt: true,
 } as const;
@@ -210,6 +211,7 @@ const USER_FULL_SELECT = {
   // kayıtta null gönderilerek bağlantılar siliniyordu. Yalnız kendi kaydı / yönetici görür.
   linkedinUrl: true,
   instagramUrl: true,
+  websiteUrl: true, // KARAR-2 A — profil formu bu uçtan dolar
   // SADE: "Eşleşmeni güçlendir" paneli kartı (üç soru) cevaplandıysa gizlenir — kişi kendi
   // cevabını görür; yalnız kendi kaydı / yönetici (peer seçiminde YOK).
   supportApproach: true,
@@ -410,6 +412,8 @@ const UpdateMyProfileSchema = z.object({
   targetAudience:   NULLABLE_STR(500),
   linkedinUrl:      socialUrlSchema('linkedin'),
   instagramUrl:     socialUrlSchema('instagram'),
+  // KARAR-2 A: tek serbest bağlantı — yalnız https, gömülü kimlik bilgisi yok (services/socialUrl.ts).
+  websiteUrl:       websiteUrlSchema(),
   // Json? alanlar — null için Prisma.DbNull dönüşümü controller'da yapılır
   education:        OPTIONAL_JSON_STR(2000),
   pastProjects:     OPTIONAL_JSON_STR(2000),
@@ -473,6 +477,7 @@ export async function updateMyProfile(req: RequestWithTenant, res: Response) {
       sectorTags:       true,
       linkedinUrl:      true,
       instagramUrl:     true,
+      websiteUrl:       true,
       mentorVisibilityEnabled: true,
       updatedAt:        true,
     },

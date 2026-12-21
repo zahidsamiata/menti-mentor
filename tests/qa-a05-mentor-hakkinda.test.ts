@@ -1,6 +1,6 @@
 /**
  * QA A-05 — menti, talep göndermeden önce mentörün tanıtımını (Hakkımda / Uzmanlık /
- * Kimler benimle görüşmeli) görebilir. Yalnız bu üç alan döner; e-posta, kişilik verisi YOK.
+ * Kimler benimle görüşmeli) görebilir. Yalnız bu üç alan (+ KARAR-2 A serbest bağlantı) döner; e-posta, kişilik verisi YOK.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import { agent, loginAs, tenantHeaders } from './helpers/request.js';
@@ -26,6 +26,7 @@ describe('QA A-05 mentör kartı "Hakkında"', () => {
     expect(item).toBeDefined();
     expect(item!['about']).toEqual({
       bioSummary: 'On yıllık yazılım deneyimi.', expertiseDetails: 'Kariyer planlama', targetAudience: null,
+      websiteUrl: null, // KARAR-2 A — bağlantı girilmemiş
     });
     expect(item).not.toHaveProperty('email');
     expect(item).not.toHaveProperty('bioSummary');

@@ -20,6 +20,7 @@
  *   - VisibilityOptIn: yazan taraf `initiatedBy` → yalnız kişinin başlattığı satırlar.
  *   - ProductSurveyResponse (AN-52): satırı kişi kendisi üretir → tüm cevap alanları kendi verisi.
  *   - BigFiveResponse (BF-3): satırı kişi kendisi üretir (senaryo cevabı) → tümü kendi verisi.
+ *   - PlatformFeedback (PN-12): kişinin platforma yazdığı öneri/hata metni → tümü kendi verisi.
  * Karşı tarafın kimliği (id) ya da kişisel verisi (ad, e-posta, okuma izi, onay anı) HİÇBİR
  * satırda seçilmez.
  *
@@ -53,7 +54,7 @@ export const EXPORT_PROFILE_SELECT = {
   rematchPriority: true, rematchCount: true, needsOrientation: true,
   approvalStatus: true, approvedAt: true, rejectedAt: true,
   kvkkConsentAt: true, mentorVisibilityEnabled: true,
-  avatarUrl: true, linkedinUrl: true, instagramUrl: true,
+  avatarUrl: true, linkedinUrl: true, instagramUrl: true, websiteUrl: true,
   createdAt: true, updatedAt: true,
 } as const satisfies Prisma.UserSelect;
 
@@ -344,6 +345,19 @@ export const BIG_FIVE_RESPONSE_EXPORT_EXCLUDED: Readonly<Record<string, string>>
   userId: SELF_ID,
 };
 
+/**
+ * PN-12 — kişinin platforma yazdığı öneri / hata bildirimleri (PlatformFeedback.userId = kişi). Metni
+ * kişi kendisi yazar → tümü kendi verisi. Kurum kolonu yönetici yolunda filtre için kullanılır.
+ */
+export const EXPORT_PLATFORM_FEEDBACK_SELECT = {
+  tenantId: true, message: true, pagePath: true, createdAt: true,
+} as const satisfies Prisma.PlatformFeedbackSelect;
+
+export const PLATFORM_FEEDBACK_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
+  id: ROW_KEY,
+  userId: SELF_ID,
+};
+
 // ─── Şema-kapsam kaydı (birim testi okur) ───────────────────────────────────────
 
 type Coverage = { selects: ReadonlyArray<Record<string, unknown>>; excluded: Readonly<Record<string, string>> };
@@ -393,5 +407,9 @@ export const OWN_DATA_EXPORT_COVERAGE: Readonly<Record<string, Coverage>> = {
   BigFiveResponse: {
     selects: [EXPORT_BIG_FIVE_RESPONSE_SELECT],
     excluded: BIG_FIVE_RESPONSE_EXPORT_EXCLUDED,
+  },
+  PlatformFeedback: {
+    selects: [EXPORT_PLATFORM_FEEDBACK_SELECT],
+    excluded: PLATFORM_FEEDBACK_EXPORT_EXCLUDED,
   },
 };
