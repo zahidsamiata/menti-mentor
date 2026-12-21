@@ -709,6 +709,16 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
     return sendValidationError(res, 'Geçmiş bir zamana görüşme oluşturulamaz.');
   }
 
+  // KARAR-92 B + KARAR-40 (V-15): oryantasyon kilidi canlı randevu yolunda da uygulanır — eskiden
+  // yalnız ekranın kullanmadığı eski POST /api/meetings ucunda vardı. Kimlik oturumdan (kendi kaydı).
+  const caller = await prisma.user.findFirst({ where: { id: userId, tenantId }, select: { needsOrientation: true } });
+  if (caller?.needsOrientation) {
+    return res.status(403).json({
+      error:   'ORYANTASYON_KILIDI',
+      message: 'Yeni görüşme talebi oluşturmadan önce görüşme rehberini tamamlaman gerekiyor.',
+    });
+  }
+
   // matchId varsa eşleşme doğrulaması
   if (matchId) {
     const match = await prisma.match.findFirst({

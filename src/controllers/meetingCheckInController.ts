@@ -5,6 +5,7 @@ import { prisma } from '../db.js';
 import { applyFeedbackSignal } from '../services/rewardPenalty.js';
 import { computePairSignalFromCheckIns, PAIR_SIGNAL_CONFIG } from '../services/pairSignal.service.js';
 import { logger } from '../services/logger.js';
+import { applyPreparednessLock } from '../services/orientationLock.js';
 import { validateRequest, sendValidationError } from '../middleware/validate.js';
 import { concernTagSchema, continuationViewSchema, continueIntentSchema, wantedMoreSchema } from '../services/statusFieldSchemas.js';
 
@@ -86,6 +87,15 @@ export async function submitCheckIn(req: RequestWithTenant, res: Response) {
       message: err instanceof Error ? err.message : String(err),
     }),
   );
+
+  // KARAR-92 B: mentörün hazırlık cevabı — iki ardışık "hazırlıksız" oryantasyon kilidini açar.
+  if (isMentor && parsed.data.menteePreparedness !== undefined) {
+    await applyPreparednessLock(req.tenant.tenantId, meeting.mentiUserId).catch((err) =>
+      void logger.error('SYSTEM', 'Oryantasyon kilidi değerlendirme hatası', {
+        message: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
 
   void logger.info('SYSTEM', 'Görüşme check-in kaydedildi', {
     meetingId, userId, role,
