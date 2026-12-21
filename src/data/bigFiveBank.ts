@@ -16,7 +16,7 @@
  *
  * Ağırlıklar elle yazılmaz: her şıkkın belgedeki etiketi (`tag`) tek bir sabit
  * (`BIG_FIVE_TAG_WEIGHTS`) üzerinden sayıya çevrilir. Akış: `services/bigFiveProfileService.ts`
- * (BF-3; bayrak: `config.features.bigFiveTestEnabled`, varsayılan kapalı).
+ * (BF-3; bayrak: `config.features.bigFiveTestEnabled`, varsayılan açık — kapatmak: BIG_FIVE_TEST_ENABLED=false).
  */
 
 import type { OceanKey } from '../services/scoring.config.js';
