@@ -20,6 +20,8 @@ import { applyKAnonymity, summarizeSectorsKAnonymous } from '../services/mask.js
 import { validateRequest, sendValidationError } from '../middleware/validate.js';
 import { TemperamentResultWriteSchema } from '../services/jsonFieldSchemas.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
+import { checkSuspensionAllowed } from '../services/memberSuspension.js';
+import { rejectIfTenantUnverified } from '../services/tenantVerificationGate.js';
 
 // ─── Security: Tag Poisoning Prevention ───────────────────────────────────────
 // Etiketlerdeki XSS, injection ve kimlik gizleme girişimlerini önler.
@@ -335,6 +337,13 @@ export async function updateUser(req: RequestWithTenant, res: Response) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bulunamadı.' });
   }
 
+  // B-07 komşu uç: pasife alma `POST /api/admin/users/:id/suspend` ile AYNI korumayı uygular —
+  // yönetici kendini ya da kurumun son yöneticisini pasife alamaz.
+  if (parsed.data.isActive === false) {
+    const check = await checkSuspensionAllowed(req.auth?.userId, existing.id, req.tenant.tenantId);
+    if (!check.ok) return res.status(check.status).json({ error: check.error, message: check.message });
+  }
+
   // KVKK/over-fetch (madde 38): select'siz update ham User objesini (password hash +
   // discVector + selfProfile + tüm PII) response'a taşırdı. Bu uç ADMIN-only profil
   // düzenlemesidir → USER_FULL_SELECT ile döner (password global omit + select ile iki kat
@@ -518,6 +527,9 @@ export async function patchSelfProfile(req: RequestWithTenant, res: Response) {
 export async function createUser(req: RequestWithTenant, res: Response) {
   const parsed = validateRequest(CreateUserSchema, req.body, res);
   if (!parsed.success) return parsed.response;
+
+  // B-06: onaysız kurumda yönetici doğrudan üye açamaz (davet/kayıt kapısıyla aynı kural).
+  if (await rejectIfTenantUnverified(req.tenant.tenantId, res)) return;
 
   const user = await prisma.user.create({
     data: {

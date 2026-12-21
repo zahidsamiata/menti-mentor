@@ -13,7 +13,8 @@ import { isPairBlocked } from '../services/blockList.js';
 import { isPairBlockedInTenants } from '../services/pairBlockGuard.js';
 import { USER_CONTACT_SELECT, USER_IDENTITY_SELECT } from '../utils/userSelect.js';
 import { activeMemberRoleWhere } from '../services/membership.js';
-import { buildCancelNote, classifyMenteeUpdate } from '../services/meetingNotes.js';
+import { AUTO_DECLINED_NOTE, MENTI_BOOKED_ELSEWHERE_NOTE, buildCancelNote, classifyCancellation, classifyMenteeUpdate } from '../services/meetingNotes.js';
+import { ensureMatchForMeetingPairSafe, MATCH_FORMING_MEETING_STATUSES } from '../services/meetingMatch.service.js';
 
 // ─── Yardımcılar ─────────────────────────────────────────────────────────────
 
@@ -79,10 +80,6 @@ function rangesOverlap(aS: number, aE: number, bS: number, bE: number): boolean 
 const MENTOR_BUSY_STATUSES: MeetingStatus[] = [
   MeetingStatus.SCHEDULED, MeetingStatus.IN_PROGRESS, MeetingStatus.APPROVED,
 ];
-/** Onaylanan talep yüzünden otomatik reddedilen taleplerin notu (iç kayıt; e-postaya girmez). */
-const AUTO_DECLINED_NOTE = 'Mentör bu saat için başka bir talebi onayladı.';
-/** Mentinin aynı saatte başka mentörle görüşmesi kesinleşince düşen talebinin notu (iç kayıt). */
-const MENTI_BOOKED_ELSEWHERE_NOTE = 'Menti bu saat için başka bir mentörle görüşmesini kesinleştirdi.';
 /** Müsaitlik yanıtındaki `busy` aralıkları kaç gün ileriyi kapsar (slot takvimi bu pencereyi gösterir). */
 const BUSY_LOOKAHEAD_MS = 90 * 24 * 60 * 60 * 1000;
 /** Özet ucu: menti güncellemelerinde en fazla bu kadar geriye bakılır. */
@@ -354,11 +351,14 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
 
   // P-05 / KARAR-22 (B): `notes` mentörün iç notudur (ret gerekçesi, "gerçekleşmedi" nedeni) —
   // menti bu gerekçeyi ASLA görmez. Yalnız görüşmenin mentörü ve ADMIN görür.
+  // QA A-02: `cancellationKind` yalnız kategori (ret / otomatik ret / iptal / süre / hesap kapandı) —
+  // menti "Gerçekleşmedi" yerine talebinin neden kapandığını görür; gerekçe metni yine dönmez.
   const items = meetings.map(({ checkIns, ...m }) => {
     const myCheckInDone = checkIns.length > 0;
+    const cancellationKind = classifyCancellation(m);
     return isAdmin || m.mentorUserId === meId
-      ? { ...m, myCheckInDone }
-      : { ...m, notes: null, myCheckInDone };
+      ? { ...m, myCheckInDone, cancellationKind }
+      : { ...m, notes: null, myCheckInDone, cancellationKind };
   });
 
   return res.json({ items, total: items.length });
@@ -390,10 +390,18 @@ export async function updateMeetingStatus(req: RequestWithTenant, res: Response)
     return res.status(403).json({ error: 'YETKISIZ', message: 'Yalnızca görüşmenin mentörü bu işlemi yapabilir.' });
   }
 
-  const updated = await prisma.meeting.update({
+  let updated = await prisma.meeting.update({
     where: { id: meetingId },
     data:  { status: parsed.data.status },
   });
+
+  // S-08: bu yol da görüşmeyi onaylı/tamamlanmış duruma taşıyabilir → çiftin eşleşme kaydı (non-fatal).
+  if (MATCH_FORMING_MEETING_STATUSES.includes(updated.status)) {
+    const m = await ensureMatchForMeetingPairSafe({
+      tenantId: req.tenant.tenantId, mentorUserId: existing.mentorUserId, mentiUserId: existing.mentiUserId,
+    });
+    if (m && m.kind !== 'other_tenant' && !updated.matchId) updated = { ...updated, matchId: m.matchId };
+  }
 
   if (parsed.data.status === 'APPROVED') {
     sendMeetingApprovalEmail({
@@ -971,8 +979,16 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
       error: 'Mentinin bu hafta için onaylı görüşme sınırı dolu. Talebi başka bir haftaya almasını isteyebilirsiniz.',
     });
   }
-  const { updated } = outcome;
+  let { updated } = outcome;
   const meeting = { mentiUserId: outcome.mentiUserId };
+
+  // S-08: ilk onaylanan görüşmede çiftin eşleşme (Match) kaydı açılır, görüşme ona bağlanır.
+  // Serileştirilebilir işlemin DIŞINDA: onay zaten kesinleşti; eşleşme yazımı başarısız olsa da
+  // onay düşmez (log + devam) — kaçan çift geriye dönük doldurma betiğiyle tamamlanır.
+  const matchResult = await ensureMatchForMeetingPairSafe({ tenantId, mentorUserId: userId, mentiUserId: meeting.mentiUserId });
+  if (matchResult && matchResult.kind !== 'other_tenant' && !updated.matchId) {
+    updated = { ...updated, matchId: matchResult.matchId };
+  }
 
   // Mentiye onay bildirimi (stub — yalnız log). PILOT-E: eskiden yanlışlıkla "profiliniz
   // onaylandı" (görünürlük) mesajı çağrılıyordu; artık görüşme onayı mesajı.

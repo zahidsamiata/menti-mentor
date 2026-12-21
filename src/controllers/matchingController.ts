@@ -104,6 +104,8 @@ function buildMentiFacingMentorItem(m: RankedMentor) {
     isBookable: m.isBookable,
     // AJ-66 · KARAR 4: sertifika mahrem değil, herkes görür; ön yüz yalnız true'da rozet gösterir.
     isCertified: m.isCertified,
+    // QA A-05: mentörün mentilere yazdığı tanıtım (yalnız aynı kurum; boş alanlar null).
+    about: m.about,
   };
 }
 

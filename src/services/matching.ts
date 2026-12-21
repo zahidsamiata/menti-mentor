@@ -415,6 +415,16 @@ export type RankedMentor = {
   // AJ-66 · KARAR 4: mentör herhangi bir kurumda sertifikalı mı (kişi-geneli). Menti DTO'suna
   // geçer; ön yüz yalnız true'da "Sertifikalı ✓" gösterir (olumsuz etiket YOK).
   isCertified: boolean;
+  // QA A-05: mentörün mentilere yazdığı tanıtım (profil "Hakkımda / Uzmanlık / Kimler benimle
+  // görüşmeli"). Yalnız AYNI kurumdaki mentör için dolar (paylaşımlı havuzda null) — aynı alanlar
+  // kurum içi akrana GET /api/users/:id (USER_PUBLIC_SELECT) ile zaten açık. mentiNeeds DEĞİL.
+  about: MentorAbout | null;
+};
+
+export type MentorAbout = {
+  bioSummary: string | null;
+  expertiseDetails: string | null;
+  targetAudience: string | null;
 };
 
 // AJ-90: menti mentör havuzu sayfalaması. `total` = eşik sonrası TÜM uygun mentör sayısı
@@ -657,6 +667,17 @@ export async function rankMentorsForMenti(args: {
     }),
   );
 
+  // QA A-05: tanıtım metinleri yalnız döndürülecek ilk N mentör için ve yalnız menti'nin KENDİ
+  // kurumundan okunur (explicit select; aday toplama sorgusu hafif kalır).
+  const sameTenantTopIds = top.filter(({ mentor: m }) => m.tenantId === args.mentiTenantId).map(({ mentor: m }) => m.id);
+  const aboutRows = sameTenantTopIds.length > 0
+    ? await prisma.user.findMany({
+        where:  { id: { in: sameTenantTopIds }, tenantId: args.mentiTenantId },
+        select: { id: true, bioSummary: true, expertiseDetails: true, targetAudience: true },
+      })
+    : [];
+  const aboutById = new Map(aboutRows.map(({ id, ...about }) => [id, about]));
+
   const items: RankedMentor[] = top.map(({ mentor: m, breakdown }, idx) => {
     const isVisibilityFaded = !m.mentorVisibilityEnabled;
     const hasActiveBlock    = bookableUserIds.has(m.id);
@@ -679,6 +700,7 @@ export async function rankMentorsForMenti(args: {
       isBookable,
       isFaded,
       isCertified:     m.memberships.length > 0,
+      about:           aboutById.get(m.id) ?? null,
     };
   });
 

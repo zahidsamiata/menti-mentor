@@ -23,7 +23,12 @@ export interface PilotMemberRow {
   personalityDone: boolean;
   /** Yalnız mentör: aktif müsaitlik bloğu sayısı (menti için null). */
   availabilityCount: number | null;
-  /** Yalnız menti: bu kurumda gönderdiği talep sayısı (mentör için null). */
+  /**
+   * Yalnız menti: bu kurumda gönderdiği talep sayısı (mentör için null) = eşleşme talepleri
+   * (`MatchRequest`) + görüşme talepleri (`Meeting`, durumdan bağımsız — PENDING/iptal dahil).
+   * B-03: ana akış takvimden görüşme talebidir; yalnız MatchRequest sayılınca huni "Talep 0 →
+   * Görüşme 2" gibi çelişkili görünüyordu.
+   */
   requestsSent: number | null;
   meetingsCompleted: number;
   evaluationsGiven: number;
@@ -94,7 +99,7 @@ export async function computePilotTracking(
   if (ids.length === 0) return { members: [], funnel: buildPilotFunnel([]), truncated };
 
   // Sayımların hepsi açıkça bu kuruma (tenantId) bağlanır — başka kurumdaki etkinlik sayılmaz.
-  const [availability, requests, asMentor, asMenti, checkIns] = await Promise.all([
+  const [availability, requests, meetingRequests, asMentor, asMenti, checkIns] = await Promise.all([
     prisma.availabilityBlock.groupBy({
       by: ['userId'],
       where: { tenantId, userId: { in: ids }, isActive: true },
@@ -103,6 +108,12 @@ export async function computePilotTracking(
     prisma.matchRequest.groupBy({
       by: ['requesterUserId'],
       where: { tenantId, requesterUserId: { in: ids } },
+      _count: { _all: true },
+    }),
+    // B-03: görüşme talebi = mentinin açtığı Meeting satırı (her durum).
+    prisma.meeting.groupBy({
+      by: ['mentiUserId'],
+      where: { tenantId, mentiUserId: { in: ids } },
       _count: { _all: true },
     }),
     prisma.meeting.groupBy({
@@ -124,6 +135,9 @@ export async function computePilotTracking(
 
   const availabilityBy = countMap(availability, 'userId');
   const requestsBy = countMap(requests, 'requesterUserId');
+  for (const [userId, n] of countMap(meetingRequests, 'mentiUserId')) {
+    requestsBy.set(userId, (requestsBy.get(userId) ?? 0) + n);
+  }
   const mentorMeetings = countMap(asMentor, 'mentorUserId');
   const mentiMeetings = countMap(asMenti, 'mentiUserId');
   const checkInsBy = countMap(checkIns, 'userId');
