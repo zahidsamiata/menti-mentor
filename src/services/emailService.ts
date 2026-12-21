@@ -280,9 +280,9 @@ export async function sendAdminTestCompletedNotification(args: {
 }): Promise<void> {
   await send(
     args.toEmail,
-    `[${args.tenantName}] Kullanıcı DISC Testini Tamamladı — Onay Bekliyor`,
+    `[${args.tenantName}] Kullanıcı Kişilik Testini Tamamladı — Onay Bekliyor`,
     `<p>Merhaba ${escapeHtml(args.adminName)},</p>
-     <p><strong>${escapeHtml(args.userName)}</strong> (${escapeHtml(roleLabel(args.userRole))}) DISC kişilik analizini tamamladı.</p>
+     <p><strong>${escapeHtml(args.userName)}</strong> (${escapeHtml(roleLabel(args.userRole))}) kişilik testini tamamladı.</p>
      <p>Kullanıcı eşleşme havuzuna dahil edilebilmesi için onayınızı bekliyor.</p>
      <p>Lütfen admin panelinizden inceleyip onaylayın veya reddedin.</p>`,
   );
@@ -312,7 +312,7 @@ export async function sendAlgorithmAdjustmentProposal(args: {
      <table style="border-collapse:collapse;width:100%">
        <tr><th style="text-align:left;padding:8px;background:#f3f4f6">Kriter</th><th style="padding:8px;background:#f3f4f6">Önceki</th><th style="padding:8px;background:#f3f4f6">Önerilen</th></tr>
        <tr><td style="padding:8px">Sektör Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevSector)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newSector)}</strong></td></tr>
-       <tr><td style="padding:8px">Kişilik/DISC Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevDisc)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newDisc)}</strong></td></tr>
+       <tr><td style="padding:8px">Kişilik Uyumu Ağırlığı</td><td style="padding:8px">%${escapeHtml(args.prevDisc)}</td><td style="padding:8px"><strong>%${escapeHtml(args.newDisc)}</strong></td></tr>
      </table>
      <p><strong>Neden bu öneri?</strong><br>${escapeHtml(args.reason)}</p>
      <p>NPS Verileri: 1. ay = ${escapeHtml(formatNpsSample(args.phase1Nps))} | 3. ay = ${escapeHtml(formatNpsSample(args.phase3Nps))}</p>

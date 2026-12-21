@@ -17,6 +17,15 @@ import {
 import { certAttemptLock } from '../services/certAttemptWindow.js';
 import { validateRequest } from '../middleware/validate.js';
 import { rejectIfCallerNotApproved } from '../middleware/approvalGate.js';
+import { classifyArchetype } from '../services/archetypeClassifier.js';
+import type { OceanVector } from '../services/scoring.config.js';
+
+/** Saklı OCEAN sütunlarından vektör; biri bile boşsa null (yakın tip hesaplanmaz). */
+function toOceanVector(p: { oceanO: number | null; oceanC: number | null; oceanE: number | null; oceanA: number | null; oceanN: number | null }): OceanVector | null {
+  const { oceanO: o, oceanC: c, oceanE: e, oceanA: a, oceanN: n } = p;
+  if (o === null || c === null || e === null || a === null || n === null) return null;
+  return { o, c, e, a, n };
+}
 
 const SjtAnswerSchema = z.object({
   questionCode: z.string().min(1),
@@ -73,18 +82,17 @@ export async function computeProfileHandler(req: RequestWithTenant, res: Respons
 
   const profile = await computeAndStoreProfile(userId, effectiveRole, req.tenant.tenantId, sjtOverrides);
 
+  // KARAR-60 A: ham boyut puanları (OCEAN yüzdeleri) yanıtta DÖNMEZ — kişi yalnız arketip
+  // kodlarını görür. PN-06: yakın tip + "şimdilik" bayrağı saklı puanlardan okunurken hesaplanır.
+  const ocean = toOceanVector(profile);
+  const classification = ocean && profile.archetypeRole ? classifyArchetype(ocean, profile.archetypeRole) : null;
   return res.json({
     userId: profile.userId,
     archetype: profile.archetype,
+    archetypeSecondary: classification?.secondary ?? null,
+    archetypeClose: classification?.isClose ?? null,
     role: profile.archetypeRole,
     profileSource: profile.profileSource,
-    ocean: {
-      o: profile.oceanO,
-      c: profile.oceanC,
-      e: profile.oceanE,
-      a: profile.oceanA,
-      n: profile.oceanN,
-    },
   });
 }
 

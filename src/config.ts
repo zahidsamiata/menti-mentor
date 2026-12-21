@@ -208,11 +208,12 @@ export const config = {
   },
 
   features: {
-    // Big Five senaryo testi (39 senaryo, "en çok ben / en az ben") — varsayılan KAPALI.
-    // Açıkken (BF-3): `/api/personality` uçları çalışır (profil kilidi + günlük soru + ilerleme)
-    // ve iki tarafta Big Five profili varsa eşleştirmenin kişilik payı Big Five'tan hesaplanır
-    // (`scoring.ts` `computeBigFiveScore`). Kapalıyken davranış BF-3 öncesiyle birebir. Desen:
-    // `email.tenantNotificationsEnabled` gibi bilinçli opt-in (yalnız tam 'true' açar).
-    bigFiveTestEnabled: process.env.BIG_FIVE_TEST_ENABLED === 'true',
+    // Big Five senaryo testi (39 senaryo, "en çok ben / en az ben") — varsayılan AÇIK
+    // (KARAR-58 A kesme geçiş, PN-19). Açıkken (BF-3): `/api/personality` uçları çalışır (profil
+    // kilidi + günlük soru + ilerleme) ve iki tarafta Big Five profili varsa eşleştirmenin kişilik
+    // payı Big Five'tan hesaplanır (`scoring.ts` `computeBigFiveScore`).
+    // Canlıda KAPATMAK için: BIG_FIVE_TEST_ENABLED=false (yalnız tam 'false' kapatır; boş/başka
+    // değer açık sayılır) → davranış BF-3 öncesiyle birebir (eski DISC akışı).
+    bigFiveTestEnabled: process.env.BIG_FIVE_TEST_ENABLED !== 'false',
   },
 };

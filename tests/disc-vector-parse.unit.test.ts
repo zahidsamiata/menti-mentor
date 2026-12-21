@@ -210,3 +210,26 @@ describe('AJ-94 · getAnalytics — üçüncü çağrı noktası', () => {
     expect(res.body.discVector).toEqual({ D: 0.1, I: 0.1, S: 0.1, C: 0.7, confidence: 0.3 });
   });
 });
+
+describe('PN-19 · mentörün "engellenecek DISC tipleri" süzgeci Big Five açıkken uygulanmaz', () => {
+  it('bayrak AÇIK: D tipli menti listede kalır, skorlar süzgeçsiz çağrıyla birebir aynı', async () => {
+    const { config } = await import('../src/config.js');
+    const original = config.features.bigFiveTestEnabled;
+    try {
+      profileVector = VALID;
+      pool = [person('a', 'D', ['teknoloji'], VALID), person('b', 'S', ['saglik'], null)];
+      (config.features as { bigFiveTestEnabled: boolean }).bigFiveTestEnabled = true;
+      const plain = await rankMentisForMentor({ mentorId: 'mentor', mentorTenantId: 't1' });
+      const withFilter = await rankMentisForMentor({ mentorId: 'mentor', mentorTenantId: 't1', excludeDiscTypes: ['D'] });
+      expect(withFilter.items.map((i) => [i.mentiId, i.totalScore])).toEqual(plain.items.map((i) => [i.mentiId, i.totalScore]));
+      expect(withFilter.items.map((i) => i.mentiId)).toContain('a');
+
+      // Bayrak KAPALI: eski davranış — D tipli menti elenir.
+      (config.features as { bigFiveTestEnabled: boolean }).bigFiveTestEnabled = false;
+      const legacy = await rankMentisForMentor({ mentorId: 'mentor', mentorTenantId: 't1', excludeDiscTypes: ['D'] });
+      expect(legacy.items.map((i) => i.mentiId)).not.toContain('a');
+    } finally {
+      (config.features as { bigFiveTestEnabled: boolean }).bigFiveTestEnabled = original;
+    }
+  });
+});

@@ -235,6 +235,53 @@ export async function upsertSingleResponse(
   });
 }
 
+// ─── Yeniden cevap sınırı (KARAR-122 B) ──────────────────────────────────────
+
+/**
+ * KARAR-122 B: kişi bir profil sorusuna verdiği cevabı en fazla 30 günde bir DEĞİŞTİREBİLİR —
+ * istediği profili çıkarana kadar cevap oynatıp eşleşmeyi kaydırmasın. Aynı değeri yeniden
+ * göndermek (yeniden deneme, çift tıklama) serbesttir. Şema değişmez: son değişiklik zamanı
+ * mevcut `UserResponse.updatedAt`'tir. (Big Five senaryoları zaten tek seferliktir —
+ * `BigFiveAlreadyAnsweredError` — bu kural eski profil sorusu yolunu kapsar.)
+ */
+export const REANSWER_COOLDOWN_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface ReanswerLock {
+  questionId: string;
+  nextAllowedAt: Date;
+}
+
+/** Saf: mevcut cevaplara göre değiştirilmesi henüz yasak olanlar. */
+export function findReanswerLocks(
+  existing: ReadonlyArray<{ questionId: string; value: number; updatedAt: Date }>,
+  incoming: ReadonlyArray<{ questionId: string; value: number }>,
+  now: Date = new Date(),
+): ReanswerLock[] {
+  const byId = new Map(existing.map((e) => [e.questionId, e]));
+  const locks: ReanswerLock[] = [];
+  for (const r of incoming) {
+    const prev = byId.get(r.questionId);
+    if (!prev || prev.value === r.value) continue;
+    const nextAllowedAt = new Date(prev.updatedAt.getTime() + REANSWER_COOLDOWN_DAYS * DAY_MS);
+    if (nextAllowedAt > now) locks.push({ questionId: r.questionId, nextAllowedAt });
+  }
+  return locks;
+}
+
+/** Kişinin kendi cevapları üzerinden kilitleri bulur (userId çağıranda oturumdan gelir). */
+export async function checkReanswerLocks(
+  userId: string,
+  incoming: ReadonlyArray<{ questionId: string; value: number }>,
+): Promise<ReanswerLock[]> {
+  if (incoming.length === 0) return [];
+  const existing = await prisma.userResponse.findMany({
+    where: { userId, questionId: { in: incoming.map((r) => r.questionId) } },
+    select: { questionId: true, value: true, updatedAt: true },
+  });
+  return findReanswerLocks(existing, incoming);
+}
+
 /**
  * Soru ID'lerinin bu tenant'a erişilebilir ve aktif olup olmadığını doğrular.
  * @returns Geçersiz ID'lerin listesi (boşsa tüm ID'ler geçerlidir)

@@ -7,8 +7,9 @@
  *    geçmiş kabul eder; guard tek savunma olmasın diye handler'lar da salt-okuma + maskeli.
  *  • TENANT İZOLASYONU: Her sorgu `where: { tenantId }` ile filtrelidir; başka kurumun
  *    verisi sızamaz.
- *  • KVKK MASKELEME: E-posta maskeli döner (maskEmail); ham DISC vektörü / selfProfile /
- *    temperamentJson ASLA seçilmez/döndürülmez. Yalnızca discType (kategorik) gösterilir.
+ *  • KVKK MASKELEME: E-posta maskeli döner (maskEmail); ham DISC vektörü / Big Five profili /
+ *    selfProfile / temperamentJson ASLA seçilmez/döndürülmez. Kişi bazında kişilik tipi de
+ *    DÖNMEZ (KARAR-86 A): yalnız toplu, k-anonim kurum analizi.
  *  • AUDIT (KVKK Md.12): Her görüntüleme, veri gönderilmeden ÖNCE SystemLog'a AUDIT olarak
  *    yazılır (actor + action + targetTenantId). "Loglanmadan gösterme" ilkesi.
  *  • VERİ MİNİMİZASYONU: Response'lar yalnızca panelin ihtiyacı olan alanları taşır.
@@ -17,12 +18,14 @@
  *  • Kurum-içi mentör/menti AYRIMI ve SAYIMI → TenantMembership.role (User.role değil):
  *    rol kurum-bazlıdır; sertifika/journey de bu tabloda tutulur → tek tutarlı kaynak.
  *  • Görüşmeler → Meeting modeli (taraflar User; durum/tarih burada).
- *  • DISC analizi → User.discType kategorik dağılımı (ham profil yok).
+ *  • Kişilik analizi → Big Five açıkken (varsayılan) testi bitiren sayısı; kapalıyken eski
+ *    User.discType kategorik dağılımı (ham profil yok).
  */
 
 import type { Request, Response } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
+import { config } from '../config.js';
 import { applyKAnonymity, maskDefaultProfileRate } from '../services/mask.js';
 import { maskEmail } from '../services/mask.js';
 import { getMatchingFallbackRate } from '../services/matchingFallbackStats.js';
@@ -182,13 +185,12 @@ export async function getTenantMembers(req: Request, res: Response) {
         certificationStatus: true,
         isCertified: true,
         learningJourneyCompletedAt: true,
-        // Yalnızca kimlik + kategorik DISC + KVKK rıza durumu. Ham profil alanları SEÇİLMEZ.
+        // Yalnızca kimlik + KVKK rıza durumu. Kişilik tipi/profil alanları SEÇİLMEZ (KARAR-86 A).
         user: {
           select: {
             id: true,
             fullName: true,
             email: true,
-            discType: true,
             // AJ-88: rıza durumu Consent tablosundan (aktif ACIK_RIZA) — eski kvkkConsentAt DEĞİL.
             consents: ACTIVE_KVKK_CONSENT_SELECT,
           },
@@ -204,7 +206,6 @@ export async function getTenantMembers(req: Request, res: Response) {
     isActive: m.isActive,
     joinedAt: m.createdAt,
     emailMasked: maskEmail(m.user.email), // KVKK: ham e-posta response'a girmez
-    discType: m.user.discType,
     certificationStatus: m.certificationStatus,
     isCertified: m.isCertified,
     learningJourneyCompletedAt: m.learningJourneyCompletedAt,
@@ -218,8 +219,8 @@ export async function getTenantMembers(req: Request, res: Response) {
 
 // GET /api/platform/tenants/:id/users/:userId — tek kullanıcı drill-down (F-24/G4-08).
 // Alan kümesi BİLEREK getTenantMembers ile AYNIDIR — platform panelinin bugün zaten üye
-// listesinde gösterdiği kategori dışına çıkılmaz (ör. ham DISC vektörü, mesaj/geri bildirim
-// metni, telefon burada da YOK). Yeni bir PII kategorisi eklenmez.
+// listesinde gösterdiği kategori dışına çıkılmaz (ör. kişilik tipi/profili — KARAR-86 A —,
+// mesaj/geri bildirim metni, telefon burada da YOK). Yeni bir PII kategorisi eklenmez.
 export async function getTenantUserDetail(req: Request, res: Response) {
   const tenantId = req.params['id'] as string;
   const userId = req.params['userId'] as string;
@@ -236,13 +237,12 @@ export async function getTenantUserDetail(req: Request, res: Response) {
       certificationStatus: true,
       isCertified: true,
       learningJourneyCompletedAt: true,
-      // Yalnızca kimlik + kategorik DISC + KVKK rıza durumu. Ham profil alanları SEÇİLMEZ.
+      // Yalnızca kimlik + KVKK rıza durumu. Kişilik tipi/profil alanları SEÇİLMEZ (KARAR-86 A).
       user: {
         select: {
           id: true,
           fullName: true,
           email: true,
-          discType: true,
           // AJ-88: rıza durumu Consent tablosundan (aktif ACIK_RIZA) — eski kvkkConsentAt DEĞİL.
           consents: ACTIVE_KVKK_CONSENT_SELECT,
         },
@@ -263,7 +263,6 @@ export async function getTenantUserDetail(req: Request, res: Response) {
     isActive: membership.isActive,
     joinedAt: membership.createdAt,
     emailMasked: maskEmail(membership.user.email), // KVKK: ham e-posta response'a girmez
-    discType: membership.user.discType,
     certificationStatus: membership.certificationStatus,
     isCertified: membership.isCertified,
     learningJourneyCompletedAt: membership.learningJourneyCompletedAt,
@@ -324,18 +323,20 @@ export async function getTenantAnalytics(req: Request, res: Response) {
   const tenantId = req.params['id'] as string;
   if (!(await requireTenant(tenantId, res))) return;
 
-  // DISC dağılımı: kurumun aktif üyelerinin (TenantMembership) kategorik DISC tipi.
-  // Ham DISC vektörü/profil ASLA okunmaz — yalnızca discType sayımı.
+  const bigFive = config.features.bigFiveTestEnabled;
   const memberships = await prisma.tenantMembership.findMany({
     where: { tenantId, isActive: true },
     select: { user: { select: { discType: true } } },
   });
 
+  // DISC dağılımı yalnız Big Five KAPALIYKEN (eski ölçüm). Açıkken eski DISC tipi arşiv verisidir
+  // (KARAR-58 A) — dağılım gösterilmez, yerine "kişilik testini bitiren" sayısı döner.
+  // Ham DISC vektörü/profil ASLA okunmaz — yalnızca discType sayımı.
   const tally: Record<string, number> = {};
-  for (const m of memberships) {
-    const d = m.user.discType;
-    if (d) {
-      tally[d] = (tally[d] ?? 0) + 1;
+  if (!bigFive) {
+    for (const m of memberships) {
+      const d = m.user.discType;
+      if (d) tally[d] = (tally[d] ?? 0) + 1;
     }
   }
   // V-05 k-anonimlik: eşiğin altındaki DISC grupları listeden ÇIKARILIR (küçük kurumda tek
@@ -347,13 +348,17 @@ export async function getTenantAnalytics(req: Request, res: Response) {
     .sort((a, b) => b.count - a.count);
   const suppressedGroups = Object.keys(tally).length - visible.length;
 
-  // AJ-79 (md.111): varsayılana düşen profil oranı. Tanım: aktif üyeliği olup DISC vektörü
-  // HİÇ OLMAYAN (SQL NULL ya da JSON null) kullanıcı. Yalnız varlık filtresiyle SAYILIR — ham vektör
-  // uygulamaya OKUNMAZ (dosya başı KVKK kuralı). Bu yüzden şekli bozuk ya da confidence'ı eksik/0
-  // olan vektör (eşleştirmede `parseDiscVector`/`computeDiscScore` onu da varsayılana düşürür) bu
-  // sayıma GİRMEZ — metrik alt sınırdır.
+  // AJ-79 (md.111): profili olmayan üye oranı. Big Five KAPALI: DISC vektörü HİÇ OLMAYAN (SQL NULL
+  // ya da JSON null) üye — eşleştirmede varsayılana düşer. Big Five AÇIK (PN-19): Big Five profili
+  // olmayan (5 çekirdek senaryoyu bitirmemiş) üye. Yalnız varlık filtresiyle SAYILIR — ham
+  // vektör/profil uygulamaya OKUNMAZ (dosya başı KVKK kuralı). Şekli bozuk vektör bu sayıma
+  // GİRMEZ — metrik alt sınırdır.
   const withoutVector = await prisma.tenantMembership.count({
-    where: { tenantId, isActive: true, user: { discVector: { equals: Prisma.AnyNull } } },
+    where: {
+      tenantId,
+      isActive: true,
+      user: bigFive ? { bigFiveProfile: { equals: Prisma.AnyNull } } : { discVector: { equals: Prisma.AnyNull } },
+    },
   });
   const defaultProfile = maskDefaultProfileRate(withoutVector, memberships.length);
 
@@ -365,6 +370,9 @@ export async function getTenantAnalytics(req: Request, res: Response) {
   await audit('VIEW_TENANT_ANALYTICS', tenantId, req);
 
   return res.json({
+    // Ekran hangi ölçümün metnini göstereceğini buradan bilir (platform yöneticisi kurum kullanıcısı
+    // değildir; /api/personality/status'u okuyamaz).
+    personalityModel: bigFive ? 'BIG_FIVE' : 'DISC',
     totalWithDisc: visible.reduce((sum, d) => sum + d.count, 0),
     discDistribution: visible,
     suppressedGroups,
