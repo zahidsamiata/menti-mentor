@@ -9,6 +9,7 @@ import {
   adminListCertResults,
   triggerRematch,
   confirmDoubleOptIn,
+  listPendingOptIns,
   approveUser,
   rejectUser,
   requestCorrection,
@@ -77,6 +78,8 @@ router.post('/tags/:id/merge', mergeTag as unknown as RequestHandler);
 router.post('/tags/:id/reject', rejectTag as unknown as RequestHandler);
 
 // ─── Double Opt-In ────────────────────────────────────────────────────────────
+// KARAR-16 B: bekleyen görünürlük onayları listesi (yönetici paneli "Görünürlük onayları" kartı).
+router.get('/visibility-optins', listPendingOptIns as unknown as RequestHandler);
 router.post('/visibility-optin/:optInId/confirm', confirmDoubleOptIn as unknown as RequestHandler);
 
 // ─── AlgorithmTuner Onay Kapısı ──────────────────────────────────────────────

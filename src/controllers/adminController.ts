@@ -604,6 +604,30 @@ export async function triggerRematch(req: RequestWithTenant, res: Response) {
  * POST /api/admin/visibility-optin/:optInId/confirm
  * Admin, çift taraflı onayı manuel olarak tamamlar.
  */
+/** Bekleyen görünürlük onayı listesinin üst sınırı — pilot ölçeğinde fazlası beklenmez. */
+const PENDING_OPTIN_LIST_LIMIT = 100;
+
+/**
+ * GET /api/admin/visibility-optins — KARAR-16 B: yöneticinin onay bekleyen görünürlük kayıtları.
+ * Yalnız kendi kurumu (tenantId), yalnız PENDING. Taraflar ad düzeyinde döner; buzkıran /
+ * talep mesajı (kişiler arası yazışma) DÖNMEZ.
+ */
+export async function listPendingOptIns(req: RequestWithTenant, res: Response) {
+  const items = await prisma.visibilityOptIn.findMany({
+    where: { tenantId: req.tenant.tenantId, status: 'PENDING' },
+    select: {
+      id: true,
+      createdAt: true,
+      initiatedBy: true,
+      mentor: { select: { id: true, fullName: true } },
+      menti:  { select: { id: true, fullName: true } },
+    },
+    orderBy: { createdAt: 'asc' },
+    take: PENDING_OPTIN_LIST_LIMIT,
+  });
+  return res.json({ items });
+}
+
 export async function confirmDoubleOptIn(req: RequestWithTenant, res: Response) {
   const optInId = req.params['optInId'] as string;
 
