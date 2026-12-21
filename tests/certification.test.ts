@@ -18,7 +18,7 @@ import { createTenant, createMentor, createAdminUser } from './helpers/factories
 import {
   evaluateCertification,
   getCertificationQuestions,
-  revealOption,
+  buildTopicReview,
   isFirstAttemptPass,
   listCertificationTopics,
   setCertificationTopic,
@@ -228,13 +228,31 @@ describe('Sertifika motoru + STK koruması', () => {
     expect(opt).not.toHaveProperty('competencyScore');
   });
 
-  it('revealOption açıklama + firstAttemptPass döner', async () => {
-    const r = await revealOption('Q_T1', 'A');
-    expect(r.outcome).toBe('correct');
-    expect(r.explanation).toBe('Açıklama A');
-    expect(r.firstAttemptPass).toBe(true);
-    const rWrong = await revealOption('Q_T6', 'C'); // red-line score 1 (eski 'B'/2; madde 164: red-line'da 2 artık GEÇER → geçmeyen örnek 1'e taşındı)
-    expect(rWrong.firstAttemptPass).toBe(false);
+  it('KARAR-55 B: sonuçta konu bazlı inceleme — seçilen şık + en iyi şık (açıklamalarıyla)', async () => {
+    const r = await evaluateCertification(mentorId, tenant.id, [
+      { questionCode: 'Q_T1', optionKey: 'C' },
+      { questionCode: 'Q_T2', optionKey: 'A' },
+    ]);
+    const t1 = r.topicResults.find((t) => t.topic === 'topic1')!;
+    expect(t1.review.scenario).toBe('Senaryo Q_T1');
+    expect(t1.review.chosen).toEqual({ label: 'Seçenek C', outcome: 'wrong', explanation: 'Açıklama C' });
+    expect(t1.review.best).toEqual({ label: 'Seçenek A', outcome: 'correct', explanation: 'Açıklama A' });
+    // En iyi şık seçildiyse tekrar gösterilmez.
+    expect(r.topicResults.find((t) => t.topic === 'topic2')!.review.best).toBeNull();
+  });
+
+  it('buildTopicReview (saf): bilinmeyen şıkta null; iç not ve puan dışarı çıkmaz', () => {
+    const q = {
+      code: 'X', scenario: 'S',
+      options: [
+        { key: 'A', label: 'a', outcome: 'correct', explanation: 'ea', competencyScore: 3, internalNote: 'gizli' },
+        { key: 'B', label: 'b', outcome: 'wrong', explanation: 'eb', competencyScore: 0, internalNote: 'gizli' },
+      ],
+    };
+    expect(buildTopicReview(q, 'Z')).toBeNull();
+    const rv = buildTopicReview(q, 'B')!;
+    expect(JSON.stringify(rv)).not.toContain('gizli');
+    expect(JSON.stringify(rv)).not.toContain('competencyScore');
   });
 
   // ── STK konu aç/kapat ────────────────────────────────────────────────────────

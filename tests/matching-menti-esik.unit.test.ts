@@ -15,6 +15,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const userFindMany = vi.fn();
 const tenantFindUnique = vi.fn();
+// KARAR-104 A: barajı geçenlerden biri randevuya açık mı (aktif müsaitlik bloğu) — varsayılan: açık.
+const blockFindFirst = vi.fn();
 
 vi.mock('../src/db.js', () => ({
   prisma: {
@@ -32,7 +34,7 @@ vi.mock('../src/db.js', () => ({
       findUnique: (...a: unknown[]) => tenantFindUnique(...a),
       findMany: vi.fn().mockResolvedValue([]), // paylaşımlı havuz yok
     },
-    availabilityBlock: { groupBy: vi.fn().mockResolvedValue([]) },
+    availabilityBlock: { groupBy: vi.fn().mockResolvedValue([]), findFirst: (...a: unknown[]) => blockFindFirst(...a) },
   },
 }));
 
@@ -72,6 +74,8 @@ describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
     // QA A-05: ilk çağrı aday listesi (mockResolvedValueOnce); sonraki tanıtım metni okuması boş döner.
     userFindMany.mockResolvedValue([]);
     tenantFindUnique.mockReset();
+    blockFindFirst.mockReset();
+    blockFindFirst.mockResolvedValue({ id: 'blk-1' });
   });
 
   it('eşik altındaki mentör listede yok (5+ mentör geçiyorsa; eşik 60 → 54 dışlanır, 64 kalır)', async () => {
@@ -113,6 +117,29 @@ describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
     const { items } = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
 
     expect(items.map((m) => m.mentorId).sort()).toEqual(['dusuk', 'yuksek']);
+  });
+
+  it('KARAR-104 A: barajı geçenlerin HİÇBİRİ randevuya açık değilse baraj altındakiler de görünür', async () => {
+    tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 60 });
+    userFindMany.mockResolvedValueOnce([dusuk, yuksek, ...yuksekler]);
+    blockFindFirst.mockResolvedValue(null); // geçenlerin hiçbirinde aktif müsaitlik yok
+
+    const { items } = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
+
+    expect(items.map((m) => m.mentorId)).toContain('dusuk');
+    // Geçenler yine önde, baraj altı en sonda.
+    expect(items.at(-1)!.mentorId).toBe('dusuk');
+  });
+
+  it('KARAR-104 A: barajı geçenlerin hepsinin görünürlüğü kapalıysa da baraj altındakiler görünür', async () => {
+    tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 60 });
+    const hidden = [yuksek, ...yuksekler].map((m) => ({ ...m, mentorVisibilityEnabled: false }));
+    userFindMany.mockResolvedValueOnce([dusuk, ...hidden]);
+
+    const { items } = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
+
+    expect(items.map((m) => m.mentorId)).toContain('dusuk');
+    expect(blockFindFirst).not.toHaveBeenCalled();
   });
 
   it('eşik tanımsızsa (tenant kaydı yoksa) filtre uygulanmaz', async () => {

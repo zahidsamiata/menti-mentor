@@ -9,8 +9,7 @@ import {
   adminListCertResults,
   triggerRematch,
   confirmDoubleOptIn,
-  manualRunTuning,
-  manualRunPurge,
+  listPendingOptIns,
   approveUser,
   rejectUser,
   requestCorrection,
@@ -79,6 +78,8 @@ router.post('/tags/:id/merge', mergeTag as unknown as RequestHandler);
 router.post('/tags/:id/reject', rejectTag as unknown as RequestHandler);
 
 // ─── Double Opt-In ────────────────────────────────────────────────────────────
+// KARAR-16 B: bekleyen görünürlük onayları listesi (yönetici paneli "Görünürlük onayları" kartı).
+router.get('/visibility-optins', listPendingOptIns as unknown as RequestHandler);
 router.post('/visibility-optin/:optInId/confirm', confirmDoubleOptIn as unknown as RequestHandler);
 
 // ─── AlgorithmTuner Onay Kapısı ──────────────────────────────────────────────
@@ -90,8 +91,8 @@ router.post('/algorithm-tuner/approve', approvePendingTuning as unknown as Reque
 router.post('/algorithm-tuner/reject',  rejectPendingTuning  as unknown as RequestHandler);
 
 // ─── Cron Manuel Tetikleme ────────────────────────────────────────────────────
-router.post('/cron/run-tuning', manualRunTuning as unknown as RequestHandler);
-router.post('/cron/run-purge', manualRunPurge as unknown as RequestHandler);
+// KARAR-79 A: kurum yöneticisinden ALINDI → POST /api/platform/cron/run-tuning | run-purge
+// (yalnız platform yöneticisi). Arşiv: çatı docs/arsiv/silinenler-2026-12-21.md § KARAR-79.
 
 // ─── Kullanıcı Şikayetleri (kendi kurumu) ─────────────────────────────────────
 router.get('/reports', listTenantReports as unknown as RequestHandler);

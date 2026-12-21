@@ -10,7 +10,6 @@
  *  md.163 CertificationOption.internalNote kullanıcıya HİÇBİR AŞAMADA gitmez
  *         (schema.prisma yorumu). Seçeneğe dokunan üç kullanıcı ucu da kapsanır:
  *           GET  /api/scoring/certification/questions  (soru verilir)
- *           POST /api/scoring/certification/answer     (seçim sonrası açıklama)
  *           POST /api/scoring/certify                  (sınav sonucu)
  *
  * Kontrol rekürsiftir (yanıtın her düzeyinde anahtar aranır) ve boş listeyle geçemez:
@@ -152,14 +151,12 @@ describe('AJ-102 · md.163 CertificationOption.internalNote kullanıcıya gitmez
     expectNoInternalNote(res.body);
   });
 
-  it('POST /api/scoring/certification/answer → açıklama döner, internalNote yok', async () => {
-    const res = await http
+  it('KARAR-55 B: POST /api/scoring/certification/answer (anında açıklama) artık yok → 404', async () => {
+    await http
       .post('/api/scoring/certification/answer')
       .set(tenantHeaders(tenant.id, token))
-      .send({ questionCode: 'AJ102_Q1', optionKey: 'B' });
-    expect(res.status).toBe(200);
-    expect(res.body.explanation).toBe('Açıklama B');
-    expectNoInternalNote(res.body);
+      .send({ questionCode: 'AJ102_Q1', optionKey: 'B' })
+      .expect(404);
   });
 
   it('POST /api/scoring/certify → sonuç döner, internalNote yok', async () => {
@@ -169,6 +166,8 @@ describe('AJ-102 · md.163 CertificationOption.internalNote kullanıcıya gitmez
       .send({ answers: QUESTION_CODES.map((c) => ({ questionCode: c, optionKey: 'A' })) });
     expect(res.status).toBe(200);
     expect(res.body.topicResults.length).toBe(QUESTION_CODES.length);
+    // KARAR-55 B: açıklamalar sonda (review) gelir — iç not yine sızmaz.
+    expect(res.body.topicResults[0].review.chosen).toHaveProperty('explanation');
     expectNoInternalNote(res.body);
   });
 });

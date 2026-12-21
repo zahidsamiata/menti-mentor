@@ -19,7 +19,7 @@
  * maskNpsSample ile aynı kural).
  */
 
-import { applyKAnonymity, K_ANONYMITY_THRESHOLD } from './mask.js';
+import { applyKAnonymity, isCellSuppressed, K_ANONYMITY_THRESHOLD } from './mask.js';
 
 export const CHECKIN_METRICS_CONFIG = {
   /** overallRating bu değer ve üstündeyse görüşme "değerli" (başarılı) sayılır (1-5 ölçeği). */
@@ -44,6 +44,9 @@ export function buildCheckInSuccessRate(rawPositive: number, rawTotal: number): 
   if (rawTotal <= 0) return { ...base, percent: null, positive: 0, total: 0, suppressed: false };
   const total = applyKAnonymity(rawTotal);
   if (total.suppressed) return { ...base, percent: null, positive: 0, total: 0, suppressed: true };
+  // KARAR-132 C: olumlu ya da olumsuz değerlendirme sayısı eşik altındaysa oran gizlenir —
+  // "%100 olumlu" küçük grupta her kişinin verdiği puanı açığa vurur.
+  if (isCellSuppressed(rawPositive, rawTotal)) return { ...base, percent: null, positive: 0, total: 0, suppressed: true };
   return {
     ...base,
     percent: Math.round((rawPositive * 100) / total.count),

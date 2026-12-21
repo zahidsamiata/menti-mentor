@@ -13,7 +13,6 @@ import { prisma } from '../db.js';
 import { computeKpiStats, buildKpiReportRows, kpiReportFileName } from '../services/kpiReport.service.js';
 import { computeMentiNeedsDistribution } from '../services/mentiNeedsDistribution.service.js';
 import { toCsv } from '../services/csv.js';
-import { runWeeklyTuning, runWeeklyPurge } from '../services/cronScheduler.js';
 import { logger } from '../services/logger.js';
 import { ensureMembershipSafe, getActiveMembershipRole } from '../services/membership.js';
 import { recordRoleChange, ROLE_HISTORY_LIMIT } from '../services/roleHistory.js';
@@ -605,6 +604,30 @@ export async function triggerRematch(req: RequestWithTenant, res: Response) {
  * POST /api/admin/visibility-optin/:optInId/confirm
  * Admin, çift taraflı onayı manuel olarak tamamlar.
  */
+/** Bekleyen görünürlük onayı listesinin üst sınırı — pilot ölçeğinde fazlası beklenmez. */
+const PENDING_OPTIN_LIST_LIMIT = 100;
+
+/**
+ * GET /api/admin/visibility-optins — KARAR-16 B: yöneticinin onay bekleyen görünürlük kayıtları.
+ * Yalnız kendi kurumu (tenantId), yalnız PENDING. Taraflar ad düzeyinde döner; buzkıran /
+ * talep mesajı (kişiler arası yazışma) DÖNMEZ.
+ */
+export async function listPendingOptIns(req: RequestWithTenant, res: Response) {
+  const items = await prisma.visibilityOptIn.findMany({
+    where: { tenantId: req.tenant.tenantId, status: 'PENDING' },
+    select: {
+      id: true,
+      createdAt: true,
+      initiatedBy: true,
+      mentor: { select: { id: true, fullName: true } },
+      menti:  { select: { id: true, fullName: true } },
+    },
+    orderBy: { createdAt: 'asc' },
+    take: PENDING_OPTIN_LIST_LIMIT,
+  });
+  return res.json({ items });
+}
+
 export async function confirmDoubleOptIn(req: RequestWithTenant, res: Response) {
   const optInId = req.params['optInId'] as string;
 
@@ -632,40 +655,6 @@ export async function confirmDoubleOptIn(req: RequestWithTenant, res: Response) 
   });
 
   return res.json({ message: 'Opt-in onaylandı.', optInId, status: 'APPROVED' });
-}
-
-// ─── Cron Manuel Tetikleme ────────────────────────────────────────────────────
-
-/**
- * POST /api/admin/cron/run-tuning
- * Algoritma ağırlık ayarlamasını manuel çalıştırır.
- * AJ-17: kurum yöneticisi yalnız KENDİ kurumunu tetikleyebilir — başka kurumun ağırlıkları
- * etkilenmez (otomatik haftalık cron platform genelinde çalışmaya devam eder, davranışı DEĞİŞMEDİ).
- */
-export async function manualRunTuning(req: RequestWithTenant, res: Response) {
-  const tenantId = req.tenant.tenantId;
-  void logger.info('SYSTEM', 'Admin: Manuel ağırlık ayarlaması tetiklendi', { tenantId });
-  const results = await runWeeklyTuning({ tenantId });
-  return res.json({ message: 'Ağırlık ayarlaması tamamlandı (yalnız bu kurum).', results });
-}
-
-/**
- * POST /api/admin/cron/run-purge
- * KVKK veri temizliğini manuel çalıştırır.
- * AJ-17: kurum yöneticisi yalnız KENDİ kurumunun süresi dolmuş verisini temizleyebilir
- * (otomatik haftalık cron platform genelinde çalışmaya devam eder, davranışı DEĞİŞMEDİ).
- * SystemLog platform-geneli bir tablodur (tenantId kolonu yok) — bu yüzden kurum-kapsamlı
- * bu çağrıda SystemLog temizliği ATLANIR (bkz. gdprService.purgeExpiredData).
- */
-export async function manualRunPurge(req: RequestWithTenant, res: Response) {
-  const tenantId = req.tenant.tenantId;
-  void logger.info('SYSTEM', 'Admin: Manuel KVKK temizliği tetiklendi', { tenantId });
-  const result = await runWeeklyPurge({ tenantId });
-  return res.json({
-    message:
-      'KVKK veri temizliği tamamlandı (yalnız bu kurum). Sistem günlüğü (SystemLog) platform geneli olduğu için bu işlemin kapsamı dışında bırakıldı.',
-    result,
-  });
 }
 
 // ─── Kullanıcı Onay / Red ─────────────────────────────────────────────────────

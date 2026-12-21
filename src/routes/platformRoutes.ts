@@ -30,6 +30,7 @@ import {
   getTenantAnalytics,
 } from '../controllers/platformTenantController.js';
 import { listPlatformFeedbackForAdmin } from '../controllers/platformFeedbackController.js';
+import { platformRunTuning, platformRunPurge } from '../controllers/platformMaintenanceController.js';
 
 const router = Router();
 
@@ -78,5 +79,10 @@ router.get('/anomalies', getAnomalies);
 
 // ─── PN-12: üyelerin öneri / hata bildirimleri (YALNIZ platform yöneticisi okur) ──
 router.get('/feedback', listPlatformFeedbackForAdmin);
+
+// ─── KARAR-79 A: bakım işlerini elle tetikleme YALNIZ platform yöneticisinde ────────
+// Gövde: { tenantId? } — verilirse yalnız o kurum, verilmezse tüm kurumlar (haftalık cron gibi).
+router.post('/cron/run-tuning', platformRunTuning);
+router.post('/cron/run-purge', platformRunPurge);
 
 export default router;

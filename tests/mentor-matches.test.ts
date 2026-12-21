@@ -227,7 +227,8 @@ describe('GET /mentis/:mentiId/mentor-matches — menti uyum kartı (KARAR 5 + I
   // Menti-facing DTO'nun TAM alan listesi — yeni alan eklenirse bilinçli güncellenmeli (sızıntı bekçisi).
   // QA A-05: `about` = mentörün mentilere yazdığı tanıtım (yalnız aynı kurum; mentiNeeds değil).
   const MENTI_FACING_KEYS = [
-    'about', 'compatibilityReason', 'isBookable', 'isCertified', 'isFaded', 'matchScore',
+    // KARAR-54 (54.1 A): archetype = arketip KODU (M1-M4), Big Five kapalıyken null; ham puan değil.
+    'about', 'archetype', 'compatibilityReason', 'isBookable', 'isCertified', 'isFaded', 'matchScore',
     'mentorAvatarUrl', 'mentorId', 'mentorName', 'sectorTags', 'skills',
   ];
 

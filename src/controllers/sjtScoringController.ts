@@ -9,7 +9,6 @@ import { scoreSjtAnswers, type SjtAnswer } from '../services/sjt-scorer.js';
 import {
   evaluateCertification,
   getCertificationQuestions,
-  revealOption,
   setCertificationTopic,
   getTopicsOverview,
   CertTopicError,
@@ -172,11 +171,6 @@ const CertifySchema = z.object({
   })).min(1),
 });
 
-const RevealAnswerSchema = z.object({
-  questionCode: z.string().min(1),
-  optionKey:    z.string().min(1),
-});
-
 // GET /api/scoring/certification/questions — öğrenme akışı senaryoları (cevap sızdırmaz)
 // Önceki denemede geçilemeyen konular (certWrongTopics) listenin başına alınır ve
 // tekrar denemede her konunun diğer varyantı (farklı sahne) önce gelir (certAttempts).
@@ -235,18 +229,6 @@ export async function certTopicSetHandler(req: RequestWithTenant, res: Response)
       return res.status(status).json({ error: err.code, message: err.message });
     }
     throw err;
-  }
-}
-
-// POST /api/scoring/certification/answer — seçim sonrası açıklama (öğrenme anı)
-export async function certRevealHandler(req: RequestWithTenant, res: Response) {
-  const parsed = validateRequest(RevealAnswerSchema, req.body, res);
-  if (!parsed.success) return parsed.response;
-  try {
-    const reveal = await revealOption(parsed.data.questionCode, parsed.data.optionKey);
-    return res.status(200).json(reveal);
-  } catch {
-    return res.status(404).json({ error: 'BULUNAMADI', message: 'Soru veya seçenek bulunamadı.' });
   }
 }
 

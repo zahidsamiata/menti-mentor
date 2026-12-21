@@ -1165,6 +1165,8 @@ model UserProfile {
   certifiedAt         DateTime?
   certAttempts        Int                 @default(0)
   cooldownUntil       DateTime?
+  /// @deprecated KARAR-36 (b): kullanılmıyor — canlı akış TenantMembership.qualityMultiplier'dır.
+  /// Yeni kod buraya yazmaz/okumaz. Kolon silme ayrı karar + migration (yalnız yorum, DB değişmez).
   qualityMultiplier   Float               @default(1.0)
 
   user          User    @relation(fields: [userId], references: [id], onDelete: Cascade)

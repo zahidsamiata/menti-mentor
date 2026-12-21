@@ -130,14 +130,26 @@ describe('AJ-38: yönetici KPI — başarı oranı (check-in)', () => {
     expect(res.body.stats.feedback.successRateDetail).toMatchObject({ suppressed: true, positive: 0, total: 0 });
   });
 
-  it('4 değerlendirmeden 2\'si 4-5 → %50', async () => {
+  it('6 değerlendirmeden 3\'ü 4-5 → %50', async () => {
+    await rated(5);
+    await rated(4);
+    await rated(4);
+    await rated(3);
+    await rated(2);
+    await rated(1);
+    const res = await http.get('/api/admin/kpi').set(tenantHeaders(tenantId, tokenFor(admin))).expect(200);
+    expect(res.body.stats.feedback.successRate).toBe(50);
+    expect(res.body.stats.feedback.successRateDetail).toMatchObject({ suppressed: false, positive: 3, total: 6 });
+  });
+
+  it('KARAR-132 C: 4 değerlendirmeden 2\'si olumlu → olumlu/olumsuz eşik altında, oran gizli', async () => {
     await rated(5);
     await rated(4);
     await rated(3);
     await rated(1);
     const res = await http.get('/api/admin/kpi').set(tenantHeaders(tenantId, tokenFor(admin))).expect(200);
-    expect(res.body.stats.feedback.successRate).toBe(50);
-    expect(res.body.stats.feedback.successRateDetail).toMatchObject({ suppressed: false, positive: 2, total: 4 });
+    expect(res.body.stats.feedback.successRate).toBeNull();
+    expect(res.body.stats.feedback.successRateDetail).toMatchObject({ suppressed: true });
   });
 });
 

@@ -352,14 +352,19 @@ export async function getSuperAdminDashboard(_req: Request, res: Response) {
     totalActiveUsers,
     totalMentors,
     totalMentis,
+    totalMentorMemberships,
+    totalMentiMemberships,
     completedMeetingAgg,
     tenantList,
   ] = await Promise.all([
     prisma.tenant.count(),
     prisma.tenant.count({ where: { isActive: true } }),
     prisma.user.count({ where: { isActive: true } }),
-    prisma.user.count({ where: { role: 'MENTOR', isActive: true } }),
-    prisma.user.count({ where: { role: 'MENTI',  isActive: true } }),
+    // KARAR-124 C: "kişi" (tekil, en az bir kurumda aktif üyelik) + "üyelik" (kurum-rol çifti).
+    prisma.user.count({ where: { isActive: true, memberships: { some: { role: 'MENTOR', isActive: true } } } }),
+    prisma.user.count({ where: { isActive: true, memberships: { some: { role: 'MENTI',  isActive: true } } } }),
+    prisma.tenantMembership.count({ where: { role: 'MENTOR', isActive: true, user: { isActive: true } } }),
+    prisma.tenantMembership.count({ where: { role: 'MENTI',  isActive: true, user: { isActive: true } } }),
     // Teyitli yapılmış görüşmelerin toplam dakikası (PO 2026-12-21: teyitsiz COMPLETED sayılmaz)
     prisma.meeting.aggregate({
       _sum: { durationMin: true },
@@ -391,6 +396,8 @@ export async function getSuperAdminDashboard(_req: Request, res: Response) {
       totalActiveUsers,
       totalMentors,
       totalMentis,
+      totalMentorMemberships,
+      totalMentiMemberships,
       totalMentoringHours,
       totalMentoringMinutes,
     },

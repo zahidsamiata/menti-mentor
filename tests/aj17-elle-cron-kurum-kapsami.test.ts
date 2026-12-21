@@ -1,4 +1,9 @@
 /**
+ * ⚠️ GÜNCELLEME (2026-12-21, KARAR-79 A): elle tetikleme kurum yöneticisinden ALINDI; uçlar artık
+ * `POST /api/platform/cron/run-purge | run-tuning` (yalnız platform yöneticisi, gövdede isteğe bağlı
+ * `tenantId`). Aşağıdaki kurum-kapsamı testleri aynı servis yolunu platform ucundan doğrular;
+ * eski `/api/admin/cron/*` yolu 404 döner.
+ *
  * AJ-17 — POST /api/admin/cron/run-purge ve /run-tuning yalnız KENDİ kurumunu
  * etkilemeli (yetki zaten T+ADMIN ile doğruydu; kapsam KURUM'a daraltıldı).
  *
@@ -20,7 +25,8 @@
  * çağrıldığı (yalnız kendi kurumu, başka kurum ASLA).
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { agent, loginAs, tenantHeaders, type TestAgent } from './helpers/request.js';
+import supertest from 'supertest';
+import { agent, createTestApp, loginAs, tenantHeaders, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant, createAdminUser, createMentor, createMenti } from './helpers/factories.js';
 import type { Tenant } from '@prisma/client';
@@ -45,6 +51,18 @@ const fakeTuningResult = (tenantId: string) => ({
 });
 
 type SeededAdmin = Awaited<ReturnType<typeof createAdminUser>>;
+
+async function platformAgent() {
+  const plat = supertest.agent(createTestApp());
+  await plat
+    .post('/api/platform/auth')
+    .send({
+      email: process.env['PLATFORM_ADMIN_EMAIL'] ?? 'admin@platform.local',
+      password: process.env['PLATFORM_ADMIN_KEY'] ?? 'test-platform-key',
+    })
+    .expect(200);
+  return plat;
+}
 
 // ─── run-purge: kurum sahipliği FeedbackLog üzerinden kanıtlanır ────────────────────
 describe('AJ-17: POST /api/admin/cron/run-purge — kurum kapsamı', () => {
@@ -81,12 +99,19 @@ describe('AJ-17: POST /api/admin/cron/run-purge — kurum kapsamı', () => {
     feedbackLogBId = logB.id;
   });
 
-  it('B kurumunun yöneticisi tetikler → A kurumunun süresi dolmuş kaydı SİLİNMEZ, B\'ninki silinir', async () => {
+  it('KARAR-79 A: kurum yöneticisinin eski ucu kapalı → 404, hiçbir kayıt silinmez', async () => {
     const { accessToken } = await loginAs(http, adminB.email, adminB.rawPassword);
-    const res = await http
-      .post('/api/admin/cron/run-purge')
-      .set(tenantHeaders(tenantB.id, accessToken))
-      .expect(200);
+    await http.post('/api/admin/cron/run-purge').set(tenantHeaders(tenantB.id, accessToken)).expect(404);
+    expect(await testPrisma.feedbackLog.findUnique({ where: { id: feedbackLogBId } })).not.toBeNull();
+  });
+
+  it('KARAR-79 A: platform ucu oturumsuz → 401', async () => {
+    await supertest(createTestApp()).post('/api/platform/cron/run-purge').send({ tenantId: tenantB.id }).expect(401);
+  });
+
+  it('platform yöneticisi B kurumu için tetikler → A kurumunun süresi dolmuş kaydı SİLİNMEZ, B\'ninki silinir', async () => {
+    const plat = await platformAgent();
+    const res = await plat.post('/api/platform/cron/run-purge').send({ tenantId: tenantB.id }).expect(200);
 
     expect(res.body.result.feedbackLogsDeleted).toBe(1);
     // SystemLog kurum-kapsamlı çağrıda ATLANIR (platform-geneli tablo, tenantId kolonu yok).
@@ -118,12 +143,21 @@ describe('AJ-17: POST /api/admin/cron/run-tuning — kurum kapsamı', () => {
     adminB = await createAdminUser(tenantB.id);
   });
 
-  it('B kurumunun yöneticisi tetikler → yalnız B işlenir, A\'nın tenantId\'siyle HİÇ çağrılmaz', async () => {
+  it('KARAR-79 A: kurum yöneticisinin eski ucu kapalı → 404', async () => {
     const { accessToken } = await loginAs(http, adminB.email, adminB.rawPassword);
-    const res = await http
-      .post('/api/admin/cron/run-tuning')
-      .set(tenantHeaders(tenantB.id, accessToken))
-      .expect(200);
+    await http.post('/api/admin/cron/run-tuning').set(tenantHeaders(tenantB.id, accessToken)).expect(404);
+    expect(mocks.tuneScoringWeights).not.toHaveBeenCalled();
+  });
+
+  it('platform yöneticisi bilinmeyen kurum verirse → 404', async () => {
+    const plat = await platformAgent();
+    await plat.post('/api/platform/cron/run-tuning').send({ tenantId: 'yok-boyle-kurum' }).expect(404);
+    expect(mocks.tuneScoringWeights).not.toHaveBeenCalled();
+  });
+
+  it('platform yöneticisi B kurumu için tetikler → yalnız B işlenir, A\'nın tenantId\'siyle HİÇ çağrılmaz', async () => {
+    const plat = await platformAgent();
+    const res = await plat.post('/api/platform/cron/run-tuning').send({ tenantId: tenantB.id }).expect(200);
 
     expect(mocks.tuneScoringWeights).toHaveBeenCalledTimes(1);
     expect(mocks.tuneScoringWeights).toHaveBeenCalledWith(tenantB.id);

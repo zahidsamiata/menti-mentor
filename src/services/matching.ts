@@ -2,6 +2,7 @@ import type { DiscType } from '@prisma/client';
 import { prisma } from '../db.js';
 import { computeTotalScore, computeMentorQualityMultiplier, parseDiscVector, type ScoreBreakdown } from './scoring.js';
 import { parseBigFiveProfile } from './bigFiveProfileService.js';
+import { classifyArchetype } from './archetypeClassifier.js';
 import { config } from '../config.js';
 import { getAlgorithmWeights } from './algorithmTuner.js';
 import { computeProfileCompleteness } from './profile-completeness.service.js';
@@ -306,6 +307,12 @@ export async function rankMentisForMentor(args: {
  * BF-3: Big Five profilini YALNIZ bayrak açıkken okur. Bayrak kapalı → her zaman null → kişilik
  * payı eski DISC formülüyle hesaplanır (davranış birebir aynı). Bozuk Json → null (DISC'e düşer).
  */
+/** KARAR-54 (54.1 A): mentörün arketip kodu — Big Five kapalıysa ya da profil yoksa null. */
+function mentorArchetypeCode(rawBigFive: unknown): string | null {
+  const profile = readBigFive(rawBigFive);
+  return profile ? classifyArchetype(profile, 'MENTOR').primary : null;
+}
+
 function readBigFive(raw: unknown) {
   return config.features.bigFiveTestEnabled ? parseBigFiveProfile(raw) : null;
 }
@@ -436,6 +443,10 @@ export type RankedMentor = {
   // görüşmeli"). Yalnız AYNI kurumdaki mentör için dolar (paylaşımlı havuzda null) — aynı alanlar
   // kurum içi akrana GET /api/users/:id (USER_PUBLIC_SELECT) ile zaten açık. mentiNeeds DEĞİL.
   about: MentorAbout | null;
+  // KARAR-54 (54.1 A): mentörün arketip KODU (M1-M4) — kartta ad + rozet olarak gösterilir. Yalnız
+  // Big Five açıkken ve mentörün çekirdek profili varken dolar; ham OCEAN puanı DÖNMEZ (KARAR-60 A).
+  // Big Five kapalıyken (DISC) null — "menti mentörün DISC tipini görmez" kuralı orada aynen geçerli.
+  archetype: string | null;
 };
 
 export type MentorAbout = {
@@ -506,6 +517,23 @@ export function matchesSector(sectorTags: ReadonlyArray<string>, sector: string 
   const wanted = sector ? normalizeSectorTag(sector) : '';
   if (!wanted) return true;
   return sectorTags.some((t) => normalizeSectorTag(t) === wanted);
+}
+
+/**
+ * KARAR-104 A: verilen mentörlerden en az biri randevuya açık mı? Açık = görünürlük açık VE en az bir
+ * aktif müsaitlik bloğu var (aşağıdaki isBookable ile aynı tanım). Tek sorgu, N+1 yok.
+ */
+async function anyBookableMentor(
+  mentors: ReadonlyArray<{ id: string; mentorVisibilityEnabled: boolean }>,
+  eligibleTenantIds: string[],
+): Promise<boolean> {
+  const visibleIds = mentors.filter((m) => m.mentorVisibilityEnabled).map((m) => m.id);
+  if (visibleIds.length === 0) return false;
+  const block = await prisma.availabilityBlock.findFirst({
+    where: { userId: { in: visibleIds }, tenantId: { in: eligibleTenantIds }, isActive: true },
+    select: { id: true },
+  });
+  return block !== null;
 }
 
 export async function rankMentorsForMenti(args: {
@@ -645,8 +673,14 @@ export async function rankMentorsForMenti(args: {
   // durumuna (PS-10 boş-liste mesajı) yalnız GERÇEKTEN mentör yokken düşer, baraj yüzünden değil.
   // PILOT-D: kaçış "hiç geçen yok" yerine "MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD'dan az geçen var"
   // durumunda tetiklenir. `scored` skora göre sıralı olduğundan geçenler zaten önde kalır.
-  const withinThreshold =
-    aboveThreshold.length >= MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD ? aboveThreshold : scored;
+  // KARAR-104 A: barajı geçen mentörlerin HİÇBİRİ randevuya açık değilse (görünürlük kapalı ya da
+  // aktif müsaitlik bloğu yok) baraj altındakiler de gösterilir — menti "kimse yok" sanıp bırakmasın.
+  // Soluk kartlar yine soluk kalır; geçenler skor sırasıyla önde durur.
+  const thresholdApplies =
+    aboveThreshold.length >= MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD &&
+    aboveThreshold.length < scored.length &&
+    (await anyBookableMentor(aboveThreshold.map((s) => s.mentor), eligibleTenantIds));
+  const withinThreshold = thresholdApplies ? aboveThreshold : scored;
 
   // SEKTÖR filtresi eşik/kaçış hesabından SONRA uygulanır: filtreli liste, filtresiz listenin
   // birebir alt kümesidir (aynı skor, aynı sıra, aynı baraj). Önce uygulansaydı deadlock kaçışı
@@ -721,6 +755,7 @@ export async function rankMentorsForMenti(args: {
       isFaded,
       isCertified:     m.memberships.length > 0,
       about:           aboutById.get(m.id) ?? null,
+      archetype:       mentorArchetypeCode(m.bigFiveProfile),
     };
   });
 

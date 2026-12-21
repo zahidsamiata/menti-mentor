@@ -6,7 +6,8 @@
  * Bu yüzden:
  *   · Bu servisten kişi düzeyinde satır, ad, kimlik HİÇ dönmez; yalnız seçenek başına sayı/yüzde.
  *   · k-anonimlik (`applyKAnonymity`, eşik K_ANONYMITY_THRESHOLD): eşik altındaki seçenek hücresi
- *     gizlenir (sayı 0, yüzde null). Cevaplayan sayısı (payda) eşik altındaysa dağılımın TAMAMI
+ *     gizlenir (sayı 0, yüzde null). KARAR-132 C: "cevaplayan − hücre" de eşik altındaysa gizlenir
+ *     (`isCellSuppressed`) — homojen küçük grupta kişi bazlı çıkarım kapanır. Cevaplayan sayısı (payda) eşik altındaysa dağılımın TAMAMI
  *     gizlenir — üç kişiden az cevapta hiçbir oran gösterilmez.
  *   · Kurum sınırı üyelikten (`TenantMembership`, kurum-içi rol MENTI) — `User.role`/`User.tenantId`
  *     değil (CLAUDE.md "Veri Modeli"): başka kurumda menti olan kişi bu kurumun dağılımına girmez,
@@ -20,7 +21,7 @@
 
 import { MentiNeed } from '@prisma/client';
 import { prisma } from '../db.js';
-import { applyKAnonymity, K_ANONYMITY_THRESHOLD } from './mask.js';
+import { applyKAnonymity, isCellSuppressed, K_ANONYMITY_THRESHOLD } from './mask.js';
 
 /** Tek seçeneğin toplu sayımı. `suppressed` iken sayı 0'a indirgenir, yüzde verilmez. */
 export interface MentiNeedCell {
@@ -61,12 +62,13 @@ export function buildMentiNeedsDistribution(
 
   const options = MENTI_NEED_ORDER.map((need): MentiNeedCell => {
     const raw = respondents.filter((set) => set.has(need)).length;
-    const cell = applyKAnonymity(raw);
+    // KARAR-132 C: işaretlemeyenler de eşik altındaysa (ör. 3 kişiden 3'ü) hücre gizlenir.
+    const suppressed = isCellSuppressed(raw, respondents.length);
     return {
       need,
-      count: cell.count,
-      percent: cell.suppressed ? null : Math.round((raw * 100) / respondents.length),
-      suppressed: cell.suppressed,
+      count: suppressed ? 0 : raw,
+      percent: suppressed ? null : Math.round((raw * 100) / respondents.length),
+      suppressed,
     };
   });
 

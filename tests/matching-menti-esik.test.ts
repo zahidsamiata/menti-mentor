@@ -42,6 +42,10 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
     // PILOT-D: baraj yalnız en az MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD (5) mentör geçerse uygulanır —
     // dışlama senaryosu için 4 ek "yüksek" aday (toplam 5 geçen).
     for (let i = 0; i < 4; i++) await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] });
+    // KARAR-104 A: baraj ancak geçenlerden en az biri randevuya açıksa uygulanır — "yuksek"e müsaitlik.
+    await testPrisma.availabilityBlock.create({
+      data: { tenantId: tenant.id, userId: yuksek.id, isActive: true, timezone: 'UTC', weekday: 'MON', startTime: '08:00', endTime: '12:00' },
+    });
     return { menti, dusuk, yuksek };
   }
 
@@ -56,6 +60,16 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
       .expect(200);
     return (res.body as { items: MentorMatchItem[] }).items;
   }
+
+  it('KARAR-104 A: barajı geçenlerin hiçbiri randevuya açık değilse baraj altındaki mentör de görünür', async () => {
+    await setThreshold(tenant, 60);
+    const { menti, dusuk, yuksek } = await seedMentiAndCandidates();
+    await testPrisma.availabilityBlock.deleteMany({ where: { userId: yuksek.id } });
+
+    const ids = (await mentorMatchesOf(menti)).map((i) => i.mentorId);
+    expect(ids).toContain(dusuk.id);
+    expect(ids.at(-1)).toBe(dusuk.id);
+  });
 
   it('eşik altındaki mentör menti listesinde yok (eşik 60 → skoru 54 olan yok, 64 olan var)', async () => {
     await setThreshold(tenant, 60);
