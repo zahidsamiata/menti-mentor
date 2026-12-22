@@ -31,7 +31,7 @@ import { maskEmail } from '../services/mask.js';
 import { takePersonalInvitationQuota } from '../middleware/rateLimiter.js';
 import { setRefreshCookie, refreshTokenExpiresAt } from '../utils/authCookies.js';
 import { releasedTenantSlug } from '../utils/tenantSlug.js';
-import { REAPPLICANT_SELECT, canReapplyForTenant, reopenRejectedTenant } from '../services/rejectedTenantReapply.js';
+import { REAPPLICANT_SELECT, buildResubmissionNote, canReapplyForTenant, reopenRejectedTenant } from '../services/rejectedTenantReapply.js';
 
 const BCRYPT_ROUNDS = 12;
 
@@ -490,7 +490,7 @@ export async function resubmitTenantApplication(req: Request, res: Response) {
 
   const tenant = await prisma.tenant.findUnique({
     where:  { id: payload.tenantId },
-    select: { id: true, verificationStatus: true },
+    select: { id: true, verificationStatus: true, verificationNote: true },
   });
   if (!tenant) {
     return res.status(404).json({ error: 'TENANT_BULUNAMADI', message: 'Kurum bulunamadı.' });
@@ -506,7 +506,7 @@ export async function resubmitTenantApplication(req: Request, res: Response) {
 
   const { institutionRole, verificationNote } = parsed.data;
   // Kanıtı kayıt akışıyla AYNI biçimde sakla (JSON: görev + ispat).
-  const combinedNote = JSON.stringify({ institutionRole, proof: verificationNote });
+  const combinedNote = buildResubmissionNote({ institutionRole, proof: verificationNote }, tenant.verificationNote);
 
   await prisma.tenant.update({
     where: { id: tenant.id },

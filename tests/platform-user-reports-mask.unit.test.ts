@@ -138,9 +138,11 @@ describe('B-08: toPendingReviewRow / parseVerificationNote — inceleme listesi'
 
   it('NEGATİF: http(s) dışı kanıt link olmaz; düz metin eski kayıt olduğu gibi kanıt sayılır', () => {
     expect(parseVerificationNote(JSON.stringify({ institutionRole: 'Başkan', proof: 'javascript:alert(1)' })))
-      .toEqual({ institutionRole: 'Başkan', proof: 'javascript:alert(1)', proofUrl: null });
-    expect(parseVerificationNote('Dernek tüzüğü ekte')).toEqual({ institutionRole: null, proof: 'Dernek tüzüğü ekte', proofUrl: null });
-    expect(parseVerificationNote(null)).toEqual({ institutionRole: null, proof: null, proofUrl: null });
+      .toEqual({ institutionRole: 'Başkan', proof: 'javascript:alert(1)', proofUrl: null, reapplied: false, previousRejectionNote: null });
+    expect(parseVerificationNote('Dernek tüzüğü ekte')).toEqual({ institutionRole: null, proof: 'Dernek tüzüğü ekte', proofUrl: null, reapplied: false, previousRejectionNote: null });
+    expect(parseVerificationNote(null)).toEqual({ institutionRole: null, proof: null, proofUrl: null, reapplied: false, previousRejectionNote: null });
+    expect(parseVerificationNote(JSON.stringify({ proof: 'x', reapplied: true, previousRejectionNote: 'Kanıt yetersiz' })))
+      .toMatchObject({ proof: 'x', reapplied: true, previousRejectionNote: 'Kanıt yetersiz' });
     expect(parseVerificationNote(JSON.stringify({ institutionRole: 'Başkan' })).proof).toBeNull();
   });
 });

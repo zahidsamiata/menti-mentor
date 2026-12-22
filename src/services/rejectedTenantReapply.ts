@@ -35,23 +35,44 @@ export function canReapplyForTenant(user: RegisteredUser): user is RegisteredUse
     && !!user.password;
 }
 
+/** Eski `verificationNote`'taki ret geçmişi. Düz metin = ret nedeni; JSON = eski başvuru kanıtı. Saf fonksiyon. */
+function readRejectionNote(oldNote: string | null): string | undefined {
+  if (!oldNote) return undefined;
+  try {
+    const old: unknown = JSON.parse(oldNote);
+    if (old && typeof old === 'object') {
+      const previous = (old as Record<string, unknown>)['previousRejectionNote'];
+      return typeof previous === 'string' ? previous : undefined;
+    }
+  } catch {
+    // düz metin
+  }
+  return oldNote;
+}
+
 /**
- * Yeni başvuru kanıtı. Ret nedeni aynı alanda tutulduğu için üzerine yazılırken kaybolmasın diye
- * `previousRejectionNote` olarak taşınır. Saf fonksiyon.
+ * Yeniden başvurunun kanıtı. Ret nedeni aynı alanda tutulduğu için üzerine yazılırken kaybolmasın
+ * diye taşınır; `reapplied`, nedensiz retten sonra da yeniden başvuruyu belli eder. Saf fonksiyon.
  */
 export function buildReapplicationNote(
   application: { institutionRole?: string; proof?: string },
   oldNote: string | null,
 ): string {
-  let previousRejectionNote = oldNote ?? undefined;
+  return JSON.stringify({ ...application, reapplied: true, previousRejectionNote: readRejectionNote(oldNote) });
+}
+
+/** Düzeltme sonrası tekrar gönderimin kanıtı: yeniden başvuruysa işareti ve ret nedenini korur. Saf fonksiyon. */
+export function buildResubmissionNote(
+  application: { institutionRole?: string; proof?: string },
+  oldNote: string | null,
+): string {
+  let reapplied = false;
   try {
-    const old: unknown = oldNote ? JSON.parse(oldNote) : null;
-    // JSON ise ret nedeni değil eski başvuru kanıtıdır (nedensiz ret) → taşınmaz.
-    if (old && typeof old === 'object') previousRejectionNote = undefined;
+    reapplied = (JSON.parse(oldNote ?? 'null') as { reapplied?: unknown } | null)?.reapplied === true;
   } catch {
-    // düz metin = platform yöneticisinin yazdığı ret nedeni
+    // düz metin eski kanıt → yeniden başvuru değil
   }
-  return JSON.stringify({ ...application, previousRejectionNote });
+  return reapplied ? buildReapplicationNote(application, oldNote) : JSON.stringify(application);
 }
 
 export interface ReapplicationInput {

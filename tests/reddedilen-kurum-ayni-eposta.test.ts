@@ -9,7 +9,7 @@ import { agent, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant, createAdminUser, createUser } from './helpers/factories.js';
 import { resetRateLimiters } from '../src/middleware/rateLimiter.js';
-import { buildReapplicationNote } from '../src/services/rejectedTenantReapply.js';
+import { buildReapplicationNote, buildResubmissionNote } from '../src/services/rejectedTenantReapply.js';
 
 const mocks = vi.hoisted(() => ({ already: vi.fn(), help: vi.fn() }));
 
@@ -56,7 +56,7 @@ describe('Reddedilen kurum — aynı e-postayla yeniden başvuru', () => {
     const row = await tenantRow();
     expect(row).toMatchObject({ verificationStatus: 'PENDING_REVIEW', isSharedPoolActive: false, verifiedAt: null });
     expect(JSON.parse(row.verificationNote!)).toEqual({
-      institutionRole: 'Koordinatör', proof: 'https://ornek.org/ekip', previousRejectionNote: 'Kanıt yetersiz',
+      institutionRole: 'Koordinatör', proof: 'https://ornek.org/ekip', reapplied: true, previousRejectionNote: 'Kanıt yetersiz',
     });
     expect(mocks.already).not.toHaveBeenCalled();
     expect(mocks.help).not.toHaveBeenCalled();
@@ -136,8 +136,16 @@ describe('Reddedilen kurum — aynı e-postayla yeniden başvuru', () => {
     expect((await tenantRow()).verificationStatus).toBe('REJECTED');
   });
 
+  it('düzeltme sonrası gönderim yeniden başvuru işaretini ve ret nedenini korur', () => {
+    const reapplication = buildReapplicationNote({ proof: 'x' }, 'Kanıt yetersiz');
+    expect(JSON.parse(buildResubmissionNote({ proof: 'y' }, reapplication)))
+      .toEqual({ proof: 'y', reapplied: true, previousRejectionNote: 'Kanıt yetersiz' });
+    expect(JSON.parse(buildResubmissionNote({ proof: 'y' }, '{"proof":"x"}'))).toEqual({ proof: 'y' });
+    expect(JSON.parse(buildResubmissionNote({ proof: 'y' }, 'düz metin'))).toEqual({ proof: 'y' });
+  });
+
   it('eski not JSON kanıtsa ret nedeni sayılmaz', () => {
-    expect(JSON.parse(buildReapplicationNote({ proof: 'x' }, '{"proof":"eski"}'))).toEqual({ proof: 'x' });
-    expect(JSON.parse(buildReapplicationNote({}, null))).toEqual({});
+    expect(JSON.parse(buildReapplicationNote({ proof: 'x' }, '{"proof":"eski"}'))).toEqual({ proof: 'x', reapplied: true });
+    expect(JSON.parse(buildReapplicationNote({}, null))).toEqual({ reapplied: true });
   });
 });
