@@ -63,6 +63,18 @@ describe('BF-3: /api/personality uçları', () => {
     expect(res.status).toBe(401);
   });
 
+  it('onay bekleyen kişi 5 çekirdek senaryoyu çözer; karşı taraf rehberi kapalı kalır', async () => {
+    const pending = await createMenti(tenantId, { approvalStatus: 'PENDING' });
+    const h = tenantHeaders(tenantId, tokenFor(pending));
+    let status = (await http.get('/api/personality/status').set(h).expect(200)).body;
+    for (let i = 0; i < BIG_FIVE_CORE.length; i++) {
+      const [most, least] = status.next.options;
+      status = (await answer(pending, { scenarioCode: status.next.code, mostKey: most.key, leastKey: least.key }).expect(201)).body;
+    }
+    expect(status.progress.coreComplete).toBe(true);
+    expect((await http.get('/api/personality/approach-guides').set(h)).status).toBe(403);
+  });
+
   it('bayrak kapalı → status {enabled:false}, cevap 404, DB\'ye yazım yok', async () => {
     setFlag(false);
     const s = await http.get('/api/personality/status').set(tenantHeaders(tenantId, tokenFor(menti)));
