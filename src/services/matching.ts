@@ -543,6 +543,8 @@ export async function rankMentorsForMenti(args: {
   offset?: number;
   /** SEKTÖR filtresi — verilirse yalnız bu sektör etiketini taşıyan mentörler döner. */
   sector?: string;
+  /** I-11: yalnız bu mentör — listenin kuralları (kurum, onay, engel, baraj) aynen uygulanır. */
+  mentorId?: string;
 }): Promise<RankedMentorPage> {
   // limit verilmezse eski üst sınır (500) korunur — ağır zenginleştirme sınırsız büyümesin.
   const limit = args.limit || MATCH_CANDIDATE_PAGE_SIZE;
@@ -685,9 +687,10 @@ export async function rankMentorsForMenti(args: {
   // SEKTÖR filtresi eşik/kaçış hesabından SONRA uygulanır: filtreli liste, filtresiz listenin
   // birebir alt kümesidir (aynı skor, aynı sıra, aynı baraj). Önce uygulansaydı deadlock kaçışı
   // sektör içinde tetiklenip filtresiz listede görünmeyen eşik-altı mentörleri gösterebilirdi.
-  const visible = sector
-    ? withinThreshold.filter((s) => matchesSector(s.mentor.sectorTags, sector))
-    : withinThreshold;
+  // Tek mentör süzgeci (I-11 ayrıntı sayfası) aynı gerekçeyle burada durur.
+  const visible = withinThreshold.filter((s) =>
+    (!sector || matchesSector(s.mentor.sectorTags, sector)) &&
+    (!args.mentorId || s.mentor.id === args.mentorId));
 
   // AJ-90: yalnız istenen sayfa zenginleştirilir (müsaitlik/profil sorguları sayfa boyu kadar).
   const top = visible.slice(offset, offset + limit);

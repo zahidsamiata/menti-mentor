@@ -3,7 +3,7 @@ import { requireTenant } from '../middleware/tenant.js';
 import { requireAuth, requireRole, requireSelfOrAdmin } from '../middleware/authorize.js';
 import { createUser, listUsers, getUser, updateUser, patchSelfProfile, countApprovedMentors, updateMyProfile } from '../controllers/userController.js';
 import { submitTemperamentTest } from '../controllers/temperamentController.js';
-import { getRankedMentisForMentor, getRankedMentorsForMenti, setVisibilityOptIn } from '../controllers/matchingController.js';
+import { getRankedMentisForMentor, getRankedMentorsForMenti, getMentorMatchDetailForMenti, setVisibilityOptIn } from '../controllers/matchingController.js';
 import { createMatchRequest, listRequests, getRequest } from '../controllers/requestController.js';
 import { getUserClubs } from '../controllers/clubController.js';
 import { anonymizeUserHandler, hardDeleteUserHandler, exportUserDataHandler, exportMyDataHandler, deleteMyAccountHandler } from '../controllers/gdprController.js';
@@ -83,6 +83,15 @@ router.get(
   requireRole('ADMIN', 'MENTI'),
   requireSelfOrAdmin('mentiId'),
   getRankedMentorsForMenti as unknown as RequestHandler,
+);
+
+// GET /mentis/:mentiId/mentor-matches/:mentorId → listedeki tek mentörün ayrıntısı (I-11).
+// Kapılar yukarıdaki listeyle aynı; yanıtta mentörün yalnız mentiyle ÖRTÜŞEN cevapları var.
+router.get(
+  '/mentis/:mentiId/mentor-matches/:mentorId',
+  requireRole('ADMIN', 'MENTI'),
+  requireSelfOrAdmin('mentiId'),
+  getMentorMatchDetailForMenti as unknown as RequestHandler,
 );
 
 // POST /mentors/:mentorId/visibility-optin → ADMIN veya MENTOR
