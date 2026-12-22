@@ -25,7 +25,7 @@ async function approvalStatusOf(email: string): Promise<string | undefined> {
 
 /** Geçerli davet token'ı üret (createInvitation ile BİREBİR aynı imza: type='invitation'). */
 function signInvite(tenantId: string, role: 'MENTOR' | 'MENTI'): string {
-  return jwt.sign({ tenantId, role, type: 'invitation' }, config.jwt.secret, { expiresIn: '30d' });
+  return jwt.sign({ tenantId, role, type: 'invitation', typ: 'invitation' }, config.jwt.secret, { expiresIn: '30d' });
 }
 
 describe('Auth: Register', () => {

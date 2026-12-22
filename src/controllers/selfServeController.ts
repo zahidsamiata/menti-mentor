@@ -29,6 +29,7 @@ import { sendAlreadyRegisteredEmail, sendPersonalInvitationEmail } from '../serv
 import { maskEmail } from '../services/mask.js';
 import { takePersonalInvitationQuota } from '../middleware/rateLimiter.js';
 import { setRefreshCookie, refreshTokenExpiresAt } from '../utils/authCookies.js';
+import { releasedTenantSlug } from '../utils/tenantSlug.js';
 
 const BCRYPT_ROUNDS = 12;
 
@@ -194,10 +195,12 @@ export async function checkSlugAvailability(req: Request, res: Response) {
 
   const exists = await prisma.tenant.findUnique({
     where:  { slug: parsed.data.slug },
-    select: { id: true },
+    select: { verificationStatus: true },
   });
 
-  return res.json({ available: !exists, slug: parsed.data.slug });
+  // KR-20: reddedilen kurumun adresi yeniden alınabilir — selfServeRegister ile AYNI kural.
+  const available = !exists || exists.verificationStatus === 'REJECTED';
+  return res.json({ available, slug: parsed.data.slug });
 }
 
 // ─── POST /api/tenants/self-serve/register ────────────────────────────────────
@@ -277,6 +280,16 @@ export async function selfServeRegister(req: Request, res: Response) {
 
   // Atomic transaction: tenant + admin kullanıcı + üyelik
   const { tenant, user } = await prisma.$transaction(async (tx) => {
+    // KR-20: adres reddedilmiş bir kurumdaysa önce serbest bırakılır; `slug` tekil olduğundan
+    // aksi hâlde aşağıdaki create hata verirdi (500). Durum koşulu tx içinde yeniden denetlenir:
+    // kurum bu arada onaylandıysa adresi elinden alınmaz.
+    if (slugExists) {
+      await tx.tenant.updateMany({
+        where: { id: slugExists.id, slug, verificationStatus: 'REJECTED' },
+        data:  { slug: releasedTenantSlug(slug) },
+      });
+    }
+
     const tenant = await tx.tenant.create({
       data: {
         name:               tenantName,
@@ -326,6 +339,8 @@ export async function selfServeRegister(req: Request, res: Response) {
 
     return { tenant, user };
   });
+
+  if (slugExists) invalidateTenant(slugExists.id); // adres değişti; önbellekteki kopya eskidi
 
   // AJ-31: önce oturum kaydı, sonra id'sini `sid` olarak taşıyan anahtar (bkz. jwtAuth.ts).
   const rawRefresh = generateRefreshToken();
@@ -554,7 +569,7 @@ interface InvitationTokenClaims {
   tenantId:        string;
   role:            'MENTOR' | 'MENTI';
   type:            'invitation';
-  typ?:            'invitation'; // AJ-87 — eski davetlerde yok
+  typ:             'invitation'; // AJ-87
   invitedByName?:  string;
   invitedByTitle?: string;
   lid?:            string; // U-12B — InvitationLink.id
@@ -569,7 +584,7 @@ function signInvitationToken(
   invitedByName?: string,
   invitedByTitle?: string,
 ): string {
-  // AJ-87: `typ` ortak tür alanı (erişim/state anahtarlarıyla aynı desen); `type` eski davetlerle uyum için kalır.
+  // AJ-87: `typ` ortak tür alanı (erişim/state anahtarlarıyla aynı desen); `type` davet doğrulamasının ilk koşuludur.
   const payload: Omit<InvitationTokenClaims, 'iat' | 'exp'> = { tenantId, role, type: 'invitation', typ: TOKEN_TYPES.INVITATION, lid: linkId };
   if (invitedByName) payload.invitedByName = invitedByName;
   if (invitedByTitle) payload.invitedByTitle = invitedByTitle;
@@ -580,10 +595,8 @@ function verifyInvitationToken(token: string): InvitationTokenClaims | null {
   try {
     const decoded = jwt.verify(token, config.jwt.secret) as InvitationTokenClaims;
     // type guard: normal auth token'larının bu endpoint'e geçmesini engelle.
-    // AJ-87: `typ` varsa davet olmalı; yoksa (eski davet) `type` yeter —
-    // erişim/state anahtarları `type:'invitation'` taşımadığı için tür-siz eski davet ayrışır.
-    const typOk = decoded.typ === undefined || decoded.typ === TOKEN_TYPES.INVITATION;
-    if (decoded.type !== 'invitation' || !typOk) return null;
+    // AJ-98: tür-siz eski davetlerin 7 günlük ömrü doldu; `typ` artık zorunlu.
+    if (decoded.type !== 'invitation' || decoded.typ !== TOKEN_TYPES.INVITATION) return null;
     // U-12: 30 günlük `exp` taşıyan eski bağlantılar da 7. günde kapanır (services/invitationToken.ts).
     return isInvitationTooOld(decoded.iat) ? null : decoded;
   } catch {

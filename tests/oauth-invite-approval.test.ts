@@ -12,7 +12,7 @@ import { createTenant } from './helpers/factories.js';
 import type { Tenant } from '@prisma/client';
 
 function inviteFor(tenantId: string, role: 'MENTOR' | 'MENTI'): string {
-  return jwt.sign({ tenantId, role, type: 'invitation' }, process.env['JWT_SECRET'] as string, { expiresIn: '1h' });
+  return jwt.sign({ tenantId, role, type: 'invitation', typ: 'invitation' }, process.env['JWT_SECRET'] as string, { expiresIn: '1h' });
 }
 
 async function approvalOf(email: string) {

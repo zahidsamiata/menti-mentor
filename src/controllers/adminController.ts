@@ -691,6 +691,9 @@ export async function approveUser(req: RequestWithTenant, res: Response) {
     // İş 2: onaylayan yönetici + zaman kaydı. Onay = temiz sayfa → eski red izi/gerekçesi temizlenir.
     data: {
       approvalStatus: 'APPROVED',
+      // KR-20: red hesabı pasife alır (rejectUser); onay bunu geri almazsa "onaylı" kişi giriş yapamaz.
+      // Yalnız reddedilmişte: bekleyen ama askıya alınmış üyenin askısı onayla kalkmaz.
+      ...(user.approvalStatus === 'REJECTED' && { isActive: true }),
       approvedBy: req.auth?.userId ?? null,
       approvedAt: new Date(),
       rejectedBy: null,

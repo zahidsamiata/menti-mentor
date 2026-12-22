@@ -16,7 +16,7 @@ import { handleOAuthCallback } from '../src/services/oauth/oauthService.js';
 import { isTenantVerified } from '../src/middleware/tenantSuspension.js';
 
 function inviteFor(tenantId: string, role: 'MENTOR' | 'MENTI'): string {
-  return jwt.sign({ tenantId, role, type: 'invitation' }, process.env['JWT_SECRET'] as string, { expiresIn: '1h' });
+  return jwt.sign({ tenantId, role, type: 'invitation', typ: 'invitation' }, process.env['JWT_SECRET'] as string, { expiresIn: '1h' });
 }
 
 const NOT_VERIFIED = ['PENDING_REVIEW', 'CORRECTION_REQUESTED'] as const;
