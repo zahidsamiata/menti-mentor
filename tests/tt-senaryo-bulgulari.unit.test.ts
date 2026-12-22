@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { calendarWeekBounds } from '../src/services/weekBucket.js';
-import { decideMatchStatus } from '../src/services/meetingMatch.service.js';
+import { decideMatchStatus, isMatchIdleForCompletion, MATCH_AUTO_COMPLETE_IDLE_DAYS } from '../src/services/meetingMatch.service.js';
 import { computePendingMeetingReminderStage } from '../src/services/mentorResponseReminder.js';
 
 describe('TT-08 calendarWeekBounds (Europe/Istanbul, Pazartesi–Pazar)', () => {
@@ -44,9 +44,31 @@ describe('TT-04 decideMatchStatus', () => {
     expect(decideMatchStatus('DISSOLVED', true, false)).toBeNull();
     expect(decideMatchStatus('DISSOLVED', false, true)).toBeNull();
   });
-  it('EARLY_EXIT / COMPLETED hiç değişmez', () => {
+  it('EARLY_EXIT hiç değişmez', () => {
     expect(decideMatchStatus('EARLY_EXIT', true, true)).toBeNull();
+    expect(decideMatchStatus('EARLY_EXIT', false, false)).toBeNull();
+  });
+  it('KARAR-146: COMPLETED yalnız onay yolunda ve sayılan görüşme varsa yeniden açılır', () => {
+    expect(decideMatchStatus('COMPLETED', true, true)).toBe('ACTIVE');
+    expect(decideMatchStatus('COMPLETED', true, false)).toBeNull();
     expect(decideMatchStatus('COMPLETED', false, true)).toBeNull();
+    expect(decideMatchStatus('COMPLETED', false, false)).toBeNull();
+  });
+});
+
+describe('KARAR-146 isMatchIdleForCompletion (son görüşmeden 40 gün)', () => {
+  const now = new Date('2026-12-22T12:00:00Z');
+  const ago = (d: number) => new Date(now.getTime() - d * 86_400_000);
+  it('eşik 40 gün', () => {
+    expect(MATCH_AUTO_COMPLETE_IDLE_DAYS).toBe(40);
+  });
+  it.each([
+    [39.9, false], [40.01, true], [90, true], [-3, false],
+  ])('son görüşme %s gün önce bitti → %s', (days, expected) => {
+    expect(isMatchIdleForCompletion(ago(days), now)).toBe(expected);
+  });
+  it('hiç görüşmesi yoksa dokunulmaz', () => {
+    expect(isMatchIdleForCompletion(null, now)).toBe(false);
   });
 });
 
