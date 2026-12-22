@@ -326,6 +326,10 @@ describe('İş 4: MentorshipAgreement', () => {
     mentiToken  = mentiTokens.accessToken;
     mentorId = mentor.id;
     mentiId  = menti.id;
+    // KARAR-109 A: taslak yalnız kabul edilmiş görüşmesi olan çift için hazırlanır.
+    await testPrisma.meeting.create({
+      data: { tenantId: tenant.id, mentorUserId: mentorId, mentiUserId: mentiId, status: 'COMPLETED', startsAt: new Date(Date.now() - 7200_000), endsAt: new Date(Date.now() - 3600_000) },
+    });
   });
 
   const validPayload = () => ({

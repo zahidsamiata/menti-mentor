@@ -22,11 +22,12 @@ export type NotificationKind =
   | 'auto_declined'        // menti: mentör aynı saat için başka talebi onayladı
   | 'cancelled'            // iki taraf: karşı taraf iptal etti / hesap kapandı
   | 'expired'              // menti: talep zamanında yanıtlanmadı
-  | 'checkin_due';         // iki taraf: tamamlanan görüşmeyi değerlendir
+  | 'checkin_due'          // iki taraf: tamamlanan görüşmeyi değerlendir
+  | 'agreement_draft';     // menti: mentörün anlaşma taslağı onay bekliyor (KARAR-109 A)
 
 export type NotificationItem = {
   id:         string;
-  meetingId:  string;
+  meetingId:  string | null; // anlaşma bildiriminde görüşme yok
   kind:       NotificationKind;
   title:      string;
   otherName:  string;
@@ -59,6 +60,7 @@ const TITLES: Record<NotificationKind, string> = {
   cancelled:        'Görüşme iptal edildi',
   expired:          'Talebin zamanında yanıtlanmadı',
   checkin_due:      'Görüşmeni değerlendir',
+  agreement_draft:  'Mentörün anlaşma taslağı hazırladı',
 };
 
 export function firstName(fullName: string): string {
@@ -97,8 +99,15 @@ function classifyForMentee(m: FeedMeeting): Classified | null {
   return null;
 }
 
-/** Görüşmelerden bildirim listesi: en yeni önce, pencere + üst sınır uygulanmış. */
-export function buildNotificationFeed(meetings: FeedMeeting[], userId: string, now: Date = new Date()): NotificationItem[] {
+export type FeedAgreementDraft = { id: string; createdAt: Date; mentor: { fullName: string } };
+
+/** Görüşmelerden (ve mentinin onayını bekleyen anlaşma taslaklarından) bildirim listesi: en yeni önce, pencere + üst sınır uygulanmış. */
+export function buildNotificationFeed(
+  meetings: FeedMeeting[],
+  userId: string,
+  now: Date = new Date(),
+  agreementDrafts: FeedAgreementDraft[] = [],
+): NotificationItem[] {
   const since = now.getTime() - NOTIFICATION_WINDOW_DAYS * 24 * 60 * 60 * 1000;
   const items: NotificationItem[] = [];
 
@@ -126,6 +135,14 @@ export function buildNotificationFeed(meetings: FeedMeeting[], userId: string, n
     }
     const c = isMentor ? classifyForMentor(m, now) : classifyForMentee(m);
     if (c) push(c);
+  }
+
+  for (const a of agreementDrafts) {
+    if (a.createdAt.getTime() < since) continue;
+    items.push({
+      id: `${a.id}:agreement_draft`, meetingId: null, kind: 'agreement_draft', title: TITLES.agreement_draft,
+      otherName: firstName(a.mentor.fullName), time: a.createdAt.toISOString(), href: `/menti/agreement/${a.id}`,
+    });
   }
 
   items.sort((a, b) => b.time.localeCompare(a.time));
