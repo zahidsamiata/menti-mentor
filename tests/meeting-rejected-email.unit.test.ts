@@ -20,7 +20,7 @@ vi.mock('../src/services/logger.js', () => ({
 }));
 vi.mock('../src/db.js', () => ({ prisma: {} }));
 
-import { sendMeetingRejectedEmail } from '../src/services/emailService.js';
+import { sendMeetingRejectedEmail, sendMeetingSlotTakenEmail } from '../src/services/emailService.js';
 
 describe('sendMeetingRejectedEmail', () => {
   beforeEach(() => sendMail.mockClear());
@@ -50,6 +50,23 @@ describe('sendMeetingRejectedEmail', () => {
     });
     const { html } = sendMail.mock.calls[0]![0] as { html: string };
     expect(html).toContain('Kişi &lt;b&gt;x&lt;/b&gt;');
+    expect(html).not.toContain('<b>x</b>');
+  });
+});
+
+describe('sendMeetingSlotTakenEmail', () => {
+  beforeEach(() => sendMail.mockClear());
+
+  it('nedeni "saat doldu" diye yazar; mentörün görüşme almadığını söylemez, adı kaçırır', async () => {
+    await sendMeetingSlotTakenEmail({
+      toEmail: 'kisi@gercek-alan.org',
+      mentiName: 'Kişi <b>x</b>',
+      scheduledAt: new Date('2026-09-25T10:00:00Z'),
+    });
+    const { html } = sendMail.mock.calls[0]![0] as { html: string };
+    expect(html).toContain('bu saat doldu');
+    expect(html).not.toContain('yeni görüşme alamıyor');
+    expect(html).not.toMatch(/reddedildi|reddetti|iptal/i);
     expect(html).not.toContain('<b>x</b>');
   });
 });

@@ -5,7 +5,7 @@ import { prisma } from '../db.js';
 import { isHttpUrl } from '../services/safeUrl.js';
 import { UserRole, MeetingFormat, MeetingStatus, Weekday } from '@prisma/client';
 import {
-  sendMeetingRequestEmail, sendMeetingApprovalEmail, sendMeetingRejectedEmail, sendMeetingCancelledEmail,
+  sendMeetingRequestEmail, sendMeetingApprovalEmail, sendMeetingRejectedEmail, sendMeetingSlotTakenEmail, sendMeetingCancelledEmail,
 } from '../services/emailService.js';
 import { logger } from '../services/logger.js';
 import { validateRequest, sendValidationError } from '../middleware/validate.js';
@@ -1090,11 +1090,11 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   // Ret yoluyla simetrik: yanıtı bekletmez, SMTP kapalı/başarısızsa onay yine tamamlanır.
   void notifyMeetingApproved(tenantId, userId, meeting.mentiUserId, updated.startsAt);
 
-  // COKLU: otomatik reddedilen mentilere ret yoluyla AYNI nazik bildirim + e-posta (non-fatal).
+  // COKLU: otomatik reddedilen mentilere "saat doldu" bildirimi + e-postası (non-fatal).
   if (outcome.autoDeclined.length > 0) {
-    const { notifyMeetingRequestDeclined } = await import('../services/notificationService.js');
+    const { notifyMeetingSlotTaken } = await import('../services/notificationService.js');
     for (const d of outcome.autoDeclined) {
-      void notifyMeetingRequestDeclined(d.mentiUserId, tenantId);
+      void notifyMeetingSlotTaken(d.mentiUserId, tenantId);
       void notifyAutoDeclined(tenantId, d.mentiUserId, d.startsAt);
     }
   }
@@ -1102,12 +1102,12 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   return res.json({ meeting: updated, autoDeclinedCount: outcome.autoDeclined.length });
 }
 
-/** COKLU: otomatik ret e-postası — elle retle aynı şablon; non-fatal, PII loglanmaz. */
+/** COKLU: otomatik ret e-postası — neden saatin dolması, mentörün reddi değil; non-fatal, PII loglanmaz. */
 async function notifyAutoDeclined(tenantId: string, mentiUserId: string, startsAt: Date): Promise<void> {
   try {
     const menti = await prisma.user.findFirst({ where: { id: mentiUserId, tenantId }, select: USER_CONTACT_SELECT });
     if (!menti?.email) return;
-    await sendMeetingRejectedEmail({ toEmail: menti.email, mentiName: menti.fullName, scheduledAt: startsAt });
+    await sendMeetingSlotTakenEmail({ toEmail: menti.email, mentiName: menti.fullName, scheduledAt: startsAt });
   } catch (err) {
     logger.warn('EMAIL', 'Otomatik ret bildirimi gönderilemedi', {
       message: err instanceof Error ? err.message : String(err),
