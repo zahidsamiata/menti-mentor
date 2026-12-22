@@ -22,25 +22,22 @@ import type { Tenant } from '@prisma/client';
 const HOUR = 60 * 60 * 1000;
 const DAY  = 24 * HOUR;
 
-// menti→mentör puanlı (guidance/resourceSharing/trust) tamamlanmış görüşme + feedback
-async function seedMentorFeedback(
-  tenantId: string,
-  mentorId: string,
-  mentiId: string,
-  scores: { guidanceScore?: number; resourceSharingScore?: number; trustScore?: number },
-) {
+// Tamamlanmış görüşme + mentinin görüşme değerlendirmesi (KARAR-89 C: kalite katsayısının kaynağı)
+async function seedMentorRating(tenantId: string, mentorId: string, mentiId: string, overallRating: number) {
   const meeting = await testPrisma.meeting.create({
     data: {
       tenantId, mentorUserId: mentorId, mentiUserId: mentiId,
       startsAt: new Date(Date.now() - 2 * HOUR),
       endsAt:   new Date(Date.now() - 1 * HOUR),
-      status: 'COMPLETED', hasFeedback: true,
+      status: 'COMPLETED',
     },
   });
-  await testPrisma.feedback.create({
-    data: { meetingId: meeting.id, tenantId, mentorId, mentiId, ...scores },
+  await testPrisma.meetingCheckIn.create({
+    data: {
+      meetingId: meeting.id, tenantId, userId: mentiId, role: 'MENTI',
+      overallRating, progressRating: 3, continueIntent: 'EVET',
+    },
   });
-  return meeting;
 }
 
 // UserProfile'lı mentör+menti + ACTIVE Match (checkpoint/eşleşme testleri için)
@@ -83,9 +80,9 @@ describe('FAZ 1: persistMentorQualityMultiplier', () => {
     mentiId  = menti.id;
   });
 
-  it('3 kötü feedback → qualityMultiplier TenantMembership\'e 0.8 KALICI yazılır', async () => {
+  it('3 kötü değerlendirme → qualityMultiplier TenantMembership\'e 0.8 KALICI yazılır', async () => {
     for (let i = 0; i < 3; i++) {
-      await seedMentorFeedback(tenant.id, mentorId, mentiId, { guidanceScore: 1, resourceSharingScore: 1, trustScore: 1 });
+      await seedMentorRating(tenant.id, mentorId, mentiId, 1);
     }
     const mult = await persistMentorQualityMultiplier(mentorId, tenant.id);
     expect(mult).toBe(0.8);
@@ -96,9 +93,9 @@ describe('FAZ 1: persistMentorQualityMultiplier', () => {
     expect(m?.qualityMultiplier).toBe(0.8);
   });
 
-  it('3 mükemmel feedback → 1.2 yazılır', async () => {
+  it('3 mükemmel değerlendirme → 1.2 yazılır', async () => {
     for (let i = 0; i < 3; i++) {
-      await seedMentorFeedback(tenant.id, mentorId, mentiId, { guidanceScore: 5, resourceSharingScore: 5, trustScore: 5 });
+      await seedMentorRating(tenant.id, mentorId, mentiId, 5);
     }
     await persistMentorQualityMultiplier(mentorId, tenant.id);
     const m = await testPrisma.tenantMembership.findUnique({
@@ -114,7 +111,7 @@ describe('FAZ 1: persistMentorQualityMultiplier', () => {
       data:  { qualityMultiplier: 1.0, isCertified: true },
     });
     for (let i = 0; i < 3; i++) {
-      await seedMentorFeedback(tenant.id, mentorId, mentiId, { guidanceScore: 1, resourceSharingScore: 1, trustScore: 1 });
+      await seedMentorRating(tenant.id, mentorId, mentiId, 1);
     }
     await persistMentorQualityMultiplier(mentorId, tenant.id);
     const m = await testPrisma.tenantMembership.findUnique({
@@ -129,7 +126,7 @@ describe('FAZ 1: persistMentorQualityMultiplier', () => {
     const otherMentor = await createUser({ tenantId: otherTenant.id, role: 'MENTOR' });
 
     for (let i = 0; i < 3; i++) {
-      await seedMentorFeedback(tenant.id, mentorId, mentiId, { guidanceScore: 1, resourceSharingScore: 1, trustScore: 1 });
+      await seedMentorRating(tenant.id, mentorId, mentiId, 1);
     }
     await persistMentorQualityMultiplier(mentorId, tenant.id);
 
