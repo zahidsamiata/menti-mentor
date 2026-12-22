@@ -48,7 +48,7 @@ export interface MentorMetricsResponse {
 /**
  * Saf eşleme — DB sonuçlarını panel yanıtına çevirir (DB/HTTP'den arındırılmış, birim test edilebilir).
  * - totalMentoringHours: dakika toplamı saate yuvarlanır (P-11). Veri yoksa 0.
- * - isCertified: üyelik yoksa false (P-12).
+ * - isCertified: kişi-geneli (KARAR-131 A) — hiçbir kurumda sertifika yoksa false (P-12).
  * - activeMentis sayısı ≡ activeMentees liste uzunluğu (P-13; ikisi de aynı groupBy'dan gelir).
  * - avgNps: AJ-99 — kurum ekranlarındaki k-anonimlik kuralı (maskNpsSample, eşik 3) burada da
  *   uygulanır. Tek-iki mentisi olan mentör ortalamadan o kişinin puanını birebir okuyabilirdi;
@@ -91,7 +91,7 @@ export function buildMentorMetricsResponse(input: {
  * durumu. Veri yoksa ilgili alan 0 / [] / false / null döner.
  *
  * P-11: totalMentoringHours — tamamlanan görüşmelerin durationMin toplamı (saat).
- * P-12: isCertified — TenantMembership'ten (sertifika tek kaynak; UserProfile değil).
+ * P-12: isCertified — TenantMembership'ten (UserProfile değil); kişi-geneli (KARAR-131 A).
  * P-13: activeMentees — aktif menti sayacının arkasındaki isim listesi (sayı ≡ liste).
  */
 export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Response) {
@@ -144,10 +144,13 @@ export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Res
         where: { tenantId, mentorUserId: mentorId, ...CONFIRMED_HELD_WHERE },
         _sum: { durationMin: true },
       }),
-      // P-12: sertifika durumu üyelik bazında tutulur (bkz. adminController.ts:273).
-      prisma.tenantMembership.findUnique({
-        where: { userId_tenantId: { userId: mentorId, tenantId } },
-        select: { isCertified: true },
+      // P-12 + KARAR-131 A: sertifika kişiye aittir — herhangi bir kurumda alınmışsa panelde de
+      // "sertifikalı" görünür (yönetici havuzu ve menti kartı rozetiyle aynı kural). Bu kurumdaki
+      // üyelikten başlayıp kişinin üyeliklerine inilir: db.ts üst-düzey üyelik okumasını istek
+      // kurumuyla sınırlar, doğrudan sorgu diğer kurumdaki sertifikayı bulamaz.
+      prisma.tenantMembership.findFirst({
+        where: { userId: mentorId, tenantId },
+        select: { user: { select: { memberships: { where: { isCertified: true }, select: { id: true }, take: 1 } } } },
       }),
     ]);
 
@@ -171,7 +174,7 @@ export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Res
       avgMenteeRatingRaw: menteeRatingAgg._avg.overallRating,
       menteeRatingSampleSize: menteeRatingAgg._count.overallRating,
       totalDurationMin: durationAgg._sum.durationMin,
-      isCertified: membership?.isCertified ?? false,
+      isCertified: (membership?.user.memberships.length ?? 0) > 0,
     }),
   );
 }

@@ -309,6 +309,9 @@ export async function adminListUsers(req: RequestWithTenant, res: Response) {
   const rows = membershipRows.map(({ role: memberRole, user: { tenantId: homeTenantId, ...user } }) => ({
     ...user,
     role: memberRole,
+    // KARAR-133 A: konuk üyede kişi-genel işlemler (onay/ret/rol/yeniden eşleştirme/askı) ekranda
+    // gizlenir ve "Bu kişi başka kurumda yönetiliyor" notu gösterilir. Hangi kurum olduğu DÖNMEZ.
+    isGuest: homeTenantId !== req.tenant.tenantId,
     ...(homeTenantId !== req.tenant.tenantId && FOREIGN_MEMBER_DECISION_MASK),
   }));
 
