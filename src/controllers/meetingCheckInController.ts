@@ -6,6 +6,7 @@ import { applyFeedbackSignal } from '../services/rewardPenalty.js';
 import { computePairSignalFromCheckIns, PAIR_SIGNAL_CONFIG } from '../services/pairSignal.service.js';
 import { logger } from '../services/logger.js';
 import { applyPreparednessLock } from '../services/orientationLock.js';
+import { persistMentorQualityMultiplier } from '../services/scoring.js';
 import { validateRequest, sendValidationError } from '../middleware/validate.js';
 import { concernTagSchema, continuationViewSchema, continueIntentSchema, wantedMoreSchema } from '../services/statusFieldSchemas.js';
 
@@ -92,6 +93,16 @@ export async function submitCheckIn(req: RequestWithTenant, res: Response) {
   if (isMentor && parsed.data.menteePreparedness !== undefined) {
     await applyPreparednessLock(req.tenant.tenantId, meeting.mentiUserId).catch((err) =>
       void logger.error('SYSTEM', 'Oryantasyon kilidi değerlendirme hatası', {
+        message: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+
+  // KARAR-89 C: mentinin puanı mentörün kalite katsayısını tazeler (yönetici havuzundaki puan bu
+  // kayıttan okunur). Hata değerlendirme kaydını düşürmez.
+  if (!isMentor) {
+    await persistMentorQualityMultiplier(meeting.mentorUserId, req.tenant.tenantId).catch((err) =>
+      void logger.error('SYSTEM', 'Mentör kalite katsayısı güncelleme hatası', {
         message: err instanceof Error ? err.message : String(err),
       }),
     );

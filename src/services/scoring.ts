@@ -224,7 +224,7 @@ export async function computeMentorQualityMultiplier(mentorId: string): Promise<
 }
 
 // Hesaplanan kalite katsayısını mentörün TenantMembership kaydına KALICI yazar.
-// Event-driven: yeni menti→mentör feedback'i geldiğinde çağrılır (feedbackController).
+// Event-driven: menti görüşme değerlendirmesi gönderince çağrılır (meetingCheckInController).
 //
 // SERTİFİKA İLE BİRLİKTE YAŞAMA: certification.service STARTING_MULTIPLIER (1.0) yazar =
 // "sertifika alınınca nötr başlangıç". Bu fonksiyon feedback biriktikçe üstüne gerçek
