@@ -26,6 +26,7 @@ import { runMentorResponseReminderCron, runPendingMeetingRequestReminderCron } f
 import { feedbackReminderRecipients, runUpcomingMeetingReminderCron } from './meetingReminder.js';
 import { EXPIRED_PENDING_NOTE } from './meetingNotes.js';
 import { sendMeetingRequestExpiredEmail } from './meetingExpiryEmail.js';
+import { completeIdleMatches } from './meetingMatch.service.js';
 
 /**
  * Cron etkinleştirme koşulları (AND mantığı):
@@ -520,6 +521,20 @@ export async function runCheckpointFeedbackReminderCron(): Promise<{
   }
 }
 
+// ─── Görev: Süresi dolan eşleşmeyi tamamlama (KARAR-146) ─────────────────────
+
+/** Son görüşmeden 40 gün sonra AKTİF eşleşme "Tamamlandı" olur — mantık: meetingMatch.service.ts. */
+export async function runIdleMatchCompletionCron(): Promise<{ checked: number; completed: number }> {
+  try {
+    const result = await completeIdleMatches();
+    void logger.info('SYSTEM', 'Cron: Süresi dolan eşleşme tamamlama bitti', result);
+    return result;
+  } catch (err) {
+    void logger.error('SYSTEM', 'Cron: Süresi dolan eşleşme tamamlama başarısız', { error: String(err) });
+    return { checked: 0, completed: 0 };
+  }
+}
+
 // ─── Scheduler başlatma ───────────────────────────────────────────────────────
 
 export function startCronScheduler(): void {
@@ -556,6 +571,11 @@ export function startCronScheduler(): void {
   // Her gün 04:00 UTC — Taslak tenant temizliği (Faz 3)
   cron.schedule('0 4 * * *', () => {
     void runDraftTenantCleanup();
+  }, { timezone: 'UTC' });
+
+  // Her gün 05:00 UTC — son görüşmeden 40 gün geçen eşleşme "Tamamlandı" (KARAR-146)
+  cron.schedule('0 5 * * *', () => {
+    void runIdleMatchCompletionCron();
   }, { timezone: 'UTC' });
 
   // Her gün 08:00 UTC — Periyodik değerlendirme checkpoint kontrolü (#7 Aşama 1, LOG-ONLY)
