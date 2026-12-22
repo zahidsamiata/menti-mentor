@@ -370,6 +370,21 @@ export async function sendAlreadyRegisteredEmail(args: {
   );
 }
 
+/** Reddedilen kurumun yöneticisi yanlış şifreyle yeniden başvurdu → nasıl başvuracağını anlatır. */
+export async function sendTenantReapplyHelpEmail(args: {
+  toEmail: string;
+  userName: string;
+}): Promise<boolean> {
+  return send(
+    args.toEmail,
+    'Kurum Başvurunuz Hakkında',
+    `<p>Merhaba ${escapeHtml(args.userName)},</p>
+     <p>Bu e-posta adresiyle yeniden kurum başvurusu yapılmak istendi, ancak girilen şifre hesabınızın şifresiyle eşleşmediği için başvuru alınamadı.</p>
+     <p>Yeniden başvurmak için kayıt formunda ilk başvurunuzda belirlediğiniz şifreyi kullanın. Hatırlamıyorsanız önce <a href="${escapeHtml(`${config.frontendBaseUrl}/forgot-password`)}">şifrenizi yenileyin</a>.</p>
+     <p>Bu işlemi siz yapmadıysanız herhangi bir şey yapmanıza gerek yok; hesabınız güvende.</p>`,
+  );
+}
+
 /**
  * U-12C (KARAR-82 C) — kişiye özel davet. Bağlantı yalnız bu e-posta adresiyle, bir kez ve süresi
  * içinde çalışır (sunucu doğrular). Gönderim sonucu çağırana döner (yönetici "gönderilemedi" görür).
