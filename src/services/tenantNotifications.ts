@@ -48,6 +48,15 @@ function formatNoteHtml(note: string): string {
   return escapeHtml(note.trim()).replace(/\r?\n/g, '<br>');
 }
 
+/** KARAR-147: paneldeki kurulum kartıyla aynı 5 adım (ön yüz: `lib/setupChecklist.ts`) — biri değişirse ikisi de. */
+const SETUP_STEP_TEXTS = [
+  'Logonuzu yükleyin',
+  'Mentörlerinizi davet edin',
+  'Mentilerinizi davet edin',
+  'Mentörleriniz kişilik testini çözsün',
+  'İlk görüşme yapılsın',
+] as const;
+
 /** Bildirim türüne göre Türkçe e-posta konusu + gövdesi. Saf fonksiyon — test edilebilir. */
 export function buildTenantNotification(args: {
   kind: TenantNotificationKind;
@@ -58,6 +67,7 @@ export function buildTenantNotification(args: {
   const { kind, tenantName, adminName, note } = args;
   // GV-15: konu düz metin (ham ad); HTML gövdesine giren kurum/yönetici adı ve not kaçırılır.
   const safeTenantName = escapeHtml(tenantName);
+  const loginUrl = escapeHtml(`${config.frontendBaseUrl.replace(/\/+$/, '')}/login`);
   const greeting = `<p>Merhaba ${escapeHtml(adminName)},</p>`;
 
   if (kind === 'APPROVED') {
@@ -67,6 +77,9 @@ export function buildTenantNotification(args: {
         greeting +
         `<p><strong>${safeTenantName}</strong> kurum başvurunuz onaylandı. Artık platformu kullanmaya başlayabilir, ` +
         `mentör ve menti davetleri gönderebilirsiniz.</p>` +
+        `<p>Başlamak için sırayla:</p>` +
+        `<ol>${SETUP_STEP_TEXTS.map((step) => `<li>${step}</li>`).join('')}</ol>` +
+        `<p>Bu adımları <a href="${loginUrl}">panelinizde</a> de görebilirsiniz; tamamladıkça kendiliğinden işaretlenir.</p>` +
         `<p>Aramıza hoş geldiniz!</p>`,
     };
   }
@@ -78,7 +91,6 @@ export function buildTenantNotification(args: {
       ? `<p><strong>Güncellenmesi istenenler:</strong></p>` +
         `<p style="padding:12px;border-left:3px solid #ccc;color:#444;">${formatNoteHtml(note)}</p>`
       : '';
-    const loginUrl = escapeHtml(`${config.frontendBaseUrl.replace(/\/+$/, '')}/login`);
     return {
       subject: `[${tenantName}] Başvurunuz Hakkında — Bilgi Güncellemesi`,
       html:
