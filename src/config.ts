@@ -118,12 +118,6 @@ export const config = {
   platformAdminKey,
   platformAdminEmail,
 
-  llm: {
-    provider: process.env.LLM_PROVIDER ?? 'openai',
-    openaiApiKey: process.env.OPENAI_API_KEY ?? '',
-    openaiModel: process.env.OPENAI_MODEL ?? 'gpt-4.1-mini',
-  },
-
   email: {
     // Generic SMTP relay (öneri: Resend). service:'gmail' bırakıldı — sağlayıcı
     // değişimi artık yalnızca env ile (host/port/user/pass).
