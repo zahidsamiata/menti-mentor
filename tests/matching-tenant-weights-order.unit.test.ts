@@ -52,7 +52,7 @@ vi.mock('../src/db.js', () => ({
       findMany: vi.fn().mockResolvedValue([]),
     },
     mentorFilter: { findUnique: vi.fn().mockResolvedValue(null) },
-    feedback: { findMany: vi.fn().mockResolvedValue([]) }, // kalite katsayısı nötr (1.0)
+    meetingCheckIn: { findMany: vi.fn().mockResolvedValue([]) }, // kalite katsayısı nötr (1.0)
     availabilityBlock: { groupBy: vi.fn().mockResolvedValue([]) },
     userProfile: {
       findFirst: vi.fn().mockResolvedValue({

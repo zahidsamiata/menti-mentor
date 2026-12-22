@@ -20,7 +20,7 @@ export interface InvitationTokenClaims {
   tenantId:        string;
   role:            'MENTOR' | 'MENTI';
   type:            'invitation';
-  typ?:            'invitation'; // AJ-87 — eski davetlerde yok
+  typ:             'invitation'; // AJ-87
   invitedByName?:  string;
   invitedByTitle?: string;
   /** U-12B: InvitationLink kaydının id'si — iptal kontrolü için. Eski bağlantılarda yok. */
@@ -53,10 +53,8 @@ export function verifyInvitationToken(token: string): InvitationTokenClaims | nu
   try {
     const decoded = jwt.verify(token, config.jwt.secret) as InvitationTokenClaims;
     // type guard: normal auth token'larının davet gibi geçmesini engelle.
-    // AJ-87: `typ` varsa davet olmalı; yoksa (eski davet) `type` yeter —
-    // erişim/state anahtarları `type:'invitation'` taşımadığı için tür-siz eski davet ayrışır.
-    const typOk = decoded.typ === undefined || decoded.typ === TOKEN_TYPES.INVITATION;
-    if (decoded.type !== 'invitation' || !typOk) return null;
+    // AJ-98: tür-siz eski davetlerin 7 günlük ömrü doldu; `typ` artık zorunlu.
+    if (decoded.type !== 'invitation' || decoded.typ !== TOKEN_TYPES.INVITATION) return null;
     return isInvitationTooOld(decoded.iat) ? null : decoded;
   } catch {
     return null;

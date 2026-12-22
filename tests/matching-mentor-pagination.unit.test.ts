@@ -26,7 +26,7 @@ vi.mock('../src/db.js', () => ({
       findMany: vi.fn().mockResolvedValue([]),
     },
     mentorFilter: { findUnique: vi.fn().mockResolvedValue(null) },
-    feedback: { findMany: vi.fn().mockResolvedValue([]) },
+    meetingCheckIn: { findMany: vi.fn().mockResolvedValue([]) },
     // AN-28: rankMentorsForMenti artık bookable/faded bayrakları için bunları okur.
     // Boş/nötr değerler döner ki bu dosyanın gerçek konusu (kararlı sıralama) etkilenmesin.
     availabilityBlock: { groupBy: vi.fn().mockResolvedValue([]) },

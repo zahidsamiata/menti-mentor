@@ -89,7 +89,8 @@ const ANON_ARCHETYPE = '[silindi]';             // Match.mentorArchetype/mentiAr
  */
 export const ACCOUNT_CLOSED_MESSAGE =
   'Hesabınız kapatıldı ve kimliğinizle ilişkilendirilebilir verileriniz geri döndürülemez şekilde ' +
-  'anonimleştirildi. Diğer kullanıcılarla ortak kayıtlarda (görüşme, mesaj) kimliğiniz kaldırıldı.';
+  'anonimleştirildi. Diğer kullanıcılarla ortak kayıtlarda (görüşme, mesaj) kimliğiniz kaldırıldı. ' +
+  'Başkalarının sizinle ilgili yazdığı değerlendirmeler, yazan kişinin kaydı olarak ve adınız olmadan kalır.';
 
 /**
  * Hedef kullanıcı İSTEK kurumunda yok (başka kurumda olabilir ya da hiç yok).

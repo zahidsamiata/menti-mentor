@@ -309,6 +309,9 @@ export async function adminListUsers(req: RequestWithTenant, res: Response) {
   const rows = membershipRows.map(({ role: memberRole, user: { tenantId: homeTenantId, ...user } }) => ({
     ...user,
     role: memberRole,
+    // KARAR-133 A: konuk üyede kişi-genel işlemler (onay/ret/rol/yeniden eşleştirme/askı) ekranda
+    // gizlenir ve "Bu kişi başka kurumda yönetiliyor" notu gösterilir. Hangi kurum olduğu DÖNMEZ.
+    isGuest: homeTenantId !== req.tenant.tenantId,
     ...(homeTenantId !== req.tenant.tenantId && FOREIGN_MEMBER_DECISION_MASK),
   }));
 
@@ -688,6 +691,9 @@ export async function approveUser(req: RequestWithTenant, res: Response) {
     // İş 2: onaylayan yönetici + zaman kaydı. Onay = temiz sayfa → eski red izi/gerekçesi temizlenir.
     data: {
       approvalStatus: 'APPROVED',
+      // KR-20: red hesabı pasife alır (rejectUser); onay bunu geri almazsa "onaylı" kişi giriş yapamaz.
+      // Yalnız reddedilmişte: bekleyen ama askıya alınmış üyenin askısı onayla kalkmaz.
+      ...(user.approvalStatus === 'REJECTED' && { isActive: true }),
       approvedBy: req.auth?.userId ?? null,
       approvedAt: new Date(),
       rejectedBy: null,

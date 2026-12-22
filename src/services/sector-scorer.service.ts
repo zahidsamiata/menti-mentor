@@ -1,7 +1,7 @@
 import type { UserProfile } from '@prisma/client';
 import { computeTaxonomyProximity } from './taxonomy.service.js';
 import type { RankedMentor, CertData } from './scoring.service.js';
-import { rankMentorsForMenti } from './scoring.service.js';
+import { rankMentorsByOcean } from './scoring.service.js';
 
 // Bileşen ağırlıkları (toplam = 1.00)
 const W = { A: 0.30, B: 0.25, C: 0.25, D: 0.15, E: 0.05 } as const;
@@ -86,7 +86,7 @@ export async function resolveSectorScore(
 
 // ── Plug-and-play entegrasyon fonksiyonu ─────────────────────────────────────
 //
-// rankMentorsForMenti'nin sectorScoreResolver parametresi senkron olduğundan,
+// rankMentorsByOcean'nin sectorScoreResolver parametresi senkron olduğundan,
 // async taksonomi sorguları önce toplu (paralel) hesaplanır, ardından Map
 // üzerinden senkron resolver'a dönüştürülür.
 //
@@ -107,5 +107,5 @@ export async function rankMentorsWithSectorScore(
       scores.set(m.id, await resolveSectorScore(m, menti));
     }),
   );
-  return rankMentorsForMenti(menti, mentors, (mentor) => scores.get(mentor.id) ?? 0, certDataMap);
+  return rankMentorsByOcean(menti, mentors, (mentor) => scores.get(mentor.id) ?? 0, certDataMap);
 }

@@ -44,6 +44,24 @@ describe('Admin: User Approval', () => {
     expect(dbUser?.approvalStatus).toBe('APPROVED');
   });
 
+  it('KR-20: reddedilen kullanıcı onaylanınca hesabı etkinleşir ve giriş yapabilir', async () => {
+    const pending = await createUser({ tenantId: tenant.id, approvalStatus: 'PENDING' });
+    for (const step of ['reject', 'approve']) {
+      await http.post(`/api/admin/users/${pending.id}/${step}`).set(tenantHeaders(tenant.id, adminToken)).expect(200);
+    }
+
+    const dbUser = await testPrisma.user.findUnique({ where: { id: pending.id } });
+    expect(dbUser).toMatchObject({ approvalStatus: 'APPROVED', isActive: true });
+    await expect(loginAs(http, pending.email, pending.rawPassword)).resolves.toHaveProperty('accessToken');
+  });
+
+  it('KR-20: askıdaki bekleyen üyenin askısı onayla kalkmaz', async () => {
+    const pending = await createUser({ tenantId: tenant.id, approvalStatus: 'PENDING' });
+    await testPrisma.user.update({ where: { id: pending.id }, data: { isActive: false } });
+    await http.post(`/api/admin/users/${pending.id}/approve`).set(tenantHeaders(tenant.id, adminToken)).expect(200);
+    expect((await testPrisma.user.findUnique({ where: { id: pending.id } }))?.isActive).toBe(false);
+  });
+
   it('PENDING kullanıcıyı reddeder, isActive false olur', async () => {
     const pending = await createUser({ tenantId: tenant.id, approvalStatus: 'PENDING' });
 

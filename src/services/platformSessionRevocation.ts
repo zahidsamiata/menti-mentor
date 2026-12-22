@@ -25,8 +25,8 @@ import { isAccessTokenRevoked, revokeAccessToken } from './accessTokenRevocation
  * JTI'SİZ ANAHTAR: `signToken` AJ-03'ten beri her anahtara jti yazar; jti'siz platform anahtarı
  * ancak AJ-03 öncesi imzalanmış olabilir ve ömrü (≤ config.jwt.expiresIn) çoktan dolmuştur.
  * Böyle bir anahtar zaten iptal listesine de giremez (iptal jti ister) → davranışı değişmez:
- * yalnız bellek kontrolü (fiilen kabul). AJ-87'nin tür-siz (typ'siz) geçiş anahtarları AJ-03
- * sonrası imzalandığı için jti TAŞIR → DB kontrolüne girer.
+ * yalnız bellek kontrolü. AJ-98'den beri tür-siz (typ'siz) anahtar zaten verifyPlatformToken'da
+ * reddedilir; bu dala fiilen inmez.
  */
 
 export const PLATFORM_LOGOUT_CATEGORY = 'AUTH';

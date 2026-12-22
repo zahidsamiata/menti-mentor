@@ -4,14 +4,14 @@
  * Erişim, platform, OAuth durum (state) ve davet anahtarları AYNI sırla imzalanır. Eskiden hiçbir
  * doğrulayıcı türe bakmıyordu: state/davet anahtarı Authorization başlığında yalnız kurum
  * uyuşmazlığına (403) ya da veritabanı hatasına (500) takılıyordu. Yeni: her imzalayıcı `typ`
- * yazar, her doğrulayıcı yalnız kendi türünü kabul eder. Tür-siz ESKİ erişim anahtarı bir ömür
- * boyunca kabul edilir (geçiş) — ama davet/state alanı taşıyan tür-siz anahtar asla.
+ * yazar, her doğrulayıcı yalnız kendi türünü kabul eder. AJ-98: tür-siz eski anahtarların geçiş
+ * penceresi kapandı; hiçbiri kabul edilmez.
  *
  * Gerçek imzalayıcılar + gerçek requireTenant/requireAuth/requirePlatformAdmin/oauthCallback
  * koşar; yalnız DB, kurum önbelleği, üyelik sorgusu ve sağlayıcı ağ çağrısı sahtedir.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 
@@ -66,8 +66,8 @@ const platformToken = () => signToken(
   { audience: PLATFORM_AUDIENCE },
 );
 /** typ alanından önceki imzalayıcının ürettiği erişim anahtarı (AJ-87 öncesi biçim). */
-const legacyAccessToken = (expiresIn: jwt.SignOptions['expiresIn'] = '1h') =>
-  jwt.sign({ sub: 'user-1', tenantId: TENANT, role: 'MENTI', fullName: 'Eski', jti: 'eski-jti' }, SECRET, { expiresIn });
+const legacyAccessToken = () =>
+  jwt.sign({ sub: 'user-1', tenantId: TENANT, role: 'MENTI', fullName: 'Eski', jti: 'eski-jti' }, SECRET, { expiresIn: '1h' });
 /** selfServeController.signInvitationToken ile aynı biçim (AJ-87 öncesi ve sonrası). */
 const legacyInvitationToken = () => jwt.sign({ tenantId: TENANT, role: 'MENTI', type: 'invitation' }, SECRET, { expiresIn: '30d' });
 const invitationToken = () => jwt.sign({ tenantId: TENANT, role: 'MENTI', type: 'invitation', typ: 'invitation' }, SECRET, { expiresIn: '30d' });
@@ -134,7 +134,7 @@ describe('AJ-87 · erişim doğrulayıcısı yalnız erişim anahtarını kabul 
     expect(verifyToken(platformToken())).toBeNull();
   });
 
-  it('negatif: davet/state alanı taşıyan TÜR-SİZ anahtar geçiş penceresinde de erişim sayılmaz', () => {
+  it('negatif: davet/state alanı taşıyan TÜR-SİZ anahtar erişim sayılmaz', () => {
     const inviteShaped = jwt.sign({ sub: 'u', tenantId: TENANT, role: 'MENTI', type: 'invitation' }, SECRET, { expiresIn: '1h' });
     const stateShaped = jwt.sign({ sub: 'u', tenantId: TENANT, role: 'MENTI', tenantSlug: 'kurum', nonce: 'n' }, SECRET, { expiresIn: '1h' });
     const inviteCarrying = jwt.sign({ sub: 'u', tenantId: TENANT, role: 'MENTI', inviteToken: 'x' }, SECRET, { expiresIn: '1h' });
@@ -149,23 +149,24 @@ describe('AJ-87 · erişim doğrulayıcısı yalnız erişim anahtarını kabul 
   });
 });
 
-describe('AJ-87 · geçiş: tür-siz ESKİ erişim anahtarı bir ömür kabul edilir', () => {
-  afterEach(() => vi.useRealTimers());
-
-  it('tür-siz eski erişim anahtarı (sub/role/tenantId) → kabul', async () => {
+describe('AJ-98 · geçiş penceresi kapandı: tür-siz anahtar hiçbir kapıda geçmez', () => {
+  it('tür-siz eski erişim anahtarı → 401, oturum kurulmaz', async () => {
     const r = await callProtectedEndpoint(legacyAccessToken());
-    expect(r.status).toBe(200);
-    expect(r.auth).toMatchObject({ userId: 'user-1' });
+    expect(r.status).toBe(401);
+    expect(r.auth).toBeNull();
   });
 
-  it('pencere (config.jwt.expiresIn) bittikten sonra tür-siz anahtar reddedilir; yeni anahtar geçer', () => {
-    const longLegacy = legacyAccessToken('30d');
-    const fresh = jwt.sign({ sub: 'user-1', tenantId: TENANT, role: 'MENTI', fullName: 'Yeni', typ: 'access' }, SECRET, { expiresIn: '30d' });
-    expect(verifyToken(longLegacy)).not.toBeNull();
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(Date.now() + 8 * 24 * 60 * 60 * 1000);
-    expect(verifyToken(longLegacy)).toBeNull();
-    expect(verifyToken(fresh)).not.toBeNull();
+  it('tür-siz platform anahtarı (aud + isPlatformAdmin) → ret', () => {
+    const legacyPlatform = jwt.sign(
+      { sub: 'platform-admin', tenantId: '__platform__', role: 'ADMIN', isPlatformAdmin: true },
+      SECRET,
+      { expiresIn: '1h', audience: PLATFORM_AUDIENCE },
+    );
+    expect(verifyPlatformToken(legacyPlatform)).toBeNull();
+  });
+
+  it('tür-siz davet anahtarı → ret', () => {
+    expect(verifyInvitationToken(legacyInvitationToken())).toBeNull();
   });
 });
 
@@ -219,9 +220,8 @@ describe('AJ-87 · OAuth state doğrulayıcısı', () => {
 });
 
 describe('AJ-87 · davet doğrulayıcısı', () => {
-  it('yeni ve eski (tür-siz) davet anahtarı → kabul', () => {
+  it('davet anahtarı → kabul', () => {
     expect(verifyInvitationToken(invitationToken())).toMatchObject({ tenantId: TENANT, type: 'invitation' });
-    expect(verifyInvitationToken(legacyInvitationToken())).toMatchObject({ tenantId: TENANT });
   });
 
   it('negatif: erişim / state / platform anahtarı davet olarak kabul edilmez', () => {

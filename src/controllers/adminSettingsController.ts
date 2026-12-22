@@ -9,6 +9,7 @@ import { logger } from '../services/logger.js';
 import { validateRequest } from '../middleware/validate.js';
 import { maskEmail, maskName } from '../services/mask.js';
 import { auditPlatformAction } from '../services/platformAudit.js';
+import { releasedTenantSlug } from '../utils/tenantSlug.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { type BlockedPairRecord, pairKey, sanitizeBlockedPairs } from '../services/blockList.js';
 import { CONFIRMED_HELD_WHERE } from '../services/meetingConfirmation.js';
@@ -535,7 +536,7 @@ export async function verifyTenant(req: Request, res: Response) {
   }
 
   // reject: slug'ı serbest bırak → yeni tenant aynı slug'ı alabilsin
-  const rejectedSlug = `__rej_${tenant.slug}_${Date.now()}`;
+  const rejectedSlug = releasedTenantSlug(tenant.slug);
   const updated = await prisma.tenant.update({
     where: { id: tenantId },
     data: {

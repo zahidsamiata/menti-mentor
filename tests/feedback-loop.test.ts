@@ -25,14 +25,16 @@ import { runFeedbackReminderCron } from '../src/services/cronScheduler.js';
 import { runAgreementRenewalCron } from '../src/services/cronScheduler.js';
 import type { Tenant } from '@prisma/client';
 
-// ─── Yardımcı: Meeting + Feedback oluştur ─────────────────────────────────────
+// ─── Yardımcı: Meeting + mentinin görüşme değerlendirmesi (MeetingCheckIn) ────
 
-async function seedMeetingWithFeedback(
+async function seedRatedMeeting(
   tenantId: string,
   mentorId: string,
   mentiId: string,
-  scores: { guidanceScore?: number; resourceSharingScore?: number; trustScore?: number },
+  overallRating: number,
+  opts: { role?: 'MENTI' | 'MENTOR'; submittedAt?: Date } = {},
 ) {
+  const role = opts.role ?? 'MENTI';
   const meeting = await testPrisma.meeting.create({
     data: {
       tenantId,
@@ -41,16 +43,18 @@ async function seedMeetingWithFeedback(
       startsAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
       endsAt:   new Date(Date.now() - 1 * 60 * 60 * 1000),
       status:   'COMPLETED',
-      hasFeedback: true,
     },
   });
-  await testPrisma.feedback.create({
+  await testPrisma.meetingCheckIn.create({
     data: {
       meetingId: meeting.id,
       tenantId,
-      mentorId,
-      mentiId,
-      ...scores,
+      userId: role === 'MENTI' ? mentiId : mentorId,
+      role,
+      overallRating,
+      progressRating: 3,
+      continueIntent: 'EVET',
+      ...(opts.submittedAt && { submittedAt: opts.submittedAt }),
     },
   });
   return meeting;
@@ -78,15 +82,15 @@ describe('İş 1: computeMentorQualityMultiplier', () => {
   });
 
   it('2 görüşme (< 3 eşik) → nötr katsayı (1.0)', async () => {
-    await seedMeetingWithFeedback(tenant.id, mentorId, mentiId, { guidanceScore: 1, resourceSharingScore: 1, trustScore: 1 });
-    await seedMeetingWithFeedback(tenant.id, mentorId, mentiId, { guidanceScore: 1 });
+    await seedRatedMeeting(tenant.id, mentorId, mentiId, 1);
+    await seedRatedMeeting(tenant.id, mentorId, mentiId, 1);
     const mult = await computeMentorQualityMultiplier(mentorId);
     expect(mult).toBe(1.0);
   });
 
   it('3 görüşme, mükemmel puan (5) → yüksek katsayı (1.2)', async () => {
     for (let i = 0; i < 3; i++) {
-      await seedMeetingWithFeedback(tenant.id, mentorId, mentiId, { guidanceScore: 5, resourceSharingScore: 5, trustScore: 5 });
+      await seedRatedMeeting(tenant.id, mentorId, mentiId, 5);
     }
     const mult = await computeMentorQualityMultiplier(mentorId);
     expect(mult).toBe(1.2);
@@ -94,10 +98,24 @@ describe('İş 1: computeMentorQualityMultiplier', () => {
 
   it('3 görüşme, çok kötü puan (1) → düşük katsayı (0.8)', async () => {
     for (let i = 0; i < 3; i++) {
-      await seedMeetingWithFeedback(tenant.id, mentorId, mentiId, { guidanceScore: 1, resourceSharingScore: 1, trustScore: 1 });
+      await seedRatedMeeting(tenant.id, mentorId, mentiId, 1);
     }
     const mult = await computeMentorQualityMultiplier(mentorId);
     expect(mult).toBe(0.8);
+  });
+
+  it('KARAR-89 C: mentörün kendi verdiği puan sayılmaz', async () => {
+    for (let i = 0; i < 3; i++) {
+      await seedRatedMeeting(tenant.id, mentorId, mentiId, 1, { role: 'MENTOR' });
+    }
+    expect(await computeMentorQualityMultiplier(mentorId)).toBe(1.0);
+  });
+
+  it('KARAR-89 C: yalnız en yeni 10 değerlendirme hesaba katılır', async () => {
+    const longAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+    for (let i = 0; i < 3; i++) await seedRatedMeeting(tenant.id, mentorId, mentiId, 1, { submittedAt: longAgo });
+    for (let i = 0; i < 10; i++) await seedRatedMeeting(tenant.id, mentorId, mentiId, 5);
+    expect(await computeMentorQualityMultiplier(mentorId)).toBe(1.2);
   });
 
   it('API: düşük puanlı mentor sıralamada eşleşme skoru azalmış', async () => {
@@ -113,7 +131,7 @@ describe('İş 1: computeMentorQualityMultiplier', () => {
     // badMentor'a 3 kötü puan ver
     const anotherMenti = await createUser({ tenantId: tenant.id, role: 'MENTI' });
     for (let i = 0; i < 3; i++) {
-      await seedMeetingWithFeedback(tenant.id, badMentor.id, anotherMenti.id, { guidanceScore: 1, resourceSharingScore: 1, trustScore: 1 });
+      await seedRatedMeeting(tenant.id, badMentor.id, anotherMenti.id, 1);
     }
 
     const goodRes = await http

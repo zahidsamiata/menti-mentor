@@ -28,7 +28,7 @@ npm install
 
 # 2. Ortam değişkenleri
 cp .env.example .env
-# .env içinde DATABASE_URL, JWT_SECRET, OPENAI_API_KEY doldurun
+# .env içinde DATABASE_URL, JWT_SECRET doldurun
 
 # 3. Veritabanı
 npm run prisma:generate
@@ -111,7 +111,6 @@ Prisma (PostgreSQL)
 | `src/services/scoring.ts` | Sektör (%60) + DISC (%40) skor hesaplama |
 | `src/services/matching.ts` | `rankMentisForMentor` — fallback kademeli eşleştirme |
 | `src/services/algorithmTuner.ts` | NPS tabanlı 60/40 ağırlık ayarlama |
-| `src/services/iceBreaker.ts` | OpenAI 2-cümlelik mesaj + offline fallback |
 | `src/services/gdprService.ts` | KVKK/GDPR: anonimleştirme, silme, dışa aktarma |
 | `src/services/matchingInterface.ts` | Job Board için polimorfik eşleştirme arayüzü |
 | `src/services/analyticsEngine.ts` | DISC vektör analizi (senkron, DB çağrısı yok) |
@@ -427,8 +426,6 @@ POST /api/platform/tenants       — Yeni tenant oluştur
 |----------|---------|---------|
 | `DATABASE_URL` | ✅ | PostgreSQL bağlantı URL'i |
 | `JWT_SECRET` | ✅ (prod) | Min 32 karakter, production'da zorunlu |
-| `OPENAI_API_KEY` | ⬜ | Ice-breaker için; yoksa fallback çalışır |
-| `OPENAI_MODEL` | ⬜ | Varsayılan: `gpt-4.1-mini` |
 | `PORT` | ⬜ | Varsayılan: `3000` |
 | `NODE_ENV` | ⬜ | `development` / `production` |
 | `DEFAULT_TENANT_ID` | ⬜ (sadece dev) | Production'da yasak |
