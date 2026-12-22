@@ -1,5 +1,5 @@
 /**
- * Tenant bazında rate limiter — in-memory sliding window.
+ * Kullanıcı (girişsiz istekte IP) bazında rate limiter — in-memory sliding window.
  * Harici bağımlılık gerektirmez.
  *
  * RATE_LIMIT_RPM = genel limit (varsayılan 100 istek/dakika — kullanıcı ya da IP başına, K-14)
@@ -56,8 +56,7 @@ export function generalRateLimiter(req: Request, res: Response, next: NextFuncti
   return next();
 }
 
-// Platform endpoint'leri X-Tenant-Id taşımaz → generalRateLimiter'ın 'anon' kovasına
-// düşer (paylaşımlı, zayıf). Bu yüzden platform trafiğine IP-bazlı ayrı limitler koyuyoruz.
+// Platform istekleri generalRateLimiter'da yalnız IP başına gevşek kovaya düşer. Bu yüzden platform trafiğine IP-bazlı ayrı limitler koyuyoruz.
 const PLATFORM_AUTH_RPM = Number(process.env.PLATFORM_AUTH_RPM ?? 10); // login brute-force koruması
 const PLATFORM_READ_RPM = Number(process.env.PLATFORM_READ_RPM ?? 120); // panel okuma limiti
 
@@ -108,9 +107,8 @@ export function avatarUploadRateLimiter(req: Request, res: Response, next: NextF
 }
 
 // ─── Kullanıcı login brute-force koruması ─────────────────────────────────────
-// generalRateLimiter tenant-key'lidir (X-Tenant-Id). /api/auth/login public'tir ve
-// çoğu zaman tenant header taşımaz → 'anon' kovasına düşer; credential-stuffing/brute-force
-// için zayıf kalır. Platform login'de olduğu gibi burada da IP-bazlı sıkı limit uygulanır.
+// /api/auth/login public'tir → generalRateLimiter'da IP başına 100/dk kovasına düşer;
+// credential-stuffing/brute-force için gevşek kalır. Platform login'de olduğu gibi burada da IP-bazlı sıkı limit uygulanır.
 // Bu limiter generalRateLimiter'a EK'tir; onu DEĞİŞTİRMEZ.
 // Eşik call-time'da okunur (module const değil) → test kendi eşiğini ayarlayabilir.
 /** POST /api/auth/login — IP başına brute-force koruması (varsayılan 10 deneme/dk). */
