@@ -229,7 +229,8 @@ describe('GET /mentis/:mentiId/mentor-matches — menti uyum kartı (KARAR 5 + I
   const MENTI_FACING_KEYS = [
     // KARAR-54 (54.1 A): archetype = arketip KODU (M1-M4), Big Five kapalıyken null; ham puan değil.
     'about', 'archetype', 'compatibilityReason', 'isBookable', 'isCertified', 'isFaded', 'matchScore',
-    'mentorAvatarUrl', 'mentorId', 'mentorName', 'sectorTags', 'skills',
+    // I-11: sharedSectors = mentörün kendi sectorTags'inin menti ile ortak alt kümesi (yeni bilgi açmaz).
+    'mentorAvatarUrl', 'mentorId', 'mentorName', 'sectorTags', 'sharedSectors', 'skills',
   ];
 
   async function certify(userId: string, tenantId: string) {

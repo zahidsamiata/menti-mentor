@@ -447,6 +447,10 @@ export type RankedMentor = {
   // Big Five açıkken ve mentörün çekirdek profili varken dolar; ham OCEAN puanı DÖNMEZ (KARAR-60 A).
   // Big Five kapalıyken (DISC) null — "menti mentörün DISC tipini görmez" kuralı orada aynen geçerli.
   archetype: string | null;
+  // I-11 (eşleşme detayı "Neden bu mentör"): mentörün etiketlerinden menti'ninkilerle ortak olanlar.
+  // Yalnız mentörün kartta ZATEN görünen sectorTags'inin alt kümesidir → yeni bilgi açmaz; menti'nin
+  // kendi etiketleri ayrıca dönmez (kesişim dışındakiler menti'nin kendi verisi, ona zaten açık).
+  sharedSectors: string[];
 };
 
 export type MentorAbout = {
@@ -507,6 +511,24 @@ export function summarizeAvailableSectors(
   return [...byKey.values()]
     .sort((a, b) => b.count - a.count || a.sector.localeCompare(b.sector, 'tr'))
     .slice(0, max);
+}
+
+/**
+ * I-11 — ortak sektör etiketleri, saf fonksiyon. Mentörün etiketlerinden (yazıldığı hâliyle)
+ * menti'nin etiketleriyle normalize edilmiş biçimde eşleşenleri döner; aynı etiket iki kez dönmez.
+ * Skor hesabıyla (computeSectorScore, harf duyarsız) aynı eşleşmeyi kullanır.
+ */
+export function sharedSectorTags(mentiTags: ReadonlyArray<string>, mentorTags: ReadonlyArray<string>): string[] {
+  const mentiKeys = new Set(mentiTags.map(normalizeSectorTag).filter(Boolean));
+  const seen = new Set<string>();
+  const shared: string[] = [];
+  for (const tag of mentorTags) {
+    const key = normalizeSectorTag(tag);
+    if (!key || !mentiKeys.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    shared.push(tag.trim());
+  }
+  return shared;
 }
 
 /**
@@ -756,6 +778,7 @@ export async function rankMentorsForMenti(args: {
       isCertified:     m.memberships.length > 0,
       about:           aboutById.get(m.id) ?? null,
       archetype:       mentorArchetypeCode(m.bigFiveProfile),
+      sharedSectors:   sharedSectorTags(menti.sectorTags, m.sectorTags),
     };
   });
 

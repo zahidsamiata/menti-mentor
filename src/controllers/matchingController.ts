@@ -110,6 +110,9 @@ function buildMentiFacingMentorItem(m: RankedMentor) {
     about: m.about,
     // KARAR-54 (54.1 A): arketip kodu (Big Five açıkken); ön yüz adı + rozeti gösterir. Ham puan yok.
     archetype: m.archetype,
+    // I-11: eşleşme detayındaki "Neden bu mentör" — mentörün kartta zaten görünen sektörlerinden
+    // menti'ninkilerle ortak olanlar. mentorStrengths/supportApproach/mentiNeeds DÖNMEZ (kamuya açık değil).
+    sharedSectors: m.sharedSectors,
   };
 }
 
