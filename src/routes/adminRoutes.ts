@@ -35,6 +35,7 @@ import {
 } from '../controllers/tagController.js';
 import { listTenantReports, reviewTenantReport } from '../controllers/reportController.js';
 import { getPilotTracking } from '../controllers/pilotTrackingController.js';
+import { getSetupChecklist } from '../controllers/setupChecklistController.js';
 import { suspendMember, reactivateMember } from '../controllers/memberSuspensionController.js';
 import { getStaleRequests, postDismissStaleRequest } from '../controllers/staleRequestController.js';
 
@@ -52,6 +53,8 @@ router.get('/kpi/export', exportKpiReport as unknown as RequestHandler);
 router.get('/health-metrics', getHealthMetrics as unknown as RequestHandler);
 // PILOT-C: kişi bazlı pilot ilerlemesi (test · talep · görüşme · değerlendirme · son giriş) — yalnız var/yok + sayı
 router.get('/pilot-tracking', getPilotTracking as unknown as RequestHandler);
+// KARAR-147: panel üstündeki 5 adımlık kurulum kartı — adımlar veriden hesaplanır, yalnız var/yok
+router.get('/setup-checklist', getSetupChecklist as unknown as RequestHandler);
 
 // ─── Kullanıcı Yönetimi ───────────────────────────────────────────────────────
 router.get('/users', adminListUsers as unknown as RequestHandler);

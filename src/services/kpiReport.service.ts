@@ -211,7 +211,7 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
 }
 
 /** "Kişilik testini bitirdi" süzgeci — bayrağa göre Big Five profili ya da eski DISC tipi. */
-function personalityCompletedFilter(): Prisma.UserWhereInput {
+export function personalityCompletedFilter(): Prisma.UserWhereInput {
   return config.features.bigFiveTestEnabled
     ? { NOT: { bigFiveProfile: { equals: Prisma.AnyNull } } }
     : { discType: { not: null } };

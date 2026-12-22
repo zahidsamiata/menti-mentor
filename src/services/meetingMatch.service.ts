@@ -149,8 +149,16 @@ function findMatchInTenant(tenantId: string, mentorProfileId: string, mentiProfi
 export const AUTO_CLOSED_MATCH_STATUS = 'DISSOLVED' as const;
 
 /**
+ * KARAR-146 (PO 2026-12-21): her görüşme kendi başına bir iştir; çift yeniden görüşmek için yeni
+ * talep açar. Son görüşmenin bitişinden bu kadar gün sonra, önünde görüşme olmayan AKTİF eşleşme
+ * kendiliğinden "Tamamlandı" olur. Yeni bir görüşme onaylanırsa eşleşme yeniden açılır.
+ */
+export const MATCH_AUTO_COMPLETE_IDLE_DAYS = 40;
+
+/**
  * Saf: çiftin görüşme durumlarına göre eşleşmenin olması gereken durumu. `null` → dokunma.
- * EARLY_EXIT/COMPLETED başka akışların kararıdır, hiç değişmez. Yeniden açma (`allowReactivate`)
+ * EARLY_EXIT başka akışın kararıdır, hiç değişmez. COMPLETED (KARAR-146 süre dolumu) yalnız yeni
+ * onaylı görüşmeyle yeniden açılır. Yeniden açma (`allowReactivate`)
  * YALNIZ onay yolunda istenir: iptal/"yapılmadı" yolları geçmişte yapılmış görüşmesi olan ama
  * taraflarından biri hesabını kapatmış (DISSOLVED) çifti yanlışlıkla yeniden açmasın.
  */
@@ -160,7 +168,9 @@ export function decideMatchStatus(
   allowReactivate: boolean,
 ): MatchStatus | null {
   if (current === 'ACTIVE' && !hasFormingMeeting) return AUTO_CLOSED_MATCH_STATUS;
-  if (current === AUTO_CLOSED_MATCH_STATUS && hasFormingMeeting && allowReactivate) return 'ACTIVE';
+  if ((current === AUTO_CLOSED_MATCH_STATUS || current === 'COMPLETED') && hasFormingMeeting && allowReactivate) {
+    return 'ACTIVE';
+  }
   return null;
 }
 
@@ -261,7 +271,7 @@ export async function ensureMatchForMeetingPair(pair: MeetingPair): Promise<Ensu
 
   const linked = await linkPairMeetings(pair, match.id);
   // TT-04: sistemin kapattığı eşleşme, yeni onaylı görüşmeyle yeniden açılır (dosya başı).
-  if (kind === 'existing' && match.status === AUTO_CLOSED_MATCH_STATUS) {
+  if (kind === 'existing' && (match.status === AUTO_CLOSED_MATCH_STATUS || match.status === 'COMPLETED')) {
     await syncMatchStatusForPair(pair, { allowReactivate: true });
   }
   return { kind, matchId: match.id, linkedMeetings: linked.count };
@@ -284,6 +294,48 @@ export async function ensureMatchForMeetingPairSafe(pair: MeetingPair): Promise<
     });
     return null;
   }
+}
+
+/**
+ * Saf (KARAR-146): eşleşme süre dolumuyla tamamlanmalı mı? Görüşmesi hiç olmayan eşleşmeye
+ * dokunulmaz (onu TT-04 eşitlemesi yönetir); önünde görüşme varsa (bitişi gelecekte) beklenir.
+ */
+export function isMatchIdleForCompletion(lastMeetingEndsAt: Date | null, now: Date): boolean {
+  if (!lastMeetingEndsAt) return false;
+  const cutoff = now.getTime() - MATCH_AUTO_COMPLETE_IDLE_DAYS * 24 * 60 * 60 * 1000;
+  return lastMeetingEndsAt.getTime() < cutoff;
+}
+
+/**
+ * KARAR-146: son görüşmesinin üzerinden `MATCH_AUTO_COMPLETE_IDLE_DAYS` gün geçmiş AKTİF
+ * eşleşmeleri "Tamamlandı" yapar (cron, günde bir). Bildirim göndermez. Koşullu yazım: arada
+ * durum değiştiyse üzerine yazmaz. Yalnız sayı döner — kişi verisi yok.
+ */
+export async function completeIdleMatches(now: Date = new Date()): Promise<{ checked: number; completed: number }> {
+  const active = await prisma.match.findMany({
+    where:  { status: 'ACTIVE' },
+    select: { id: true, tenantId: true, mentor: { select: { userId: true } }, menti: { select: { userId: true } } },
+  });
+
+  let completed = 0;
+  for (const match of active) {
+    const last = await prisma.meeting.aggregate({
+      where: {
+        tenantId:     match.tenantId,
+        mentorUserId: match.mentor.userId,
+        mentiUserId:  match.menti.userId,
+        status:       { in: MATCH_FORMING_MEETING_STATUSES },
+      },
+      _max: { endsAt: true },
+    });
+    if (!isMatchIdleForCompletion(last._max.endsAt, now)) continue;
+    const { count } = await prisma.match.updateMany({
+      where: { id: match.id, tenantId: match.tenantId, status: 'ACTIVE' },
+      data:  { status: 'COMPLETED' },
+    });
+    completed += count;
+  }
+  return { checked: active.length, completed };
 }
 
 export interface MatchBackfillReport {
