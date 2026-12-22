@@ -4,8 +4,9 @@
  *
  * Kayıt ucu herkese açıktır; hesap sahipliği şifreyle kanıtlanmadan `reopenRejectedTenant` ÇAĞRILMAZ.
  */
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
+import { logger } from './logger.js';
 import { invalidateTenant } from './tenantCache.js';
 import { recordSignupConsent } from './consentService.js';
 import { releasedTenantSlug } from '../utils/tenantSlug.js';
@@ -14,15 +15,19 @@ import { releasedTenantSlug } from '../utils/tenantSlug.js';
 export const REAPPLICANT_SELECT = {
   id: true, email: true, fullName: true, role: true, tenantId: true,
   password: true, authProvider: true, isActive: true, approvalStatus: true,
-  tenant: { select: { verificationStatus: true, verificationNote: true } },
+  tenant: { select: { isActive: true, verificationStatus: true, verificationNote: true } },
   memberships: { where: { role: 'ADMIN', isActive: true }, select: { tenantId: true } },
 } satisfies Prisma.UserSelect;
 
 export type RegisteredUser = Prisma.UserGetPayload<{ select: typeof REAPPLICANT_SELECT }>;
 
-/** Hesap, reddedilmiş kurumun etkin yöneticisi mi? (Şifre kontrolü çağıranda.) Saf fonksiyon. */
+/**
+ * Hesap, reddedilmiş kurumun etkin yöneticisi mi? (Şifre kontrolü çağıranda.) Saf fonksiyon.
+ * Pasif kurum bu yoldan AÇILMAZ: dondurmayı yalnız platform kaldırabilir.
+ */
 export function canReapplyForTenant(user: RegisteredUser): user is RegisteredUser & { password: string } {
   return user.tenant.verificationStatus === 'REJECTED'
+    && user.tenant.isActive
     && user.memberships.some((m) => m.tenantId === user.tenantId)
     && user.isActive
     && user.approvalStatus === 'APPROVED'
@@ -60,13 +65,22 @@ export interface ReapplicationInput {
   proof?: string;
 }
 
-/** Kurumu yeniden incelemeye alır. Kurum bu arada reddedilmiş olmaktan çıktıysa `null` döner. */
+/**
+ * Kurumu yeniden incelemeye alır. Kurum bu arada başka duruma geçtiyse (onay, dondurma, çift gönderim) `null`; istenen adresi eşzamanlı
+ * başka başvuru aldıysa `'SLUG_TAKEN'` döner (hiçbir şey yazılmaz).
+ */
 export async function reopenRejectedTenant(user: RegisteredUser, input: ReapplicationInput) {
   const { fullName, tenantName, slug, slugHolderId, programTemplate, institutionRole, proof } = input;
 
   const reopened = await prisma.$transaction(async (tx) => {
-    const current = await tx.tenant.findUnique({ where: { id: user.tenantId }, select: { verificationStatus: true } });
-    if (current?.verificationStatus !== 'REJECTED') return null;
+    // Koşullu tek yazım: durum denetimi ile geçiş aynı anda olur, eşzamanlı ikinci istek 0 satır görür.
+    const claimed = await tx.tenant.updateMany({
+      where: { id: user.tenantId, verificationStatus: 'REJECTED', isActive: true },
+      // Reddedilmiş kurum e-posta alan adına bakılmadan İNSAN incelemesine döner (otomatik onay yok).
+      // Ortak havuz kapanır: incelemedeki kurum başka kurumların adaylarını görmemeli.
+      data:  { verificationStatus: 'PENDING_REVIEW', verifiedAt: null, isSharedPoolActive: false },
+    });
+    if (claimed.count === 0) return null;
 
     if (slugHolderId) {
       await tx.tenant.updateMany({
@@ -76,17 +90,13 @@ export async function reopenRejectedTenant(user: RegisteredUser, input: Reapplic
     }
 
     const tenant = await tx.tenant.update({
-      where: { id: user.tenantId, verificationStatus: 'REJECTED' },
+      where: { id: user.tenantId },
       data: {
         name: tenantName,
         slug,
         programTemplate,
-        // Reddedilmiş kurum e-posta alan adına bakılmadan İNSAN incelemesine döner (otomatik onay yok).
-        verificationStatus: 'PENDING_REVIEW',
-        verifiedAt:         null,
-        verificationNote:   buildReapplicationNote({ institutionRole, proof }, user.tenant.verificationNote),
-        isActive:           true, // super-admin reddi kurumu pasifleştirir
-        kvkkConsentAt:      new Date(),
+        verificationNote: buildReapplicationNote({ institutionRole, proof }, user.tenant.verificationNote),
+        kvkkConsentAt:    new Date(),
       },
     });
     const admin = await tx.user.update({
@@ -97,9 +107,14 @@ export async function reopenRejectedTenant(user: RegisteredUser, input: Reapplic
     await recordSignupConsent({ tenantId: tenant.id }, 'SELF_SERVE', { db: tx });
     await recordSignupConsent({ userId: user.id }, 'SELF_SERVE', { db: tx });
     return { tenant, user: admin };
+  }).catch((err: unknown) => {
+    // Bu işlemde değişen tek tekil alan `slug`.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') return 'SLUG_TAKEN' as const;
+    throw err;
   });
 
-  if (reopened) {
+  if (reopened && reopened !== 'SLUG_TAKEN') {
+    void logger.info('AUDIT', 'TENANT_REAPPLIED', { userId: user.id, tenantId: user.tenantId });
     invalidateTenant(user.tenantId);
     if (slugHolderId) invalidateTenant(slugHolderId);
   }

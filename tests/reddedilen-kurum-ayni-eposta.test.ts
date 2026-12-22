@@ -45,7 +45,7 @@ describe('Reddedilen kurum — aynı e-postayla yeniden başvuru', () => {
   const tenantRow = (id = tenantId) => testPrisma.tenant.findUniqueOrThrow({ where: { id } });
 
   it('doğru şifre → aynı kurum incelemeye döner, oturum açılır, ret nedeni saklanır', async () => {
-    await testPrisma.tenant.update({ where: { id: tenantId }, data: { isActive: false } });
+    await testPrisma.tenant.update({ where: { id: tenantId }, data: { isSharedPoolActive: true } });
     const res = await apply().expect(201);
 
     expect(res.body.tenant).toMatchObject({ id: tenantId, slug: SLUG, name: 'Yeni Kurum Adı', verificationStatus: 'PENDING_REVIEW' });
@@ -54,7 +54,7 @@ describe('Reddedilen kurum — aynı e-postayla yeniden başvuru', () => {
     expect(await testPrisma.user.count()).toBe(1);
 
     const row = await tenantRow();
-    expect(row).toMatchObject({ verificationStatus: 'PENDING_REVIEW', isActive: true, verifiedAt: null });
+    expect(row).toMatchObject({ verificationStatus: 'PENDING_REVIEW', isSharedPoolActive: false, verifiedAt: null });
     expect(JSON.parse(row.verificationNote!)).toEqual({
       institutionRole: 'Koordinatör', proof: 'https://ornek.org/ekip', previousRejectionNote: 'Kanıt yetersiz',
     });
@@ -88,6 +88,33 @@ describe('Reddedilen kurum — aynı e-postayla yeniden başvuru', () => {
       expect(mocks.already).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('dondurulmuş (pasif) reddedilmiş kurum doğru şifreyle bile açılmaz', async () => {
+    await testPrisma.tenant.update({ where: { id: tenantId }, data: { isActive: false } });
+    const res = await apply().expect(201);
+    expect(res.body.tenant).toBeNull();
+    expect(res.body.accessToken).toBeUndefined();
+    expect(await tenantRow()).toMatchObject({ verificationStatus: 'REJECTED', isActive: false });
+    expect(mocks.already).toHaveBeenCalledTimes(1);
+  });
+
+  it('eşzamanlı çift gönderim hata vermez, başvuru bir kez açılır', async () => {
+    const results = await Promise.all([apply(), apply(), apply()]);
+    // Geç kalan istek adresi artık incelemedeki kurumda görürse 409 alır; 500 hiçbir durumda dönmez.
+    for (const r of results) expect([201, 409]).toContain(r.status);
+    expect(results.filter((r) => r.body.tenant)).toHaveLength(1);
+    expect(mocks.help).not.toHaveBeenCalled();
+  });
+
+  it('aynı adresi eşzamanlı isteyen iki reddedilmiş kurumdan biri 409 alır', async () => {
+    const second = await createAdminUser((await createTenant({ verificationStatus: 'REJECTED' })).id);
+    const results = await Promise.all([
+      apply({ slug: 'ortak-adres' }),
+      apply({ slug: 'ortak-adres', email: second.email, password: second.rawPassword }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await testPrisma.tenant.count({ where: { verificationStatus: 'PENDING_REVIEW' } })).toBe(1);
+  });
 
   it('reddedilen kurumun yönetici olmayan üyesi kurumu yeniden açamaz', async () => {
     const member = await createUser({ tenantId, role: 'MENTOR' });

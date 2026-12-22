@@ -225,6 +225,11 @@ const SelfServeRegisterSchema = z.object({
   verificationNote: z.string().min(1).max(1000).optional(),
 });
 
+const SLUG_TAKEN_BODY = {
+  error:   'SLUG_MEVCUT',
+  message: 'Bu kurum adresi (slug) zaten kullanılıyor. Farklı bir tane deneyin.',
+} as const;
+
 export async function selfServeRegister(req: Request, res: Response) {
   const parsed = validateRequest(SelfServeRegisterSchema, req.body, res);
   if (!parsed.success) return parsed.response;
@@ -244,10 +249,7 @@ export async function selfServeRegister(req: Request, res: Response) {
   ]);
 
   if (slugExists && slugExists.verificationStatus !== 'REJECTED') {
-    return res.status(409).json({
-      error:   'SLUG_MEVCUT',
-      message: 'Bu kurum adresi (slug) zaten kullanılıyor. Farklı bir tane deneyin.',
-    });
+    return res.status(409).json(SLUG_TAKEN_BODY);
   }
   // Kurum adresi (slug) çakışması AÇIK kalır: kurum adresi zaten herkese açık bir bilgidir
   // (üyeler /join/<slug> linkiyle katılır; check-slug ucu da aynı bilgiyi public verir) → kişi
@@ -270,6 +272,7 @@ export async function selfServeRegister(req: Request, res: Response) {
       fullName: name, tenantName, slug, programTemplate, institutionRole, proof: verificationNote,
       slugHolderId: slugExists && slugExists.id !== reapplicant.tenantId ? slugExists.id : undefined,
     });
+    if (reopened === 'SLUG_TAKEN') return res.status(409).json(SLUG_TAKEN_BODY);
     if (reopened) {
       return respondWithAdminSession(res, 'Başvurunuz alındı. Platform ekibimiz en kısa sürede inceleyecektir.', reopened);
     }
@@ -283,7 +286,7 @@ export async function selfServeRegister(req: Request, res: Response) {
     // Bilinen sınır: gövdede tenant/accessToken yok (null) — komşu uçtaki `user: null` ile aynı
     // kalıntı; tam ayırt-edilemezlik oturumsuz kayıt (ürün kararı) gerektirir.
     // Şifresi tutmayan yeniden başvuruya ne yapacağı yalnız E-POSTAYLA söylenir (yanıt aynı kalır).
-    const notify = reapplicant ? sendTenantReapplyHelpEmail : sendAlreadyRegisteredEmail;
+    const notify = reapplicant && !ownsRejectedTenant ? sendTenantReapplyHelpEmail : sendAlreadyRegisteredEmail;
     void notify({ toEmail: email, userName: emailExists.fullName });
     return res.status(201).json({
       message: successMessage,
