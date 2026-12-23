@@ -191,7 +191,7 @@ function expected(c: Case): { status: number; reason?: RegExp } {
   if (c.slot === 'wrongFormat' || c.slot === 'wrongDuration') return { status: 409, reason: /format veya süre/ };
   if (c.busy === 'ownPending') return { status: 409, reason: /zaten bir talebin/ };
   if (c.busy === 'mentorApproved' || c.busy === 'mentiElsewhere') return { status: 409, reason: /onaylanmış bir görüşme/ };
-  if (c.weekly === 'full') return { status: 409, reason: /limitinize ulaştınız/ };
+  if (c.weekly === 'full') return { status: 409, reason: /sınırına ulaştın/ };
   if (c.pair === 'blocked') return { status: 403, reason: /ISLEM_YAPILAMIYOR/ };
   return { status: 201 };
 }

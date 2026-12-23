@@ -8,9 +8,9 @@
  *
  * Skor kurgusu (varsayılan ağırlık sektör %60 / DISC %40, DISC_COMPATIBILITY matrisi):
  *   - menti: discType 'D', sectorTags ['t1','t2']
- *   - "dusuk" aday: discType 'D', sectorTags ['t1']  → sektör 50 + DISC(D→D=60) → totalScore 54
- *   - "yuksek" aday: discType 'C', sectorTags ['t1'] → sektör 50 + DISC(C→D=85) → totalScore 64
- * 60 barajıyla 54 < 60 < 64 → net bir "altında/üstünde" ayrımı verir.
+ *   - "dusuk" aday: discType 'D', sectorTags ['t1']  → sektör 90 + DISC(D→D=60) → totalScore 78
+ *   - "yuksek" aday: discType 'C', sectorTags ['t1'] → sektör 90 + DISC(C→D=85) → totalScore 88
+ * 80 barajıyla 78 < 80 < 88 → net bir "altında/üstünde" ayrımı verir.
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
@@ -37,8 +37,8 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
 
   async function seedMentiAndCandidates() {
     const menti = await createMenti(tenant.id, { discType: 'D', sectorTags: ['t1', 't2'] });
-    const dusuk  = await createMentor(tenant.id, { discType: 'D', sectorTags: ['t1'] }); // totalScore 54
-    const yuksek = await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] }); // totalScore 64
+    const dusuk  = await createMentor(tenant.id, { discType: 'D', sectorTags: ['t1'] }); // totalScore 78
+    const yuksek = await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] }); // totalScore 88
     // PILOT-D: baraj yalnız en az MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD (5) mentör geçerse uygulanır —
     // dışlama senaryosu için 4 ek "yüksek" aday (toplam 5 geçen).
     for (let i = 0; i < 4; i++) await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] });
@@ -62,7 +62,7 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
   }
 
   it('KARAR-104 A: barajı geçenlerin hiçbiri randevuya açık değilse baraj altındaki mentör de görünür', async () => {
-    await setThreshold(tenant, 60);
+    await setThreshold(tenant, 80);
     const { menti, dusuk, yuksek } = await seedMentiAndCandidates();
     await testPrisma.availabilityBlock.deleteMany({ where: { userId: yuksek.id } });
 
@@ -71,8 +71,8 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
     expect(ids.at(-1)).toBe(dusuk.id);
   });
 
-  it('eşik altındaki mentör menti listesinde yok (eşik 60 → skoru 54 olan yok, 64 olan var)', async () => {
-    await setThreshold(tenant, 60);
+  it('eşik altındaki mentör menti listesinde yok (eşik 80 → skoru 78 olan yok, 88 olan var)', async () => {
+    await setThreshold(tenant, 80);
     const { menti, dusuk, yuksek } = await seedMentiAndCandidates();
 
     const ids = (await mentorMatchesOf(menti)).map((i) => i.mentorId);
@@ -81,7 +81,7 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
   });
 
   it('kurum eşiği değişince liste değişir — sabit sayı YOK, kurumun kendi ayarı geçerli', async () => {
-    await setThreshold(tenant, 60);
+    await setThreshold(tenant, 80);
     const { menti, dusuk, yuksek } = await seedMentiAndCandidates();
 
     const idsHighThreshold = (await mentorMatchesOf(menti)).map((i) => i.mentorId);
@@ -110,10 +110,10 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
   });
 
   it('PILOT-D: 5ten az mentör barajı geçerse baraj altındakiler de görünür, geçenlerin arkasında', async () => {
-    await setThreshold(tenant, 60);
+    await setThreshold(tenant, 80);
     const menti = await createMenti(tenant.id, { discType: 'D', sectorTags: ['t1', 't2'] });
-    const dusuk  = await createMentor(tenant.id, { discType: 'D', sectorTags: ['t1'] }); // 54
-    const yuksek = await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] }); // 64
+    const dusuk  = await createMentor(tenant.id, { discType: 'D', sectorTags: ['t1'] }); // 78
+    const yuksek = await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] }); // 88
 
     const ids = (await mentorMatchesOf(menti)).map((i) => i.mentorId);
     expect(ids).toEqual([yuksek.id, dusuk.id]);
@@ -133,7 +133,7 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
   });
 
   it('negatif: istemci eşik parametresi gönderse de kurum barajı gevşemez (sunucu tenant değerini kullanır)', async () => {
-    await setThreshold(tenant, 60);
+    await setThreshold(tenant, 80);
     const { menti, dusuk, yuksek } = await seedMentiAndCandidates();
 
     // Route'ta böyle bir query alanı TANIMLI DEĞİL (MentorMatchQuerySchema yalnız `limit` alır) —

@@ -91,6 +91,12 @@ jobs:
           docker run --rm -v uploads_check:/app/uploads menti-backend:ci sh -c 'echo ok > uploads/deneme.txt'
           docker run --rm -v uploads_check:/app/uploads menti-backend:ci grep -qx ok uploads/deneme.txt
 
+      # /health `uploads` alanı aygıt numarasına bakar: volume varken farklı, yokken aynı olmalı.
+      - name: Volume ayrı aygıt olarak görünür (/health uploads ölçütü)
+        run: |
+          docker run --rm -v uploads_check:/app/uploads menti-backend:ci sh -c '[ "$(stat -c %d uploads)" != "$(stat -c %d /)" ]'
+          docker run --rm menti-backend:ci sh -c '[ "$(stat -c %d uploads)" = "$(stat -c %d /)" ]'
+
       - name: Ağsız — Prisma CLI sürümü ve motorlar
         run: |
           set -o pipefail

@@ -5,6 +5,7 @@ import { CATCH_ALL_SECTOR_TAG } from '../services/scoring.js';
 import { prisma } from '../db.js';
 import { socialUrlSchema } from '../services/socialUrl.js';
 import { fullNameSchema } from '../services/fullName.js';
+import { sanitizeTags, SKILL_TAG_MAX_LENGTH } from '../services/profileTags.js';
 import { validateRequest } from '../middleware/validate.js';
 import {
   DiscResultCardWriteSchema,
@@ -22,18 +23,6 @@ const SECTOR_TAG_SCHEMA = z
     'Etiket yalnızca harf, rakam, boşluk ve - & / . karakterlerini içerebilir.',
   )
   .transform((t) => t.trim().toLowerCase());
-
-// ─── UserProfile etiket alanları için sanitizasyon (SECTOR_TAG_SCHEMA ile aynı ruh) ──
-// Poison prevention: trim + lowercase + whitelist regex + uzunluk + dedupe.
-// Non-throwing: geçersiz/uzun girdiler ELENİR (mevcut onboarding akışı 400 ile kırılmaz).
-const TAG_SAFE_REGEX = /^[a-zğüşıöç0-9\s\-&\/\.,'()]+$/;
-function sanitizeTags(raw: string[] | undefined, maxLen = 80): string[] {
-  if (!Array.isArray(raw)) return [];
-  const out = raw
-    .map((t) => (typeof t === 'string' ? t.trim().toLowerCase() : ''))
-    .filter((t) => t.length > 0 && t.length <= maxLen && TAG_SAFE_REGEX.test(t));
-  return [...new Set(out)];
-}
 
 // Frontend SECTORS etiketleri → IndustryNode.code (taksonomi ağacı; seed.ts INDUSTRY_TREE).
 // Anahtarlar aynı JS .toLowerCase() ile üretilir → gelen (lowercase) sector ile birebir eşleşir.
@@ -371,7 +360,7 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
   // Diğer alanlar yalnız gönderildiyse yazılır (SADE: mevcut veri korunur).
   const profileSectorData = {
     industryCode: SECTOR_TO_INDUSTRY_CODE.get(sector) ?? null,
-    ...(skills          !== undefined && { skillTags:   sanitizeTags(skills, 60) }),
+    ...(skills          !== undefined && { skillTags:   sanitizeTags(skills, SKILL_TAG_MAX_LENGTH) }),
     ...(goals           !== undefined && { goalTags:    sanitizeTags(goals, 60) }),
     ...(experienceYears !== undefined && { yearsExp:    experienceYears }),
     ...(schools         !== undefined && { schools:     sanitizeTags(schools, 120) }),

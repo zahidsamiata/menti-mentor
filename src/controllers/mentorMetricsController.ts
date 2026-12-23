@@ -12,6 +12,7 @@ import { prisma } from '../db.js';
 import { MeetingStatus } from '@prisma/client';
 import { maskNpsSample } from '../services/mask.js';
 import { maskRatingAverage } from '../services/checkInMetrics.js';
+import { computeProfileCompleteness, type MissingCore } from '../services/profile-completeness.service.js';
 import { CONFIRMED_HELD_WHERE } from '../services/meetingConfirmation.js';
 
 // "Aktif menti" = mentörle iptal/bekleme dışı (gerçekleşen ya da planlanan) görüşmesi olan menti.
@@ -43,6 +44,11 @@ export interface MentorMetricsResponse {
   totalMentoringHours: number;
   isCertified: boolean;
   activeMentees: { id: string; fullName: string }[];
+  /**
+   * Kartı mentilere "Sınırlı" gösteren eksik; tamsa null. Menti listesindeki etiketle aynı kural
+   * (computeProfileCompleteness). Mentör ana sayfası bununla uyarır.
+   */
+  missingProfileCore: MissingCore | null;
 }
 
 /**
@@ -65,6 +71,7 @@ export function buildMentorMetricsResponse(input: {
   menteeRatingSampleSize: number;
   totalDurationMin: number | null;
   isCertified: boolean;
+  missingProfileCore: MissingCore | null;
 }): MentorMetricsResponse {
   const nps = maskNpsSample({ avgNps: input.avgNpsRaw, sampleSize: input.npsSampleSize });
   const rating = maskRatingAverage(input.avgMenteeRatingRaw, input.menteeRatingSampleSize);
@@ -81,7 +88,20 @@ export function buildMentorMetricsResponse(input: {
     totalMentoringHours: Math.round((input.totalDurationMin ?? 0) / 60),
     isCertified: input.isCertified,
     activeMentees: input.activeMentees,
+    missingProfileCore: input.missingProfileCore,
   };
+}
+
+/**
+ * Profil satırı hiç yoksa menti listesi kartı "Sınırlı" gösterir (matching.ts); burada da eksik sayılır.
+ * `homeTenantId`: profil kişinin kayıtlı olduğu kurumla okunur; konuk mentörde istek kurumu farklıdır.
+ */
+async function findMissingProfileCore(mentorId: string, homeTenantId: string): Promise<MissingCore | null> {
+  try {
+    return (await computeProfileCompleteness(mentorId, homeTenantId)).missingCore;
+  } catch {
+    return 'SKILLS';
+  }
 }
 
 /**
@@ -150,7 +170,7 @@ export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Res
       // kurumuyla sınırlar, doğrudan sorgu diğer kurumdaki sertifikayı bulamaz.
       prisma.tenantMembership.findFirst({
         where: { userId: mentorId, tenantId },
-        select: { user: { select: { memberships: { where: { isCertified: true }, select: { id: true }, take: 1 } } } },
+        select: { user: { select: { tenantId: true, memberships: { where: { isCertified: true }, select: { id: true }, take: 1 } } } },
       }),
     ]);
 
@@ -175,6 +195,7 @@ export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Res
       menteeRatingSampleSize: menteeRatingAgg._count.overallRating,
       totalDurationMin: durationAgg._sum.durationMin,
       isCertified: (membership?.user.memberships.length ?? 0) > 0,
+      missingProfileCore: membership ? await findMissingProfileCore(mentorId, membership.user.tenantId) : null,
     }),
   );
 }

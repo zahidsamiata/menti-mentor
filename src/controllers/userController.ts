@@ -4,6 +4,7 @@ import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { socialUrlSchema, websiteUrlSchema } from '../services/socialUrl.js';
 import { fullNameSchema } from '../services/fullName.js';
+import { sanitizeTags, SKILL_TAG_MAX_LENGTH } from '../services/profileTags.js';
 import { sendAdminNewUserNotification } from '../services/emailService.js';
 import { notifyAdminsPendingUser } from '../services/notificationService.js';
 import {
@@ -427,6 +428,11 @@ const UpdateMyProfileSchema = z.object({
   mentorVisibilityEnabled: z.boolean().optional(),
 }).strict();
 
+function skillTagsUpsert(skills: string[]) {
+  const skillTags = sanitizeTags(skills, SKILL_TAG_MAX_LENGTH);
+  return { upsert: { create: { skillTags }, update: { skillTags } } };
+}
+
 export async function updateMyProfile(req: RequestWithTenant, res: Response) {
   if (!req.auth) return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI' });
 
@@ -463,6 +469,9 @@ export async function updateMyProfile(req: RequestWithTenant, res: Response) {
       ...(pastProjects     !== undefined && { pastProjects }),
       ...(volunteerHistory !== undefined && { volunteerHistory }),
       ...(mentorVisibilityEnabled !== undefined && { mentorVisibilityEnabled }),
+      // "Sınırlı" etiketi UserProfile.skillTags'e bakar. Yalnız User.skills yazılırsa kayıttan sonra
+      // profilinden beceri ekleyen mentörün etiketi hiç kalkmaz; iki alan aynı yazımda güncellenir.
+      ...(rest.skills !== undefined && { userProfile: skillTagsUpsert(rest.skills) }),
     },
     select: {
       id:               true,

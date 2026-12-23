@@ -20,7 +20,7 @@ export async function createReport(req: RequestWithTenant, res: Response) {
 
   const targetId = req.params['id'] as string;
   if (targetId === req.auth.userId) {
-    return res.status(400).json({ error: 'GECERSIZ_HEDEF', message: 'Kendinizi şikayet edemezsiniz.' });
+    return res.status(400).json({ error: 'GECERSIZ_HEDEF', message: 'Kendini şikâyet edemezsin.' });
   }
 
   const parsed = validateRequest(CreateReportSchema, req.body, res);
@@ -39,7 +39,7 @@ export async function createReport(req: RequestWithTenant, res: Response) {
     select: { id: true },
   });
   if (existing) {
-    return res.status(409).json({ error: 'ZATEN_SIKAYET', message: 'Bu kullanıcı için zaten bir şikayetiniz inceleniyor.' });
+    return res.status(409).json({ error: 'ZATEN_SIKAYET', message: 'Bu kullanıcı için zaten bir şikâyetin inceleniyor.' });
   }
 
   const report = await prisma.userReport.create({

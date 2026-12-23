@@ -7,8 +7,8 @@
  *
  * Skor kurgusu — gerçek scoring.ts formülü (sektör %60 / DISC %40) kullanılır, mock YOK:
  *   - menti: discType 'D', sectorTags ['t1','t2']
- *   - "dusuk" aday: discType 'D', sectorTags ['t1']  → sektör 50 + DISC(D→D=60) → totalScore 54
- *   - "yuksek" aday: discType 'C', sectorTags ['t1'] → sektör 50 + DISC(C→D=85) → totalScore 64
+ *   - "dusuk" aday: discType 'D', sectorTags ['t1']  → sektör 90 + DISC(D→D=60) → totalScore 78
+ *   - "yuksek" aday: discType 'C', sectorTags ['t1'] → sektör 90 + DISC(C→D=85) → totalScore 88
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -62,10 +62,10 @@ function mentor(id: string, discType: 'D' | 'I' | 'S' | 'C', sectorTags: string[
   };
 }
 
-const dusuk  = mentor('dusuk', 'D', ['t1']);  // totalScore 54
-const yuksek = mentor('yuksek', 'C', ['t1']); // totalScore 64
+const dusuk  = mentor('dusuk', 'D', ['t1']);  // totalScore 78
+const yuksek = mentor('yuksek', 'C', ['t1']); // totalScore 88
 // PILOT-D: baraj yalnız en az MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD (5) mentör geçerse uygulanır.
-const yuksekler = Array.from({ length: 4 }, (_, i) => mentor(`yuksek${i + 2}`, 'C', ['t1'])); // hepsi 64
+const yuksekler = Array.from({ length: 4 }, (_, i) => mentor(`yuksek${i + 2}`, 'C', ['t1'])); // hepsi 88
 const yuksekIds = ['yuksek', ...yuksekler.map((m) => m.id)];
 
 describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
@@ -78,18 +78,18 @@ describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
     blockFindFirst.mockResolvedValue({ id: 'blk-1' });
   });
 
-  it('eşik altındaki mentör listede yok (5+ mentör geçiyorsa; eşik 60 → 54 dışlanır, 64 kalır)', async () => {
-    tenantFindUnique.mockResolvedValue({ blockedPairs: [], minMatchScoreThreshold: 60 });
+  it('eşik altındaki mentör listede yok (5+ mentör geçiyorsa; eşik 80 → 78 dışlanır, 88 kalır)', async () => {
+    tenantFindUnique.mockResolvedValue({ blockedPairs: [], minMatchScoreThreshold: 80 });
     userFindMany.mockResolvedValueOnce([dusuk, yuksek, ...yuksekler]);
 
     const { items } = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
 
     expect(items.map((m) => m.mentorId).sort()).toEqual([...yuksekIds].sort());
-    expect(items.find((m) => m.mentorId === 'yuksek')!.totalScore).toBe(64);
+    expect(items.find((m) => m.mentorId === 'yuksek')!.totalScore).toBe(88);
   });
 
   it('kurum eşiği değişince liste değişir — sabit sayı YOK', async () => {
-    tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 60 });
+    tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 80 });
     userFindMany.mockResolvedValueOnce([dusuk, yuksek, ...yuksekler]);
     const strict = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
     expect(strict.items.map((m) => m.mentorId)).not.toContain('dusuk');
@@ -101,7 +101,7 @@ describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
   });
 
   it('PILOT-D: 5ten az mentör barajı geçerse baraj altındakiler de görünür — geçenlerin ARKASINDA', async () => {
-    tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 60 });
+    tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 80 });
     userFindMany.mockResolvedValueOnce([dusuk, yuksek]);
 
     const { items, total } = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
@@ -120,7 +120,7 @@ describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
   });
 
   it('KARAR-104 A: barajı geçenlerin HİÇBİRİ randevuya açık değilse baraj altındakiler de görünür', async () => {
-    tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 60 });
+    tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 80 });
     userFindMany.mockResolvedValueOnce([dusuk, yuksek, ...yuksekler]);
     blockFindFirst.mockResolvedValue(null); // geçenlerin hiçbirinde aktif müsaitlik yok
 
@@ -132,7 +132,7 @@ describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
   });
 
   it('KARAR-104 A: barajı geçenlerin hepsinin görünürlüğü kapalıysa da baraj altındakiler görünür', async () => {
-    tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 60 });
+    tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 80 });
     const hidden = [yuksek, ...yuksekler].map((m) => ({ ...m, mentorVisibilityEnabled: false }));
     userFindMany.mockResolvedValueOnce([dusuk, ...hidden]);
 

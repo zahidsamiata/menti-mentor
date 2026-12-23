@@ -65,7 +65,7 @@ describe('Aynı çift, dört ekran, tek puan', () => {
     const pending = await http.get('/api/meetings?status=PENDING').set(headers(mentor)).expect(200);
     expect(pending.body.items[0].fit).toEqual({
       score: Math.round(expected),
-      reason: 'Ortak sektör ve ilgi alanları · İletişim tarzları uyumlu',
+      reason: 'Ortak sektör · İletişim tarzları uyumlu',
     });
 
     await http.post(`/api/meetings/${meeting.id}/approve`).set(headers(mentor))
@@ -99,7 +99,7 @@ describe('Puanın gerekçesi', () => {
   it('kişilikler birbirine uzaksa "iletişim tarzları uyumlu" denmez', async () => {
     await withBigFive(await createMentor(tenantId), ocean(100, 100, 100, 100, 100));
     const menti = await withBigFive(await createMenti(tenantId), ocean(20, 20, 20, 20, 20));
-    expect((await mentorList(menti))[0].compatibilityReason).toBe('Ortak sektör ve ilgi alanları');
+    expect((await mentorList(menti))[0].compatibilityReason).toBe('Ortak sektör');
   });
 
   it('kimse barajı geçmezse liste yine kişilik uyumuna göre sıralanır ve doğru sebebi söyler', async () => {

@@ -51,7 +51,7 @@ export async function getRankedMentisForMentor(req: RequestWithTenant, res: Resp
   if (!isAdmin && !isOwner) {
     return res.status(403).json({
       error: 'YETKISIZ',
-      message: 'Yalnızca kendi aday listenizi görüntüleyebilirsiniz.',
+      message: 'Yalnızca kendi aday listeni görüntüleyebilirsin.',
     });
   }
 
@@ -162,7 +162,11 @@ export async function getMentorMatchDetailForMenti(req: RequestWithTenant, res: 
   });
   if (!detail) return res.status(404).json({ error: 'NOT_FOUND', message: 'Mentör bulunamadı.' });
 
-  return res.json({ mentor: buildMentiFacingMentorItem(detail.mentor), commonGround: detail.commonGround });
+  return res.json({
+    mentor: buildMentiFacingMentorItem(detail.mentor),
+    mentiArchetype: detail.mentiArchetype,
+    commonGround: detail.commonGround,
+  });
 }
 
 const OptInSchema = z.object({

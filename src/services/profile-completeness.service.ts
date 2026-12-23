@@ -17,19 +17,23 @@ const MAX_PERCENT      = 98;
  *  - Sektör kodu (industryCode) şartı kaldırıldı: "Diğer" sektörü bilinçli bir cevaptır ve kod
  *    üretmez (taksonomi bileşeni nötr kalır). Şart dururken "Diğer" seçen mentör kalıcı soluk kalıyordu.
  */
-function isCoreComplete(p: {
+function readCore(p: {
   archetype: string | null;
   skillTags: string[];
   user: { discType: string | null; bigFiveProfile: unknown } | null;
-}): boolean {
+}): { hasPersonality: boolean; hasSkills: boolean } {
   const hasBigFive = config.features.bigFiveTestEnabled && parseBigFiveProfile(p.user?.bigFiveProfile ?? null) !== null;
   const hasPersonality = !!p.archetype || !!p.user?.discType || hasBigFive;
-  return hasPersonality && Array.isArray(p.skillTags) && p.skillTags.length > 0;
+  return { hasPersonality, hasSkills: Array.isArray(p.skillTags) && p.skillTags.length > 0 };
 }
+
+export type MissingCore = 'PERSONALITY' | 'SKILLS';
 
 export interface CompletenessResult {
   percent: number;
   coreComplete: boolean;
+  /** Çekirdeğin eksik parçası; tamamsa null. İkisi de eksikse önce kişilik testi istenir. */
+  missingCore: MissingCore | null;
   followupCount: number;
   feedbackCount: number;
   remainingHint: string;
@@ -49,7 +53,9 @@ export async function computeProfileCompleteness(
   });
   if (!profile) throw new Error(`UserProfile not found: ${userId}`);
 
-  const coreComplete = isCoreComplete(profile);
+  const { hasPersonality, hasSkills } = readCore(profile);
+  const coreComplete = hasPersonality && hasSkills;
+  const missingCore: MissingCore | null = !hasPersonality ? 'PERSONALITY' : !hasSkills ? 'SKILLS' : null;
 
   // KARAR-36 (a): derinleştirici soru katkısı yok — `answeredFollowup` tablosu hiç açılmadı; eski
   // yer tutucu sorgu her zaman 0 dönüyordu (arşiv: çatı docs/arsiv/silinenler-2026-12-21.md).
@@ -73,5 +79,5 @@ export async function computeProfileCompleteness(
     remainingHint = 'Profilin çok güçlü 💪';
   }
 
-  return { percent, coreComplete, followupCount, feedbackCount, remainingHint };
+  return { percent, coreComplete, missingCore, followupCount, feedbackCount, remainingHint };
 }

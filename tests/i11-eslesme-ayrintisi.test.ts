@@ -13,6 +13,7 @@ import { agent, tenantHeaders, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant, createMentor, createMenti } from './helpers/factories.js';
 import { signToken } from '../src/middleware/jwtAuth.js';
+import { classifyArchetype } from '../src/services/archetypeClassifier.js';
 import { buildCommonGround } from '../src/services/mentorMatchDetail.service.js';
 
 const tokenFor = (u: Pick<User, 'id' | 'tenantId' | 'role' | 'fullName'>) =>
@@ -74,6 +75,18 @@ describe('GET /mentis/:mentiId/mentor-matches/:mentorId', () => {
     for (const leaked of ['AG_KURMA', 'UNDERSTOOD', 'GUVENMIYORUM', 'discType', 'discScore', 'qualityMultiplier']) {
       expect(raw).not.toContain(leaked);
     }
+  });
+
+  it('AN-05: mentinin kendi kişilik kodu döner, ham puan dönmez; test çözülmediyse null', async () => {
+    const { menti, mentor } = await pair();
+    const get = () => http.get(url(menti.id, mentor.id)).set(tenantHeaders(tenant.id, tokenFor(menti))).expect(200);
+    expect((await get()).body.mentiArchetype).toBeNull();
+
+    const profile = { o: 61, c: 52, e: 50, a: 47, n: 44, answered: 5 };
+    await testPrisma.user.update({ where: { id: menti.id }, data: { bigFiveProfile: profile } });
+    const { body } = await get();
+    expect(body.mentiArchetype).toBe(classifyArchetype(profile, 'MENTI').primary);
+    expect(JSON.stringify(body)).not.toContain('bigFiveProfile');
   });
 
   it('başka kurumun mentörü ve onaysız mentör 404', async () => {

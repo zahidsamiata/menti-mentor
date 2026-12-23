@@ -57,14 +57,14 @@ export async function createFeedbackLog(req: RequestWithTenant, res: Response) {
   if (!req.auth) return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI' });
   if (req.auth.role === 'MENTOR') {
     if (mentorId !== req.auth.userId) {
-      return res.status(403).json({ error: 'YETKI_YETERSIZ', message: 'Yalnızca kendi adınıza geri bildirim yazabilirsiniz.' });
+      return res.status(403).json({ error: 'YETKI_YETERSIZ', message: 'Yalnızca kendi adına geri bildirim yazabilirsin.' });
     }
     const pairMeeting = await prisma.meeting.findFirst({
       where:  { tenantId: req.tenant.tenantId, mentorUserId: mentorId, mentiUserId: mentiId },
       select: { id: true },
     });
     if (!pairMeeting) {
-      return res.status(403).json({ error: 'YETKI_YETERSIZ', message: 'Yalnızca görüştüğünüz menti için geri bildirim yazabilirsiniz.' });
+      return res.status(403).json({ error: 'YETKI_YETERSIZ', message: 'Yalnızca görüştüğün menti için geri bildirim yazabilirsin.' });
     }
   }
 

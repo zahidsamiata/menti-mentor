@@ -194,7 +194,7 @@ async function checkWeeklyMeetingLimit(
   return { exceeded: existing + 1 > limit, limit };
 }
 
-const WEEKLY_LIMIT_MESSAGE = 'Bu hafta için görüşme limitinize ulaştınız.';
+const WEEKLY_LIMIT_MESSAGE = 'Bu hafta için görüşme sınırına ulaştın.';
 
 /**
  * TT-12: bekleyen (gelecek) talepler için "mentinin o haftaki onaylı görüşme sınırı dolu mu?"
@@ -285,7 +285,7 @@ export async function createMeeting(req: RequestWithTenant, res: Response) {
   // ADMIN kurum içinde herhangi bir menti adına açabilir (yönetici yolu).
   if (!req.auth) return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI' });
   if (req.auth.role === 'MENTI' && mentiId !== req.auth.userId) {
-    return res.status(403).json({ error: 'YETKI_YETERSIZ', message: 'Yalnızca kendi adınıza görüşme talebi oluşturabilirsiniz.' });
+    return res.status(403).json({ error: 'YETKI_YETERSIZ', message: 'Yalnızca kendi adına görüşme talebi oluşturabilirsin.' });
   }
 
   const [mentor, menti] = await Promise.all([
@@ -749,7 +749,7 @@ export async function bookMeeting(req: RequestWithTenant, res: Response) {
     });
     if (!match) return res.status(404).json({ error: 'Eşleşme bulunamadı.' });
     if (match.menti.userId !== userId) {
-      return res.status(403).json({ error: 'Bu eşleşme için görüşme oluşturma yetkiniz yok.' });
+      return res.status(403).json({ error: 'Bu eşleşme için görüşme oluşturma yetkin yok.' });
     }
     if (match.mentor.userId !== mentorUserId) {
       return sendValidationError(res, 'mentorUserId bu eşleşmenin mentörüyle uyuşmuyor.');
@@ -1054,10 +1054,10 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   }
 
   if (outcome.kind === 'not_found') {
-    return res.status(404).json({ error: 'Bekleyen görüşme bulunamadı veya yetkiniz yok.' });
+    return res.status(404).json({ error: 'Bekleyen görüşme bulunamadı veya yetkin yok.' });
   }
   if (outcome.kind === 'missing_link') {
-    return sendValidationError(res, 'Online görüşmeyi onaylamak için görüşme bağlantısı girmelisiniz.');
+    return sendValidationError(res, 'Online görüşmeyi onaylamak için görüşme bağlantısı girmelisin.');
   }
   if (outcome.kind === 'expired') {
     return res.status(409).json({
@@ -1070,7 +1070,7 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   }
   if (outcome.kind === 'weekly_limit') {
     return res.status(409).json({
-      error: 'Mentinin bu hafta için onaylı görüşme sınırı dolu. Talebi başka bir haftaya almasını isteyebilirsiniz.',
+      error: 'Mentinin bu hafta için onaylı görüşme sınırı dolu. Talebi başka bir haftaya almasını isteyebilirsin.',
     });
   }
   let { updated } = outcome;
@@ -1172,7 +1172,7 @@ export async function rejectMeetingByMentor(req: RequestWithTenant, res: Respons
     },
   });
   if (!meeting) {
-    return res.status(404).json({ error: 'Bekleyen görüşme bulunamadı veya yetkiniz yok.' });
+    return res.status(404).json({ error: 'Bekleyen görüşme bulunamadı veya yetkin yok.' });
   }
 
   const updated = await prisma.meeting.update({
@@ -1233,7 +1233,7 @@ export async function cancelMeeting(req: RequestWithTenant, res: Response) {
     select: { id: true, status: true, startsAt: true, mentorUserId: true, mentiUserId: true },
   });
   if (!meeting) {
-    return res.status(404).json({ error: 'NOT_FOUND', message: 'Görüşme bulunamadı veya yetkiniz yok.' });
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Görüşme bulunamadı veya yetkin yok.' });
   }
   if (meeting.status === MeetingStatus.CANCELLED) {
     return res.json({ meeting, alreadyCancelled: true });
@@ -1333,7 +1333,7 @@ export async function markMeetingNotHappened(req: RequestWithTenant, res: Respon
   if (!meeting) {
     return res.status(404).json({
       error:   'NOT_FOUND',
-      message: 'Tamamlanmış görüşme bulunamadı veya yetkiniz yok.',
+      message: 'Tamamlanmış görüşme bulunamadı veya yetkin yok.',
     });
   }
   // TT-02: taraflardan biri değerlendirdiyse (check-in) görüşme yapılmış sayılır — komşu
@@ -1378,7 +1378,7 @@ export async function reportMeetingNotHeld(req: RequestWithTenant, res: Response
     },
   });
   if (!meeting) {
-    return res.status(404).json({ error: 'NOT_FOUND', message: 'Görüşme bulunamadı veya yetkiniz yok.' });
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Görüşme bulunamadı veya yetkin yok.' });
   }
   if (meeting.status === MeetingStatus.CANCELLED && classifyCancellation(meeting) === 'not_happened') {
     return res.json({ meeting: { id: meeting.id, status: meeting.status }, alreadyReported: true });

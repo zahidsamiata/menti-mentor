@@ -1,8 +1,13 @@
+import { constants } from 'fs';
+import { access, stat } from 'fs/promises';
 import { prisma } from '../db.js';
 import { config } from '../config.js';
 import { logger } from './logger.js';
 import { getSmtpStatus, type SmtpStatus } from './emailService.js';
 import { isCronEnabled } from './cronScheduler.js';
+
+/** Profil fotoğraflarının yazıldığı klasörün durumu: ayrı diskte mi, konteynerin içinde mi. */
+export type UploadsStatus = 'persistent' | 'ephemeral' | 'unwritable';
 
 export interface HealthStatus {
   ok: boolean;
@@ -10,6 +15,8 @@ export interface HealthStatus {
   // V-01: son SMTP verify sonucu (önbellekli); V-11: zamanlanmış görevler açık mı.
   smtp: SmtpStatus;
   cron: 'enabled' | 'disabled';
+  // 'ephemeral' = klasör konteynerin kendi diskinde; her dağıtımda fotoğraflar silinir.
+  uploads: UploadsStatus;
   env: string;
   ts: string;
   version: string;
@@ -31,6 +38,20 @@ export function resolveBuildCommit(env: NodeJS.ProcessEnv): string {
     if (value && value !== 'unknown') return value;
   }
   return 'unknown';
+}
+
+/**
+ * Klasör kök dosya sisteminden ayrı bir aygıttaysa bağlı bir volume'dur ve dağıtımlar arasında kalır.
+ * `ok`'u etkilemez: fotoğraf diski bozukken uygulamanın tamamı "sağlıksız" sayılıp kapatılmasın.
+ */
+export async function getUploadsStatus(dir: string, rootDir = '/'): Promise<UploadsStatus> {
+  try {
+    await access(dir, constants.W_OK);
+    const [uploads, root] = await Promise.all([stat(dir), stat(rootDir)]);
+    return uploads.dev === root.dev ? 'ephemeral' : 'persistent';
+  } catch {
+    return 'unwritable';
+  }
 }
 
 /**
@@ -59,6 +80,7 @@ export async function getHealthStatus(): Promise<HealthStatus> {
     db,
     smtp: getSmtpStatus(),
     cron: isCronEnabled() ? 'enabled' : 'disabled',
+    uploads: await getUploadsStatus(config.upload.dir),
     env: config.nodeEnv,
     ts: new Date().toISOString(),
     version: process.env.npm_package_version ?? '0.1.0',

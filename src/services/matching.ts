@@ -329,22 +329,22 @@ export async function rankMentisForMentor(args: {
     items: looseFilter(scored).slice(0, limit).map((m) => ({
       ...m,
       fallbackLevel: 3 as const,
-      warnings: ['Uyum puanı kurumunuzun alt sınırının altında — ilerlemeden önce beklentileri konuşmanız önerilir.'],
+      warnings: ['Uyum puanı kurumunun alt sınırının altında. Başlamadan önce beklentileri konuşmanız iyi olur.'],
     })),
     fallbackLevel: 3,
   };
+}
+
+/** KARAR-54 (54.1 A): kişinin o roldeki arketip kodu — Big Five kapalıysa ya da profil yoksa null. */
+export function archetypeCodeFor(rawBigFive: unknown, role: 'MENTOR' | 'MENTI'): string | null {
+  const profile = readBigFive(rawBigFive);
+  return profile ? classifyArchetype(profile, role).primary : null;
 }
 
 /**
  * BF-3: Big Five profilini YALNIZ bayrak açıkken okur. Bayrak kapalı → her zaman null → kişilik
  * payı eski DISC formülüyle hesaplanır (davranış birebir aynı). Bozuk Json → null (DISC'e düşer).
  */
-/** KARAR-54 (54.1 A): mentörün arketip kodu — Big Five kapalıysa ya da profil yoksa null. */
-function mentorArchetypeCode(rawBigFive: unknown): string | null {
-  const profile = readBigFive(rawBigFive);
-  return profile ? classifyArchetype(profile, 'MENTOR').primary : null;
-}
-
 function readBigFive(raw: unknown) {
   return config.features.bigFiveTestEnabled ? parseBigFiveProfile(raw) : null;
 }
@@ -752,7 +752,7 @@ export async function rankMentorsForMenti(args: {
       isFaded,
       isCertified:     m.memberships.length > 0,
       about:           aboutById.get(m.id) ?? null,
-      archetype:       mentorArchetypeCode(m.bigFiveProfile),
+      archetype:       archetypeCodeFor(m.bigFiveProfile, 'MENTOR'),
     };
   });
 
