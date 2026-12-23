@@ -87,7 +87,7 @@ HTTP İstek
   ↓
 Tenant Middleware (X-Tenant-Id doğrulaması + JWT)
   ↓
-Rate Limiter (Tenant bazında)
+Rate Limiter (kullanıcı / IP bazında)
   ↓
 HTTP Access Logger
   ↓
@@ -106,7 +106,7 @@ Prisma (PostgreSQL)
 | `src/config.ts` | Ortam değişkeni doğrulaması (production güvenlik kontrolleri dahil) |
 | `src/db.ts` | Prisma client singleton |
 | `src/middleware/tenant.ts` | X-Tenant-Id çıkarma + JWT doğrulama + cross-tenant token kontrolü |
-| `src/middleware/rateLimiter.ts` | Tenant bazında istek sınırlaması |
+| `src/middleware/rateLimiter.ts` | Kullanıcı (girişsizse IP) bazında istek sınırlaması |
 | `src/middleware/requestLogger.ts` | HTTP erişim logu (JSON yapısal) |
 | `src/services/scoring.ts` | Sektör (%60) + DISC (%40) skor hesaplama |
 | `src/services/matching.ts` | `rankMentisForMentor` — fallback kademeli eşleştirme |
@@ -504,7 +504,7 @@ npm run test:scoring     # Scoring algoritması matematiksel doğrulama
 
 ### Rate Limiting
 
-- Tenant bazında: `RATE_LIMIT_RPM` env değişkeni (varsayılan 100 istek/dakika)
+- Kullanıcı başına (girişsiz istekte IP başına): `RATE_LIMIT_RPM` env değişkeni (varsayılan 100 istek/dakika)
 - Ice-breaker endpointi: 5 istek/dakika (LLM maliyet koruması)
 
 ### Job Board Genişletmesi

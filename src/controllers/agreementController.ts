@@ -5,11 +5,12 @@
  * İki taraf onaylamadan ACTIVE olmaz; ACTIVE olmadan sisteme görünmez.
  *
  * Endpoint haritası:
- *   POST   /api/agreements              → createAgreement   (MENTOR | MENTI)
+ *   GET    /api/agreements              → listAgreements    (self — yaşayan anlaşmalar + mentöre taslak hazırlayabileceği mentiler)
+ *   POST   /api/agreements              → createAgreement   (MENTOR — KARAR-109 A: mentör önerir, menti onaylar)
  *   POST   /api/agreements/:id/confirm  → confirmAgreement  (MENTOR | MENTI — kendi tarafını onaylar)
  *   GET    /api/agreements/active       → getActiveAgreement (self)
  *   POST   /api/agreements/:id/renew   → renewAgreement    (MENTOR | MENTI)
- *   POST   /api/agreements/:id/end     → endAgreement      (MENTOR | MENTI)
+ *   POST   /api/agreements/:id/end     → endAgreement      (MENTOR | MENTI; taslakta = mentör geri çeker / menti kabul etmez)
  */
 
 import { z } from 'zod';
@@ -40,7 +41,16 @@ const CreateAgreementSchema = z.object({
 // yenileme önceden kaydı RENEWED yapıp süresini uzatıyor, ama bu durum hiçbir listede yoktu
 // (anlaşma kayboluyor, bitirilemiyordu). Yeni yenilemeler kaydı yeniden ACTIVE yapar.
 const LIVE_AGREEMENT_STATUSES = ['DRAFT', 'ACTIVE', 'RENEWAL_PENDING', 'RENEWED'] as const;
-const ENDABLE_AGREEMENT_STATUSES: readonly string[] = ['ACTIVE', 'RENEWAL_PENDING', 'RENEWED'];
+// KARAR-109 A: taslak da kapatılabilir — menti kabul etmez ya da mentör geri çeker; sonra yeni taslak açılabilir.
+const ENDABLE_AGREEMENT_STATUSES: readonly string[] = LIVE_AGREEMENT_STATUSES;
+
+// Taslak yalnız ilişkisi başlamış çift için: mentörün kabul ettiği (ya da yapılmış) en az bir görüşme.
+const RELATIONSHIP_MEETING_STATUSES = ['APPROVED', 'SCHEDULED', 'IN_PROGRESS', 'COMPLETED'] as const;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+function agreementExpiry(durationWeeks: number, from: Date = new Date()): Date {
+  return new Date(from.getTime() + durationWeeks * WEEK_MS);
+}
 
 export async function createAgreement(req: RequestWithTenant, res: Response) {
   if (!req.auth) return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI' });
@@ -53,9 +63,9 @@ export async function createAgreement(req: RequestWithTenant, res: Response) {
   const callerId = req.auth?.userId;
   const isAdmin  = req.auth?.role === 'ADMIN';
 
-  // Çağıran anlaşmanın tarafı (mentor veya menti) ya da admin olmalı
-  if (!isAdmin && callerId !== d.mentorId && callerId !== d.mentiId) {
-    return res.status(403).json({ error: 'YETKISIZ', message: 'Anlaşma yalnızca taraflar veya admin tarafından oluşturulabilir.' });
+  // KARAR-109 A: taslağı anlaşmanın mentörü hazırlar (yönetici adına oluşturma yolu korunur).
+  if (!isAdmin && callerId !== d.mentorId) {
+    return res.status(403).json({ error: 'YETKISIZ', message: 'Anlaşma taslağını yalnızca mentör hazırlayabilir.' });
   }
 
   // Her iki kullanıcı da bu tenant'a üye olmalı. AJ-105: rol bu kurumdaki üyelikten (User.role değil).
@@ -76,6 +86,22 @@ export async function createAgreement(req: RequestWithTenant, res: Response) {
     return res.status(403).json({ error: 'ISLEM_YAPILAMIYOR', message: 'Bu işlem şu anda gerçekleştirilemiyor.' });
   }
 
+  if (!isAdmin) {
+    const meeting = await prisma.meeting.findFirst({
+      where: {
+        tenantId, mentorUserId: d.mentorId, mentiUserId: d.mentiId,
+        status: { in: [...RELATIONSHIP_MEETING_STATUSES] },
+      },
+      select: { id: true },
+    });
+    if (!meeting) {
+      return res.status(409).json({
+        error: 'GORUSME_YOK',
+        message: 'Anlaşma taslağı hazırlamak için bu mentiyle onaylanmış en az bir görüşmeniz olmalı.',
+      });
+    }
+  }
+
   // Zaten aktif anlaşma var mı?
   const existing = await prisma.mentorshipAgreement.findFirst({
     where: { tenantId, mentorId: d.mentorId, mentiId: d.mentiId, status: { in: [...LIVE_AGREEMENT_STATUSES] } },
@@ -84,8 +110,6 @@ export async function createAgreement(req: RequestWithTenant, res: Response) {
   if (existing) {
     return res.status(409).json({ error: 'ANLAŞMA_MEVCUT', message: 'Bu çift için zaten aktif bir anlaşma var.', existing });
   }
-
-  const expiresAt = new Date(Date.now() + d.durationWeeks * 7 * 24 * 60 * 60 * 1000);
 
   const agreement = await prisma.mentorshipAgreement.create({
     data: {
@@ -100,7 +124,9 @@ export async function createAgreement(req: RequestWithTenant, res: Response) {
       mentiGoal:            d.mentiGoal,
       agendaOwner:          d.agendaOwner,
       privacyAgreed:        true,
-      expiresAt,
+      expiresAt:            agreementExpiry(d.durationWeeks),
+      // Taslağı hazırlayan mentör onu zaten kabul etmiş sayılır; geriye yalnız mentinin onayı kalır.
+      mentorConfirmedAt:    callerId === d.mentorId ? new Date() : null,
     },
   });
 
@@ -133,7 +159,11 @@ export async function confirmAgreement(req: RequestWithTenant, res: Response) {
   // İki taraf da onayladıysa ACTIVE yap
   const mentorConfirmed = isMentor ? new Date() : agreement.mentorConfirmedAt;
   const mentiConfirmed  = isMenti  ? new Date() : agreement.mentiConfirmedAt;
-  if (mentorConfirmed && mentiConfirmed) data['status'] = 'ACTIVE';
+  if (mentorConfirmed && mentiConfirmed) {
+    data['status'] = 'ACTIVE';
+    // Süre onayla başlar: taslağın bekleme süresi anlaşmadan yenmez.
+    data['expiresAt'] = agreementExpiry(agreement.durationWeeks);
+  }
 
   const updated = await prisma.mentorshipAgreement.update({
     where: { id: agreementId },
@@ -142,6 +172,54 @@ export async function confirmAgreement(req: RequestWithTenant, res: Response) {
 
   void logger.info('SYSTEM', 'Anlaşma onaylandı', { agreementId, userId, newStatus: updated.status });
   return res.json(updated);
+}
+
+const AGREEMENT_LIST_SELECT = {
+  id: true, tenantId: true, mentorId: true, mentiId: true, matchId: true,
+  meetingFrequency: true, communicationChannel: true, durationWeeks: true, targetMeetings: true,
+  mentiGoal: true, agendaOwner: true, privacyAgreed: true,
+  mentorConfirmedAt: true, mentiConfirmedAt: true,
+  status: true, renewalAskedAt: true, expiresAt: true, createdAt: true, updatedAt: true,
+  mentor: { select: { id: true, fullName: true } },
+  menti:  { select: { id: true, fullName: true } },
+} as const;
+
+/**
+ * Oturumdaki kullanıcının yaşayan anlaşmaları. `draftableMentees`: mentör olarak kabul ettiği
+ * görüşmesi olan, henüz yaşayan anlaşması bulunmayan mentiler (menti için hep boş).
+ */
+export async function listAgreements(req: RequestWithTenant, res: Response) {
+  if (!req.auth) return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI' });
+
+  const userId   = req.auth.userId;
+  const tenantId = req.tenant.tenantId;
+
+  const [items, meetings] = await Promise.all([
+    prisma.mentorshipAgreement.findMany({
+      where: {
+        tenantId,
+        status: { in: [...LIVE_AGREEMENT_STATUSES] },
+        OR: [{ mentorId: userId }, { mentiId: userId }],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: AGREEMENT_LIST_SELECT,
+    }),
+    prisma.meeting.findMany({
+      where: {
+        tenantId, mentorUserId: userId,
+        status: { in: [...RELATIONSHIP_MEETING_STATUSES] },
+        menti: { isActive: true, ...activeMemberRoleWhere(tenantId, 'MENTI') },
+      },
+      distinct: ['mentiUserId'],
+      orderBy: { startsAt: 'desc' },
+      select: { menti: { select: { id: true, fullName: true } } },
+    }),
+  ]);
+
+  const mentiIdsWithAgreement = new Set(items.filter((a) => a.mentorId === userId).map((a) => a.mentiId));
+  const draftableMentees = meetings.map((m) => m.menti).filter((m) => !mentiIdsWithAgreement.has(m.id));
+
+  return res.json({ items, draftableMentees });
 }
 
 export async function getActiveAgreement(req: RequestWithTenant, res: Response) {
@@ -182,7 +260,7 @@ export async function renewAgreement(req: RequestWithTenant, res: Response) {
     return res.status(403).json({ error: 'YETKI_YETERSIZ' });
   }
 
-  const newExpiresAt = new Date(Date.now() + agreement.durationWeeks * 7 * 24 * 60 * 60 * 1000);
+  const newExpiresAt = agreementExpiry(agreement.durationWeeks);
   const updated = await prisma.mentorshipAgreement.update({
     where: { id: agreementId },
     // Yenilenen anlaşma yeniden ACTIVE: listede kalır, bir sonraki bitişte yenileme tekrar sorulur.
@@ -204,7 +282,7 @@ export async function endAgreement(req: RequestWithTenant, res: Response) {
   });
   if (!agreement) return res.status(404).json({ error: 'NOT_FOUND' });
   if (!ENDABLE_AGREEMENT_STATUSES.includes(agreement.status)) {
-    return res.status(409).json({ error: 'DURUM_HATASI', message: 'Yalnızca aktif anlaşmalar bitirilebilir.' });
+    return res.status(409).json({ error: 'DURUM_HATASI', message: 'Bu anlaşma zaten kapanmış.' });
   }
   if (agreement.mentorId !== userId && agreement.mentiId !== userId) {
     return res.status(403).json({ error: 'YETKI_YETERSIZ' });
