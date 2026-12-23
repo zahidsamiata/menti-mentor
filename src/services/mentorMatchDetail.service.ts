@@ -12,7 +12,7 @@
 import type { MentiNeed, MentorStrength, PriorityValue, SupportApproach } from '@prisma/client';
 import { prisma } from '../db.js';
 import { normalizeSectorTag } from './mask.js';
-import { rankMentorsForMenti, type RankedMentor } from './matching.js';
+import { archetypeCodeFor, rankMentorsForMenti, type RankedMentor } from './matching.js';
 import { CATCH_ALL_SECTOR_TAG } from './scoring.js';
 
 /** Mentinin ihtiyacına (S1) karşılık gelen mentör desteği. İki liste aynı sırayla tasarlandı. */
@@ -78,7 +78,7 @@ export async function getMentorMatchDetail(args: {
   mentiId: string;
   mentorId: string;
   tenantId: string;
-}): Promise<{ mentor: RankedMentor; commonGround: MatchCommonGround } | null> {
+}): Promise<{ mentor: RankedMentor; mentiArchetype: string | null; commonGround: MatchCommonGround } | null> {
   const { mentiId, mentorId, tenantId } = args;
   const page = await rankMentorsForMenti({ mentiId, mentiTenantId: tenantId, mentorId, limit: 1 });
   const mentor = page.items[0];
@@ -87,7 +87,7 @@ export async function getMentorMatchDetail(args: {
   const [menti, mentorAnswers] = await Promise.all([
     prisma.user.findFirst({
       where: { id: mentiId, tenantId },
-      select: { sectorTags: true, mentiNeeds: true, supportApproach: true, priorityValue: true },
+      select: { sectorTags: true, mentiNeeds: true, supportApproach: true, priorityValue: true, bigFiveProfile: true },
     }),
     prisma.user.findFirst({
       where: { id: mentorId, tenantId },
@@ -98,6 +98,8 @@ export async function getMentorMatchDetail(args: {
 
   return {
     mentor,
+    // AN-05: ikiliye özel metin için mentinin KENDİ tipi — yalnız kod, puan dönmez (KARAR-60 A).
+    mentiArchetype: archetypeCodeFor(menti.bigFiveProfile, 'MENTI'),
     commonGround: buildCommonGround(menti, { sectorTags: mentor.sectorTags, ...(mentorAnswers ?? NO_ANSWERS) }),
   };
 }
