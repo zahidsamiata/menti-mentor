@@ -120,7 +120,7 @@ describe('Toplam skor: bütün parametre birleşimleri', () => {
         const mentiTags = TAGS.slice(0, own);
         // Fazladan "x" etiketi: mentörün başka sektörleri skoru değiştirmez.
         const mentorTags = [...TAGS.slice(0, shared), 'x'];
-        const sector = own === 0 ? 0 : round1((shared / own) * 100);
+        const sector = shared === 0 ? 0 : round1(80 + 20 * (shared / own));
         for (const mentiDisc of DISC) for (const mentorDisc of DISC) for (const mentiVector of VECTORS)
           for (const bf of BIG_FIVE) for (const sectorWeight of SECTOR_WEIGHTS) for (const qualityMultiplier of QUALITY) {
             const discWeight = Math.round((1 - sectorWeight) * 100) / 100;

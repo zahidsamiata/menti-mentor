@@ -16,7 +16,7 @@ function expectClose(actual: number, expected: number, tolerance = 0.1): void {
 
 describe('PS-09 · sektör skoru', () => {
   it('Tam örtüşme (3/3)', () => expectClose(computeSectorScore(['tech', 'finance', 'ai'], ['tech', 'finance', 'ai']), 100));
-  it('Kısmi örtüşme (2/3)', () => expectClose(computeSectorScore(['tech', 'finance', 'ai'], ['tech', 'finance', 'law']), 66.7));
+  it('Kısmi örtüşme (2/3)', () => expectClose(computeSectorScore(['tech', 'finance', 'ai'], ['tech', 'finance', 'law']), 93.3));
   it('Sıfır örtüşme', () => expectClose(computeSectorScore(['tech'], ['finance']), 0));
   it('Menti etiketi yok', () => expectClose(computeSectorScore([], ['tech']), 0));
   it('Mentor etiketi yok', () => expectClose(computeSectorScore(['tech'], []), 0));
@@ -44,14 +44,14 @@ describe('PS-09 · toplam skor (sector*0.6 + disc*0.4)', () => {
     const result = computeTotalScore({ mentiTags: ['finance'], mentorTags: ['tech'], mentiDisc: undefined, mentorDisc: undefined });
     expectClose(result.totalScore, 20);
   });
-  it('Kısmi sektör + düşük DISC (~52)', () => {
+  it('Kısmi sektör + düşük DISC (~68)', () => {
     const result = computeTotalScore({
       mentiTags: ['tech', 'finance', 'ai'],
       mentorTags: ['tech', 'finance', 'law'],
       mentiDisc: 'S',
       mentorDisc: 'D',
     });
-    expectClose(result.totalScore, 52, 1);
+    expectClose(result.totalScore, 68, 1);
   });
 });
 

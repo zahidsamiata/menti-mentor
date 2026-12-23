@@ -3,7 +3,7 @@
  * Bu dosyayı `npx tsx src/services/scoring.test-cases.ts` ile çalıştırın.
  *
  * Formüller:
- *   sectorScore = kesişim / mentiTagSayısı × 100   (0-100)
+ *   sectorScore = kesişim yoksa 0; varsa 80 + 20 × kesişim / mentiTagSayısı   (0-100)
  *   discScore   = DISC_COMPATIBILITY[mentorDisc][mentiDisc]  (0-100)
  *   totalScore  = sectorScore × 0.60 + discScore × 0.40     (0-100)
  *
@@ -48,7 +48,7 @@ console.log('\n=== SEKTÖR SKORU TESTLERİ ===');
 assert('Tam örtüşme (3/3)', computeSectorScore(['tech', 'finance', 'ai'], ['tech', 'finance', 'ai']), 100);
 
 // Kısmi örtüşme: 2/3 etiket örtüşüyor
-assert('Kısmi örtüşme (2/3)', computeSectorScore(['tech', 'finance', 'ai'], ['tech', 'finance', 'law']), 66.7);
+assert('Kısmi örtüşme (2/3)', computeSectorScore(['tech', 'finance', 'ai'], ['tech', 'finance', 'law']), 93.3);
 
 // Sıfır örtüşme
 assert('Sıfır örtüşme', computeSectorScore(['tech'], ['finance']), 0);
@@ -108,14 +108,14 @@ const t2 = computeTotalScore({
 });
 assert('Sıfır sektör + nötr DISC (20)', t2.totalScore, 20);
 
-// sector=66.7, disc=30 (D→S) → 66.7*0.6 + 30*0.4 = 40.02+12 = 52
+// sector=93.3, disc=30 (D→S) → 93.3*0.6 + 30*0.4 = 56+12 = 68
 const t3 = computeTotalScore({
   mentiTags: ['tech', 'finance', 'ai'],
   mentorTags: ['tech', 'finance', 'law'],
   mentiDisc: 'S',
   mentorDisc: 'D',
 });
-assert('Kısmi sektör + düşük DISC (~52)', t3.totalScore, 52, 1);
+assert('Kısmi sektör + düşük DISC (~68)', t3.totalScore, 68, 1);
 
 // ANTI-MATCH testleri BF-2 (KARAR-65 = B) ile kaldırıldı: isAntiMatch artık yok.
 

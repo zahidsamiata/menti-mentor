@@ -13,13 +13,14 @@
  * Varsayılan 0.6/0.4'te sektör uyumlu aday önde kalır → ağırlık okuma satırı sabit varsayılana
  * çevrilirse "karakter ağır" testleri kırmızı olur (mutasyon kanıtı).
  *
- * Skor hesabı (DISC_COMPATIBILITY: S satırı D=35 S=75 · C satırı D=85 · S→D=35):
+ * Skor hesabı (alan uyumu: tek ortak alan 1/1 → 100, 1/2 → 90 · DISC_COMPATIBILITY: S satırı S=75 C=65 ·
+ * D sütunu D=60 I=70). Kısmi ile tam ortaklık arası 10 puan olduğundan kişilik farkı da 10 seçildi:
  *   mentör→menti (mentör S, etiket teknoloji):
- *     A = sektör 100, DISC 35 (menti D) · B = sektör 50, DISC 75 (menti S)
- *     0.70/0.30 → A 80.5, B 57.5   ·   0.40/0.60 → A 61, B 65
+ *     A = alan 100, DISC 65 (menti C) · B = alan 90, DISC 75 (menti S)
+ *     0.70/0.30 → A 89.5, B 85.5   ·   0.40/0.60 → A 79, B 81
  *   menti→mentör (menti D, etiket teknoloji+finans):
- *     A = sektör 100, DISC 35 (mentör S) · B = sektör 50, DISC 85 (mentör C)
- *     0.70/0.30 → A 80.5, B 60.5   ·   0.40/0.60 → A 61, B 71
+ *     A = alan 100, DISC 60 (mentör D) · B = alan 90, DISC 70 (mentör I)
+ *     0.70/0.30 → A 88, B 84   ·   0.40/0.60 → A 76, B 78
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -90,10 +91,10 @@ function candidate(id: string, sectorTags: string[], discType: 'D' | 'I' | 'S' |
 }
 
 describe('AJ-93 · kurum ağırlığı sıralamayı değiştirir — mentör → menti (rankMentisForMentor)', () => {
-  // A: sektör uyumlu (100), DISC zayıf (mentör S ↔ menti D = 35)
-  // B: sektör yarım (50), DISC uyumlu (mentör S ↔ menti S = 75)
+  // A: sektör uyumlu (100), DISC daha düşük (mentör S ↔ menti C = 65)
+  // B: sektör kısmi (90), DISC uyumlu (mentör S ↔ menti S = 75)
   const pool = (tenantId: string) => [
-    candidate('menti-a-sektor', ['teknoloji'], 'D', tenantId),
+    candidate('menti-a-sektor', ['teknoloji'], 'C', tenantId),
     candidate('menti-b-disc', ['teknoloji', 'saglik'], 'S', tenantId),
   ];
 
@@ -117,7 +118,7 @@ describe('AJ-93 · kurum ağırlığı sıralamayı değiştirir — mentör →
     expect(getAlgorithmWeights).toHaveBeenCalledWith(SEKTOR_AGIR_TENANT);
     expect(fallbackLevel).toBe(0);
     expect(items.map((m) => m.mentiId)).toEqual(['menti-a-sektor', 'menti-b-disc']);
-    expect(items.map((m) => m.totalScore)).toEqual([80.5, 57.5]);
+    expect(items.map((m) => m.totalScore)).toEqual([89.5, 85.5]);
   });
 
   it('karakter ağır kurum (0.40/0.60): AYNI iki adayda DISC uyumlu aday önde', async () => {
@@ -127,16 +128,16 @@ describe('AJ-93 · kurum ağırlığı sıralamayı değiştirir — mentör →
     expect(getAlgorithmWeights).toHaveBeenCalledWith(KARAKTER_AGIR_TENANT);
     expect(fallbackLevel).toBe(0);
     expect(items.map((m) => m.mentiId)).toEqual(['menti-b-disc', 'menti-a-sektor']);
-    expect(items.map((m) => m.totalScore)).toEqual([65, 61]);
+    expect(items.map((m) => m.totalScore)).toEqual([81, 79]);
   });
 });
 
 describe('AJ-93 · kurum ağırlığı sıralamayı değiştirir — menti → mentör (rankMentorsForMenti)', () => {
-  // A: sektör uyumlu (100), DISC zayıf (mentör S ↔ menti D = 35)
-  // B: sektör yarım (50), DISC uyumlu (mentör C ↔ menti D = 85)
+  // A: sektör uyumlu (100), DISC daha düşük (mentör D ↔ menti D = 60)
+  // B: sektör kısmi (90), DISC uyumlu (mentör I ↔ menti D = 70)
   const pool = (tenantId: string) => [
-    candidate('mentor-a-sektor', ['teknoloji', 'finans'], 'S', tenantId),
-    candidate('mentor-b-disc', ['teknoloji'], 'C', tenantId),
+    candidate('mentor-a-sektor', ['teknoloji', 'finans'], 'D', tenantId),
+    candidate('mentor-b-disc', ['teknoloji'], 'I', tenantId),
   ];
 
   beforeEach(() => {
@@ -158,7 +159,7 @@ describe('AJ-93 · kurum ağırlığı sıralamayı değiştirir — menti → m
 
     expect(getAlgorithmWeights).toHaveBeenCalledWith(SEKTOR_AGIR_TENANT);
     expect(items.map((m) => m.mentorId)).toEqual(['mentor-a-sektor', 'mentor-b-disc']);
-    expect(items.map((m) => m.totalScore)).toEqual([80.5, 60.5]);
+    expect(items.map((m) => m.totalScore)).toEqual([88, 84]);
   });
 
   it('karakter ağır kurum (0.40/0.60): AYNI iki mentörde DISC uyumlu mentör önde', async () => {
@@ -167,6 +168,6 @@ describe('AJ-93 · kurum ağırlığı sıralamayı değiştirir — menti → m
 
     expect(getAlgorithmWeights).toHaveBeenCalledWith(KARAKTER_AGIR_TENANT);
     expect(items.map((m) => m.mentorId)).toEqual(['mentor-b-disc', 'mentor-a-sektor']);
-    expect(items.map((m) => m.totalScore)).toEqual([71, 61]);
+    expect(items.map((m) => m.totalScore)).toEqual([78, 76]);
   });
 });

@@ -66,6 +66,15 @@ function isFiniteNumber(value: unknown): value is number {
  */
 export const CATCH_ALL_SECTOR_TAG = 'diğer';
 
+/**
+ * En az bir ortak alan varsa verilen taban puan; kalan pay (100 − taban) ortaklık oranına göre eklenir.
+ * Neden taban: saf oran, kendini daha ayrıntılı anlatan mentiyi cezalandırıyordu (1 ortak alan 100 puan,
+ * ortak olmayan ikinci alan eklenince 50). PO onayı 2026-12-23; yeni formül pilot sonrası (KARAR-61 B).
+ */
+const SHARED_SECTOR_BASE_SCORE = 80;
+const MAX_SECTOR_SCORE = 100;
+
+/** Alan uyumu (0-100): ortak alan yoksa 0, varsa 80 + 20 × (ortak alan / mentinin alan sayısı). */
 export function computeSectorScore(mentiTags: string[], mentorTags: string[]): number {
   const mentiSet = new Set(mentiTags.map((t) => t.toLowerCase()).filter((t) => t !== CATCH_ALL_SECTOR_TAG));
   // Menti etiketi yoksa uyum ölçülemez → 0 döndür (fallback katmanı bunu yakalar)
@@ -75,7 +84,9 @@ export function computeSectorScore(mentiTags: string[], mentorTags: string[]): n
   for (const t of mentiSet) {
     if (mentorSet.has(t)) matches += 1;
   }
-  return Math.round((matches / mentiSet.size) * 1000) / 10;
+  if (matches === 0) return 0;
+  const overlapBonus = (MAX_SECTOR_SCORE - SHARED_SECTOR_BASE_SCORE) * (matches / mentiSet.size);
+  return Math.round((SHARED_SECTOR_BASE_SCORE + overlapBonus) * 10) / 10;
 }
 
 // DISC uyum matrisi: mentor satır, menti sütun
