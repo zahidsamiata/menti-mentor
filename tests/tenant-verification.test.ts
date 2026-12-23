@@ -2,7 +2,7 @@
  * Tenant Kayıt Doğrulama Testleri (İŞ 3)
  *
  * Kapsam:
- *  - Kurum domain'i → AUTO_APPROVED
+ *  - Kurum domain'i → PENDING_REVIEW (alan adı kurum kanıtı sayılmaz)
  *  - .edu.tr → PENDING_REVIEW
  *  - Generic e-posta → PENDING_REVIEW
  *  - PENDING_REVIEW tenant davet gönderemiyor (backend guard)
@@ -62,14 +62,14 @@ describe('Tenant Verification: Domain Sınıflandırma', () => {
     http = agent();
   });
 
-  it('kurumsal domain ile kayıt → AUTO_APPROVED ve aktif', async () => {
+  it('kurumsal görünen domain ile kayıt da → PENDING_REVIEW', async () => {
     const res = await http
       .post('/api/tenants/self-serve/register')
       .send(selfServeRegisterPayload('admin@dernekadi.org'))
       .expect(201);
 
-    expect(res.body.tenant.verificationStatus).toBe('AUTO_APPROVED');
-    expect(res.body.message).toContain('başarıyla oluşturuldu');
+    expect(res.body.tenant.verificationStatus).toBe('PENDING_REVIEW');
+    expect(res.body.message).toContain('inceleyecektir');
   });
 
   it('.edu.tr ile kayıt → PENDING_REVIEW', async () => {

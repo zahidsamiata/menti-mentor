@@ -41,26 +41,6 @@ function generateRefreshToken(): string {
   return crypto.randomBytes(64).toString('hex');
 }
 
-const GENERIC_EMAIL_DOMAINS = new Set([
-  'gmail.com', 'googlemail.com',
-  'hotmail.com', 'hotmail.co.uk',
-  'outlook.com',
-  'yahoo.com', 'yahoo.co.uk', 'ymail.com',
-  'yandex.com', 'yandex.ru',
-  'icloud.com', 'me.com', 'mac.com',
-  'proton.me', 'protonmail.com', 'protonmail.ch',
-  'live.com', 'msn.com', 'aol.com', 'mail.com',
-]);
-
-type DomainTier = 'INSTITUTION' | 'EDU' | 'GENERIC';
-
-function classifyEmailDomain(email: string): DomainTier {
-  const domain = email.split('@')[1]?.toLowerCase() ?? '';
-  if (GENERIC_EMAIL_DOMAINS.has(domain)) return 'GENERIC';
-  if (domain.endsWith('.edu.tr')) return 'EDU';
-  return 'INSTITUTION';
-}
-
 // ─── DISC Önizleme Motoru (kural tabanlı, LLM yok) ───────────────────────────
 
 const DISC_ARCHETYPES: Record<string, { name: string; emoji: string; power: string }> = {
@@ -220,7 +200,7 @@ const SelfServeRegisterSchema = z.object({
   programTemplate:  programTemplateSchema.default('OZEL'),
   // KVKK Md.5 — açık rıza zorunlu.
   kvkkConsent:      z.literal(true, { message: 'KVKK onayı zorunludur.' }),
-  // Doğrulama alanları — .edu.tr veya generic domain için zorunlu hale gelir (frontend kontrolü)
+  // Doğrulama alanları — her başvuruda istenir (zorunluluk frontend kontrolünde)
   institutionRole:  z.string().min(1).max(200).optional(),
   verificationNote: z.string().min(1).max(1000).optional(),
 });
@@ -235,9 +215,6 @@ export async function selfServeRegister(req: Request, res: Response) {
   if (!parsed.success) return parsed.response;
 
   const { email, password, name, tenantName, slug, programTemplate, institutionRole, verificationNote } = parsed.data;
-
-  const domainTier = classifyEmailDomain(email);
-  const verificationStatus = domainTier === 'INSTITUTION' ? 'AUTO_APPROVED' : 'PENDING_REVIEW';
 
   const [slugExists, emailExists] = await Promise.all([
     prisma.tenant.findUnique({
@@ -262,9 +239,7 @@ export async function selfServeRegister(req: Request, res: Response) {
   const ownsRejectedTenant = reapplicant ? await bcrypt.compare(password, reapplicant.password) : false;
   const hashedPassword = reapplicant ? '' : await bcrypt.hash(password, BCRYPT_ROUNDS);
 
-  const successMessage = verificationStatus === 'AUTO_APPROVED'
-    ? 'Kurumunuz başarıyla oluşturuldu.'
-    : 'Başvurunuz alındı. Platform ekibimiz en kısa sürede inceleyecektir.';
+  const successMessage = 'Başvurunuz alındı. Platform ekibimiz en kısa sürede inceleyecektir.';
 
   // Reddedilen kurumun yöneticisi aynı e-posta + kendi şifresiyle geldi → başvurusu yeniden açılır.
   if (reapplicant && ownsRejectedTenant) {
@@ -274,7 +249,7 @@ export async function selfServeRegister(req: Request, res: Response) {
     });
     if (reopened === 'SLUG_TAKEN') return res.status(409).json(SLUG_TAKEN_BODY);
     if (reopened) {
-      return respondWithAdminSession(res, 'Başvurunuz alındı. Platform ekibimiz en kısa sürede inceleyecektir.', reopened);
+      return respondWithAdminSession(res, successMessage, reopened);
     }
   }
 
@@ -323,7 +298,8 @@ export async function selfServeRegister(req: Request, res: Response) {
         programTemplate,
         unsubscribeToken:   crypto.randomUUID(),
         kvkkConsentAt:      new Date(),
-        verificationStatus,
+        // E-posta alan adı kurum kanıtı değildir (adresin sahipliği sorulmuyor) → her başvuru platform onayına düşer.
+        verificationStatus: 'PENDING_REVIEW',
         verificationNote:   combinedNote,
       },
     });
