@@ -7,6 +7,7 @@ import { signToken, verifyPlatformToken, PLATFORM_AUDIENCE } from '../middleware
 import { recordPlatformLogout } from '../services/platformSessionRevocation.js';
 import { logger } from '../services/logger.js';
 import { auditPlatformAction } from '../services/platformAudit.js';
+import { getTenantActivities } from '../services/platformTenantActivity.js';
 import { detectAnomalies } from '../services/abuseDetection.service.js';
 import { notifyTenantVerification } from '../services/tenantNotifications.js';
 import { maskName, maskContact, maskEmail } from '../services/mask.js';
@@ -429,8 +430,11 @@ export async function listAllTenants(req: Request, res: Response) {
     prisma.tenant.count(),
   ]);
 
+  const activities = await getTenantActivities(items.map((t) => t.id));
+  const rows = items.map((t) => ({ ...t, activity: activities.get(t.id) }));
+
   await auditPlatformAction('VIEW_ALL_TENANTS', req, { count: items.length, page });
-  return res.json({ items, total, page, limit });
+  return res.json({ items: rows, total, page, limit });
 }
 
 // POST /api/platform/tenants/:id/approve
