@@ -24,6 +24,7 @@ const base = {
   menteeRatingSampleSize: 0,
   totalDurationMin: null as number | null,
   isCertified: false,
+  missingProfileCore: null,
 };
 
 describe('buildMentorMetricsResponse — P-11 mentörlük saati', () => {
