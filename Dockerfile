@@ -43,6 +43,10 @@ COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=builder /app/node_modules/@prisma ./node_modules/@prisma
 COPY --from=builder /app/prisma ./prisma
 
+# Profil fotoğrafları (UPLOAD_DIR varsayılanı /app/uploads). Klasör imajda `backend` kullanıcısına ait
+# olmalı: /app root'undur, aksi hâlde yükleme izin hatası verir. Buraya bağlanan yeni volume da bu sahipliği devralır.
+RUN mkdir -p uploads && chown backend:nodejs uploads
+
 # V-16: /health'in commit alanı için — build sırasında geçilmezse 'unknown' kalır
 # (sabit ama yanlış bir sürüm göstermekten iyidir). Dokploy tarafı: 03-PO-ELLE-ISLER.md.
 ARG GIT_SHA=unknown
