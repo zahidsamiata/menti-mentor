@@ -4,20 +4,30 @@
  * Bu dosya globalSetup/DB bağlantısı olmadan tek başına çalışabilir:
  *   npx vitest run tests/scoring.unit.test.ts --reporter=verbose
  *
- * Kapsam: computeSectorScore Jaccard tabanlı değişken skor üretimi (P1 regresyon).
+ * Kapsam: computeSectorScore taban + oran skoru (P1 regresyon).
  */
 
 import { describe, it, expect } from 'vitest';
 import { computeSectorScore, applyQualityMultiplier, computeTotalScore } from '../src/services/scoring.js';
 
-describe('computeSectorScore: sabit 50 değil, Jaccard tabanlı değişken skor', () => {
+describe('computeSectorScore: ortak alan varsa 80 taban + oranına göre en çok 20', () => {
   it('tam eşleşme 100 döner', () => {
     expect(computeSectorScore(['teknoloji'], ['teknoloji'])).toBe(100);
   });
 
-  it('kısmi eşleşme doğru yüzde döner', () => {
-    // mentiTags 2 etiket, 1 eşleşme → 1/2 = %50
-    expect(computeSectorScore(['teknoloji', 'sanat'], ['teknoloji', 'finans'])).toBe(50);
+  it.each([
+    [['a'], ['a'], 100],
+    [['a', 'b'], ['a'], 90],
+    [['a', 'b', 'c'], ['a'], 86.7],
+    [['a', 'b', 'c'], ['a', 'b'], 93.3],
+    [['a', 'b', 'c'], ['x'], 0],
+  ])('menti %j, mentör %j → %d', (menti, mentor, expected) => {
+    expect(computeSectorScore(menti, mentor)).toBe(expected);
+  });
+
+  it('ortak olmayan ikinci alanı eklemek puanı sert düşürmez', () => {
+    const drop = computeSectorScore(['a'], ['a']) - computeSectorScore(['a', 'b'], ['a']);
+    expect(drop).toBe(10);
   });
 
   it('sıfır eşleşme 0 döner', () => {
@@ -34,7 +44,7 @@ describe('computeSectorScore: sabit 50 değil, Jaccard tabanlı değişken skor'
 
   it('üç farklı girdi üç farklı sonuç verir — sabit değer değil', () => {
     const s1 = computeSectorScore(['teknoloji'], ['teknoloji']);           // 100 (1/1)
-    const s2 = computeSectorScore(['teknoloji', 'sanat'], ['teknoloji']); // 50  (1/2)
+    const s2 = computeSectorScore(['teknoloji', 'sanat'], ['teknoloji']); // 90  (1/2)
     const s3 = computeSectorScore(['sağlık'], ['teknoloji']);              // 0   (0/1)
     expect(new Set([s1, s2, s3]).size).toBe(3);
   });
