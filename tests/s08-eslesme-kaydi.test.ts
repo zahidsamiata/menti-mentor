@@ -10,7 +10,7 @@ import { agent, loginAs, tenantHeaders, type TestAgent } from './helpers/request
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant, createMentor, createMenti, createAdminUser, createUserProfile } from './helpers/factories.js';
 import { signToken } from '../src/middleware/jwtAuth.js';
-import { runMatchBackfill, buildMatchScores, UNKNOWN_ARCHETYPE } from '../src/services/meetingMatch.service.js';
+import { runMatchBackfill, UNKNOWN_ARCHETYPE } from '../src/services/meetingMatch.service.js';
 import type { User } from '@prisma/client';
 
 function tokenFor(u: Pick<User, 'id' | 'tenantId' | 'role' | 'fullName'>): string {
@@ -64,8 +64,8 @@ describe('S-08: görüşme onayı → eşleşme kaydı', () => {
     expect(match.status).toBe('ACTIVE');
     expect(match.mentor.userId).toBe(mentor.id);
     expect(match.menti.userId).toBe(menti.id);
-    // Arketip yok → nötr karakter skoru + "UNKNOWN" yer tutucu.
-    expect(match.characterScore).toBe(50);
+    // Puan listelerdeki hesapla aynı (sektör 100, C mentör × D menti 85); arketip yok → "UNKNOWN".
+    expect(match).toMatchObject({ predictedScore: 94, sectorScore: 100, characterScore: 85 });
     expect(match.mentorArchetype).toBe(UNKNOWN_ARCHETYPE);
 
     const meeting = await testPrisma.meeting.findUnique({ where: { id: m.id }, select: { matchId: true } });
@@ -85,7 +85,7 @@ describe('S-08: görüşme onayı → eşleşme kaydı', () => {
     expect(linked).toBe(2);
   });
 
-  it('arketip varsa skor motoru kullanılır', async () => {
+  it('arketip kaydedilir ama puanı değiştirmez (puan listelerdeki hesapla aynı kalır)', async () => {
     await createUserProfile(mentor.id, { archetype: 'M1', archetypeRole: 'MENTOR' });
     await createUserProfile(menti.id, { archetype: 'm2' });
     const m = await pending(48);
@@ -93,7 +93,7 @@ describe('S-08: görüşme onayı → eşleşme kaydı', () => {
     const match = await testPrisma.match.findFirstOrThrow();
     expect(match.mentorArchetype).toBe('M1');
     expect(match.mentiArchetype).toBe('m2');
-    expect(match.characterScore).toBe(100); // COMPATIBILITY_MATRIX M1_m2
+    expect(match.predictedScore).toBe(94);
   });
 
   it('yönetici: Eşleşmeler listesi, KPI aktif eşleşme ve Mentörsüz Menti doğru sayar', async () => {
@@ -163,14 +163,5 @@ describe('S-08: geriye dönük doldurma (runMatchBackfill)', () => {
     const again = await runMatchBackfill({ apply: true });
     expect(again).toMatchObject({ missingMatches: 0, created: 0, linkedMeetings: 0 });
     expect(await testPrisma.match.count()).toBe(1);
-  });
-});
-
-describe('S-08: buildMatchScores (saf)', () => {
-  it('hard-gate çiftinde nötr karakter skoru kullanır, arketipleri korur', () => {
-    const s = buildMatchScores('M4', 'm3', 80);
-    expect(s.characterScore).toBe(50);
-    expect(s.predictedScore).toBe(68); // 0.6×80 + 0.4×50
-    expect(s.mentorArchetype).toBe('M4');
   });
 });

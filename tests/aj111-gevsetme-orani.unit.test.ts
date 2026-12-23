@@ -140,7 +140,7 @@ describe('AJ-111 · eşleştirme ucu — sayaç hatası yanıtı değiştirmez',
   const RESULT = {
     items: [{
       mentiId: 'm1', mentiName: 'Menti', mentiTenantId: 't1', mentiAvatarUrl: null,
-      totalScore: 50, sectorScore: 50, discScore: 50, confidence: 1, qualityMultiplier: 1,
+      totalScore: 50, sectorScore: 50, discScore: 50, confidence: 1,
       skills: [], fallbackLevel: 3 as const, warnings: ['uyarı'],
     }],
     fallbackLevel: 3 as const,

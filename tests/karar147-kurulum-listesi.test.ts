@@ -34,9 +34,11 @@ describe('KARAR-147 kurulum listesi', () => {
     const { id: tenantId } = await createTenant();
     const admin = await createAdminUser(tenantId);
     await testPrisma.tenant.update({ where: { id: tenantId }, data: { logoUrl: '/uploads/x.png' } });
-    await testPrisma.invitationLink.create({
-      data: { tenantId, role: 'MENTOR', expiresAt: new Date(Date.now() + 86_400_000) },
-    });
+    const expiresAt = new Date(Date.now() + 86_400_000);
+    // Sihirbazın kendiliğinden oluşturduğu toplu bağlantı davet sayılmaz.
+    await testPrisma.invitationLink.create({ data: { tenantId, role: 'MENTOR', expiresAt } });
+    expect(await doneSteps(admin)).toEqual(['logo']);
+    await testPrisma.invitationLink.create({ data: { tenantId, role: 'MENTOR', expiresAt, email: 'davetli@test.local' } });
     expect(await doneSteps(admin)).toEqual(['logo', 'invite_mentors']);
 
     const mentor = await createMentor(tenantId);

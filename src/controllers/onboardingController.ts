@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
+import { CATCH_ALL_SECTOR_TAG } from '../services/scoring.js';
 import { prisma } from '../db.js';
 import { socialUrlSchema } from '../services/socialUrl.js';
 import { fullNameSchema } from '../services/fullName.js';
@@ -53,6 +54,19 @@ const SECTOR_TO_INDUSTRY_CODE = new Map<string, string>(
     ['Akademi', 'EGT.AKD'],
   ] as Array<[string, string]>).map(([label, code]) => [label.toLowerCase(), code]),
 );
+
+/** Kayıt formunun sektör listesindeki değer mi (kayıtlı, küçük harfli biçimiyle)? */
+const isFormSector = (tag: string) => SECTOR_TO_INDUSTRY_CODE.has(tag) || tag === CATCH_ALL_SECTOR_TAG;
+
+/**
+ * Formda tek sektör seçilir. Kişi adımı yeniden kaydedip sektörünü DÜZELTİRSE eski seçimin yerine
+ * yenisi geçer — ikisi birden kalırsa sektör puanı yarıya iner. Formun dolu açıldığı değer, listedeki
+ * son form sektörüdür (ön yüz `pickSavedSector`); yalnız o değişir, diğer etiketler korunur.
+ */
+export function replaceSelectedSector(currentTags: string[], sector: string): string[] {
+  const previous = currentTags.filter(isFormSector).at(-1);
+  return [...new Set([...currentTags.filter((tag) => tag !== previous), sector])];
+}
 
 // ─── Türkçe Mizaç Arketip Kartları ───────────────────────────────────────────
 // "Aha Anı" verisi — DISC testi sonrası kullanıcıya anında gösterilir.
@@ -322,8 +336,7 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
     return res.status(404).json({ error: 'KULLANICI_BULUNAMADI', message: 'Kullanıcı bulunamadı.' });
   }
 
-  // Sektörü mevcut etiket listesine ekle (tekrar varsa seti temizle)
-  const mergedTags = [...new Set([...user.sectorTags, sector])];
+  const nextTags = replaceSelectedSector(user.sectorTags, sector);
 
   // experienceYears → selfProfile JSON bloğuna yaz (User modelinde ayrı alan yok) — yalnız gönderildiyse.
   const existingSelf = (user.selfProfile as Record<string, unknown>) ?? {};
@@ -331,7 +344,7 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
   const updated = await prisma.user.update({
     where: { id: user.id },
     data: {
-      sectorTags:  mergedTags,
+      sectorTags:  nextTags,
       ...(skills !== undefined && { skills }),
       ...(experienceYears !== undefined && { selfProfile: { ...existingSelf, experienceYears } }),
       // Rol-spesifik alanlar: yalnızca gönderilmişse güncelle

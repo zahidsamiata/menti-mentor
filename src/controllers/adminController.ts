@@ -9,6 +9,7 @@
 import { z } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
+import { mentorsWithEnoughRatings, NEUTRAL_QUALITY_MULTIPLIER } from '../services/scoring.js';
 import { prisma } from '../db.js';
 import { computeKpiStats, buildKpiReportRows, kpiReportFileName } from '../services/kpiReport.service.js';
 import { computeMentiNeedsDistribution } from '../services/mentiNeedsDistribution.service.js';
@@ -361,8 +362,13 @@ export async function adminListUsers(req: RequestWithTenant, res: Response) {
       where:  { tenantId: req.tenant.tenantId, userId: { in: userIds } },
       select: { userId: true, qualityMultiplier: true, learningJourneyCompletedAt: true },
     });
+    // Nötr başlangıç değeri (1.0) "3.0 / 5" diye okunur; yeterli değerlendirme yoksa puan YOK sayılır.
+    const neutralIds = memberships.filter((m) => m.qualityMultiplier === NEUTRAL_QUALITY_MULTIPLIER).map((m) => m.userId);
+    const rated = await mentorsWithEnoughRatings(neutralIds);
     for (const m of memberships) {
-      qualityByUser.set(m.userId, m.qualityMultiplier);
+      if (m.qualityMultiplier !== NEUTRAL_QUALITY_MULTIPLIER || rated.has(m.userId)) {
+        qualityByUser.set(m.userId, m.qualityMultiplier);
+      }
       if (m.learningJourneyCompletedAt) journeyByUser.set(m.userId, m.learningJourneyCompletedAt);
     }
   }
