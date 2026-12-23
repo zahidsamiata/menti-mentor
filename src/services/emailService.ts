@@ -653,7 +653,7 @@ export async function sendTenantApplicationAlert(args: {
     : 'Kurumsal e-posta adresiyle kaydolduğu için kendiliğinden onaylandı. Bir şey yapman gerekmiyor.';
   return send(
     args.toEmail,
-    `${heading}: ${args.tenantName}`,
+    heading, // başvuranın yazdığı ad konuya konmaz: konu, güvenilen gönderenden gelen serbest metin olmasın
     `<p>Merhaba,</p>
      <p><strong>${escapeHtml(args.tenantName)}</strong> platforma başvurdu.</p>
      <p>${nextStep}</p>

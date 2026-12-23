@@ -135,7 +135,8 @@ describe('Platform girişi — e-posta bağlantısı', () => {
 
     await vi.waitFor(() => expect(sentMails().filter((m) => m.to === OWNER)).toHaveLength(2));
     const [pending, auto] = sentMails().filter((m) => m.to === OWNER);
-    expect(pending!.subject).toBe('Yeni kurum kaydı: Kurum bekleyen');
+    expect(pending!.subject).toBe('Yeni kurum kaydı');
+    expect(pending!.html).toContain('Kurum bekleyen');
     expect(pending!.html).toContain('onayını bekliyor');
     expect(auto!.html).toContain('kendiliğinden onaylandı');
     for (const m of [pending!, auto!]) expect(m.html + m.subject).not.toMatch(/basvuran@|Basvuran Kisi/);
