@@ -83,6 +83,18 @@ export async function notifyMeetingRequestDeclined(
   });
 }
 
+/** COKLU: talep edilen saat başka talebe verildiğinde mentiye (saati kimin aldığı yazılmaz). */
+export async function notifyMeetingSlotTaken(
+  mentiId: string,
+  tenantId: string,
+): Promise<NotificationResult> {
+  return sendPushNotification(mentiId, {
+    title: 'Görüşme Talebiniz Hakkında',
+    body: 'Seçtiğiniz saat doldu. Mentörünüzün uygun olduğu başka bir saat için yeni talep gönderebilirsiniz.',
+    data: { action: 'OPEN_MEETINGS', tenantId },
+  });
+}
+
 /** PILOT-E: menti randevu talebi açtığında mentöre (POST /api/meetings/book). */
 export async function notifyMeetingRequestReceived(
   mentorId: string,

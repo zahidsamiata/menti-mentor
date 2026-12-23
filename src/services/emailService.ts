@@ -192,6 +192,25 @@ export async function sendMeetingRejectedEmail(args: {
   );
 }
 
+/**
+ * COKLU: aynı saate gelen taleplerden biri onaylanınca diğerlerine giden bilgi. Ret e-postasından ayrıdır:
+ * mentör kişiyi reddetmedi, saat doldu. Saati kimin aldığı YAZILMAZ.
+ */
+export async function sendMeetingSlotTakenEmail(args: {
+  toEmail: string;
+  mentiName: string;
+  scheduledAt: Date;
+}): Promise<boolean> {
+  const tarih = escapeHtml(formatMeetingTimeForEmail(args.scheduledAt));
+  return send(
+    args.toEmail,
+    'Görüşme Talebiniz Hakkında',
+    `<p>Merhaba ${escapeHtml(args.mentiName)},</p>
+     <p><strong>${tarih}</strong> (Türkiye saati) için gönderdiğiniz görüşme talebi gerçekleşemiyor: bu saat doldu.</p>
+     <p>Bu durum sizinle ya da profilinizle ilgili bir değerlendirme değildir. Sisteme giriş yapıp mentörünüzün uygun olduğu başka bir saat için yeni talep gönderebilirsiniz.</p>`,
+  );
+}
+
 export async function sendNewChatMessageEmail(args: {
   toEmail: string;
   recipientName: string;

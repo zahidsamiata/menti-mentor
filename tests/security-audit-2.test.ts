@@ -355,6 +355,9 @@ describe('ORTA-3: createAgreement — taraf kontrolü', () => {
   });
 
   it('taraf olan mentor kendi anlaşmasını oluşturabilir → 201', async () => {
+    await testPrisma.meeting.create({
+      data: { tenantId: tenant.id, mentorUserId: mentor.id, mentiUserId: menti.id, status: 'COMPLETED', startsAt: new Date(Date.now() - 7200_000), endsAt: new Date(Date.now() - 3600_000) },
+    });
     const { accessToken } = await loginAs(http, mentor.email, mentor.rawPassword);
     const res = await http
       .post('/api/agreements')

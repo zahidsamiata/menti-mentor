@@ -44,6 +44,10 @@ const PENDING_ALLOWED_ROUTES: ReadonlyArray<AllowedRoute> = [
   { method: 'PATCH', pattern: new RegExp(`^/api/users/${ID}/self-profile$`) },
   { method: 'GET',   pattern: new RegExp(`^/api/users/${ID}/adaptive-test/(next|preview)$`) },
   { method: 'POST',  pattern: new RegExp(`^/api/users/${ID}/adaptive-test/answer$`) },
+  // Big Five testi (kendi ilerlemesi/cevabı). Kapalı kalırsa ön yüz eski DISC testine düşer ve kişi onaydan
+  // sonra ikinci bir test çözer. `approach-guides` KAPALI kalır: görüşülen kişinin arketipini döner.
+  { method: 'GET',   pattern: /^\/api\/personality\/status$/ },
+  { method: 'POST',  pattern: /^\/api\/personality\/answers$/ },
   // Günlük/derinleşme soruları (kendi cevapları).
   { method: 'GET',   pattern: /^\/api\/questions$/ },
   { method: 'POST',  pattern: /^\/api\/questions\/respond$/ },
