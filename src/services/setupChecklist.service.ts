@@ -45,12 +45,16 @@ export async function computeSetupChecklist(tenantId: string): Promise<SetupChec
     tenantId, role, isActive: true, user: { isActive: true, approvalStatus: 'APPROVED' as const },
   });
   const mentorWhere = activeMembers('MENTOR');
-  const [tenant, mentors, mentis, mentorLinks, mentiLinks, mentorsTested, meetingsHeld] = await Promise.all([
+  // Yalnız kişiye özel davet sayılır: toplu bağlantıları kayıt sihirbazı kendiliğinden oluşturur, var
+  // olmaları kimsenin davet edildiğini göstermez. Toplu bağlantıda kanıt, ilk kişinin katılmasıdır.
+  const personalInvites = (role: 'MENTOR' | 'MENTI') =>
+    prisma.invitationLink.count({ where: { tenantId, role, revokedAt: null, email: { not: null } } });
+  const [tenant, mentors, mentis, mentorInvites, mentiInvites, mentorsTested, meetingsHeld] = await Promise.all([
     prisma.tenant.findUnique({ where: { id: tenantId }, select: { logoUrl: true } }),
     prisma.tenantMembership.count({ where: mentorWhere }),
     prisma.tenantMembership.count({ where: activeMembers('MENTI') }),
-    prisma.invitationLink.count({ where: { tenantId, role: 'MENTOR', revokedAt: null } }),
-    prisma.invitationLink.count({ where: { tenantId, role: 'MENTI', revokedAt: null } }),
+    personalInvites('MENTOR'),
+    personalInvites('MENTI'),
     prisma.tenantMembership.count({
       where: { ...mentorWhere, user: { ...mentorWhere.user, ...personalityCompletedFilter() } },
     }),
@@ -59,7 +63,7 @@ export async function computeSetupChecklist(tenantId: string): Promise<SetupChec
   return buildSetupChecklist({
     hasLogo: Boolean(tenant?.logoUrl),
     mentors, mentis, mentorsTested, meetingsHeld,
-    mentorInvited: mentorLinks > 0,
-    mentiInvited: mentiLinks > 0,
+    mentorInvited: mentorInvites > 0,
+    mentiInvited: mentiInvites > 0,
   });
 }

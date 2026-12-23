@@ -1,6 +1,6 @@
 import type { DiscType } from '@prisma/client';
 import { prisma } from '../db.js';
-import { computeTotalScore, computeMentorQualityMultiplier, parseDiscVector, type ScoreBreakdown } from './scoring.js';
+import { computeTotalScore, parseDiscVector, type ScoreBreakdown } from './scoring.js';
 import { parseBigFiveProfile } from './bigFiveProfileService.js';
 import { classifyArchetype } from './archetypeClassifier.js';
 import { config } from '../config.js';
@@ -51,6 +51,41 @@ export function personalityKnownFor(b: Pick<ScoreBreakdown, 'personalitySource' 
   return b.personalityKnown;
 }
 
+/** Bir kişinin puanlamaya giren alanları — çifti puanlayan her yer bu select'i kullanır. */
+export const MATCH_SCORE_INPUT_SELECT = {
+  sectorTags: true, discType: true, discVector: true, bigFiveProfile: true,
+} as const;
+
+type MatchScoreInput = {
+  sectorTags: string[];
+  discType: string | null;
+  discVector?: unknown;
+  bigFiveProfile: unknown;
+};
+
+/**
+ * Bir mentör-menti çiftinin uyum puanı — listeler, talep kartı ve eşleşme kaydı AYNI hesabı kullanır;
+ * aynı çift farklı ekranda farklı yüzde görmesin. Json alanlar doğrulanarak okunur (AJ-94, BF-3).
+ * Mentörün aldığı değerlendirmeler (kalite katsayısı) puana GİRMEZ (PO 2026-12-23): eskiden yalnız
+ * mentörün listesinde uygulanıyor, mentör ile menti aynı çift için başka yüzde görüyordu.
+ */
+export function scorePair(
+  menti: MatchScoreInput,
+  mentor: MatchScoreInput,
+  weights: { sectorWeight: number; discWeight: number },
+): ScoreBreakdown {
+  return computeTotalScore({
+    mentiTags:     menti.sectorTags,
+    mentorTags:    mentor.sectorTags,
+    mentiDisc:     menti.discType as DiscType | null,
+    mentorDisc:    mentor.discType as DiscType | null,
+    mentiVector:   parseDiscVector(menti.discVector),
+    mentiBigFive:  readBigFive(menti.bigFiveProfile),
+    mentorBigFive: readBigFive(mentor.bigFiveProfile),
+    ...weights,
+  });
+}
+
 export type RankedMenti = {
   mentiId: string;
   mentiName: string;
@@ -62,7 +97,6 @@ export type RankedMenti = {
   /** TT-01: iki tarafın da kişilik sonucu var mı (Big Five açıkken: iki tarafta Big Five profili). İç alan — DTO'ya konmaz. */
   personalityKnown: boolean;
   confidence: number;      // 0-1 profil bütünlüğü; UI'da gösterilebilir
-  qualityMultiplier: number; // Mentorun geri bildirim katsayısı (1.0 = nötr)
   skills: string[];
   fallbackLevel: 0 | 3; // 1 (zaman filtresi) PN-15, 2 (anti-match) BF-2 ile kaldırıldı — bkz. rankMentisForMentor
   warnings: string[];
@@ -72,12 +106,14 @@ export type RankedMenti = {
 // 0: Tüm filtreler aktif
 // 1: Zaman filtresi gevşetildi — PN-15 ile kaldırıldı (artık üretilmez)
 // 2: Anti-match filtresi kaldırıldı — BF-2 (KARAR-65 = B) ile kademe yok (artık üretilmez)
-// 3: Sadece sektör uyumu (uyarı rozeti)
+// 3: Kurum barajını geçen aday yok — baraj altındakiler aynı puan ve sırayla, uyarıyla gösterilir
+//    (eskiden bu kademede kişilik puanı atılıyordu: ortak sektör yokken herkes eşit puan alıyor,
+//    sıra anlamsızlaşıyor ve aynı çift mentide başka yüzde görüyordu)
 
 // Tenant'a kayıtlı algoritma skor ağırlığını güvenli oku. algorithmTuner.getAlgorithmWeights
 // zaten kayıt yoksa DEFAULT (0.6/0.4) döner; buradaki try/catch DB hatasında da varsayılana
 // düşürerek canlı eşleştirmenin ASLA patlamamasını garanti eder (madde 87 fix).
-async function getScoringWeightsSafe(
+export async function getScoringWeightsSafe(
   tenantId: string,
 ): Promise<{ sectorWeight: number; discWeight: number }> {
   try {
@@ -179,9 +215,6 @@ export async function rankMentisForMentor(args: {
   ]);
   if (!mentor) return { items: [], fallbackLevel: 0 };
 
-  // Mentorun geçmiş geri bildirim kalite katsayısı (< 3 görüşme → 1.0 nötr)
-  const qualityMultiplier = await computeMentorQualityMultiplier(args.mentorId);
-
   // Tenant'a kayıtlı skor ağırlığını sıralama başında BİR KEZ oku (N+1 yasak — döngü içinde çekilmez).
   // Okuma/hesap hata verirse eski varsayılan 0.6/0.4'e düş → sıralama asla patlamaz.
   const { sectorWeight, discWeight } = await getScoringWeightsSafe(args.mentorTenantId);
@@ -278,26 +311,25 @@ export async function rankMentisForMentor(args: {
 
   const limit = args.limit ?? 50;
 
-  // Gevşetme kademeleri: 0 tüm filtreler · 3 yalnız sektör uyumu.
+  // Gevşetme kademeleri: 0 tüm filtreler · 3 kurum barajı atlanır.
   // Kademe 1 (zaman/görüşme sıklığı filtresi gevşedi) PN-15 ile kaldırıldı: sıklık tercihi artık
   // toplanmıyor, filtre yok → kademe 0 ile aynı sonucu verirdi.
   // Kademe 2 (anti-match kalktı) BF-2 ile kaldırıldı: KARAR-65 = B ile "D mentör + S menti" eleme
   // kuralı iki yönde de yok → kademe 0 zaten bu çifti içerir, kademe 2 aynı sonucu verirdi.
   // Numaralar BİLEREK kaydırılmadı: AJ-111 sayacında (MatchingFallbackDailyStat.level) geçmiş
   // satırlar 1/2/3 anlamını korusun.
-  const scored = scoreAndFilter(candidates, mentor, { ...opts, qualityMultiplier, sectorOnly: false });
+  const scored = scoreAndFilter(candidates, mentor, opts);
   const filtered0 = strictFilter(scored);
   if (filtered0.length > 0) return { items: filtered0.slice(0, limit), fallbackLevel: 0 };
 
-  const fallback3 = scoreAndFilter(candidates, mentor, { ...opts, qualityMultiplier, sectorOnly: true });
   // Level 3 acil çıkış kapısıdır: yalnızca kullanıcı/mentor kaynaklı eşik (explicitMinScore)
   // uygulanır. Tenant konfigürasyon barajı (tenantConfig.minMatchScoreThreshold) atlanır —
   // aksi hâlde yüksek eşikli tenant'larda ilk eşleşme hiç oluşmaz (aktivasyon deadlock).
   return {
-    items: looseFilter(fallback3).slice(0, limit).map((m) => ({
+    items: looseFilter(scored).slice(0, limit).map((m) => ({
       ...m,
       fallbackLevel: 3 as const,
-      warnings: ['Kişilik uyumu düşük — ilerlemeden önce beklentileri konuşmanız önerilir.'],
+      warnings: ['Uyum puanı kurumunuzun alt sınırının altında — ilerlemeden önce beklentileri konuşmanız önerilir.'],
     })),
     fallbackLevel: 3,
   };
@@ -337,12 +369,10 @@ function scoreAndFilter(
   opts: {
     mentorTenantId: string;
     mentorExpectations: string[];
-    sectorOnly: boolean;
-    qualityMultiplier?: number;
     excludeDiscTypes?: Array<'D' | 'I' | 'S' | 'C'>;
     blockedMentiIds?: Set<string>; // admin tarafından idari olarak bloklanmış menti IDs
-    sectorWeight?: number;         // tenant-özel skor ağırlığı (verilmezse computeTotalScore varsayılanı 0.6)
-    discWeight?: number;           // tenant-özel DISC ağırlığı (verilmezse 0.4)
+    sectorWeight: number;          // tenant-özel skor ağırlığı
+    discWeight: number;            // tenant-özel kişilik ağırlığı
   },
 ): RankedMenti[] {
   const filtered: RankedMenti[] = [];
@@ -363,40 +393,18 @@ function scoreAndFilter(
       if (!hasCommon) continue;
     }
 
-    // AJ-94: kesirli vektör doğrulanarak okunur — bozuk kayıt (eksik anahtar, metin, NaN) null →
-    // vektörsüz adayla aynı yol (matris). Geçerli vektörde skor birebir aynı.
-    const mentiVector = opts.sectorOnly ? null : parseDiscVector(c.discVector);
-    // BF-3: iki tarafta da Big Five profili varsa kişilik payı ondan hesaplanır; bayrak kapalıysa
-    // ya da sectorOnly kademesindeyse null → eski DISC yolu birebir.
-    const mentiBigFive = opts.sectorOnly ? null : readBigFive(c.bigFiveProfile);
-    const mentorBigFive = opts.sectorOnly ? null : readBigFive(mentor.bigFiveProfile);
-
-    const breakdown = computeTotalScore({
-      mentiTags: c.sectorTags,
-      mentorTags: mentor.sectorTags,
-      mentiDisc: opts.sectorOnly ? null : (c.discType as any),
-      mentorDisc: opts.sectorOnly ? null : (mentor.discType as any),
-      mentiVector,
-      qualityMultiplier: opts.qualityMultiplier ?? 1.0,
-      sectorWeight: opts.sectorWeight,
-      discWeight: opts.discWeight,
-      mentiBigFive,
-      mentorBigFive,
-    });
-
-    const totalScore = Math.min(100, Math.round(breakdown.totalScore * 10) / 10);
+    const breakdown = scorePair(c, mentor, { sectorWeight: opts.sectorWeight, discWeight: opts.discWeight });
 
     filtered.push({
       mentiId: c.id,
       mentiName: c.fullName,
       mentiTenantId: c.tenantId,
       mentiAvatarUrl: c.avatarUrl,
-      totalScore,
+      totalScore: breakdown.totalScore,
       sectorScore: breakdown.sectorScore,
       discScore: breakdown.discScore,
       personalityKnown: personalityKnownFor(breakdown),
       confidence: breakdown.confidence,
-      qualityMultiplier: opts.qualityMultiplier ?? 1.0,
       skills: c.skills,
       fallbackLevel: 0,
       warnings: [],
@@ -633,28 +641,14 @@ export async function rankMentorsForMenti(args: {
     ? rawMentors.filter((m) => !blockedMentorIds.has(m.id))
     : rawMentors;
 
-  // AJ-94: doğrulamalı okuma — bozuk vektör null → vektörsüz menti yolu (matris).
-  const mentiVector = parseDiscVector(menti.discVector);
-  const mentiBigFive = readBigFive(menti.bigFiveProfile);
-
   // Tenant-özel skor ağırlığını .map() döngüsünden ÖNCE bir kez oku (N+1 yasak).
   // Hata → varsayılan 0.6/0.4 (patlama yok).
-  const { sectorWeight, discWeight } = await getScoringWeightsSafe(args.mentiTenantId);
+  const weights = await getScoringWeightsSafe(args.mentiTenantId);
 
   // Önce SKORLA + SIRALA + KES (AN-07): skor yalnız sektör/DISC'e bağlı, bookable/completeness
   // sıralamayı etkilemez → zenginleştirme kesmeden sonra yapılabilir, sonuç birebir aynı.
   const scored = mentors.map((m) => {
-    const breakdown = computeTotalScore({
-      mentiTags:   menti.sectorTags,
-      mentorTags:  m.sectorTags,
-      mentiDisc:   menti.discType as DiscType | null,
-      mentorDisc:  m.discType as DiscType | null,
-      mentiVector,
-      sectorWeight,
-      discWeight,
-      mentiBigFive,
-      mentorBigFive: readBigFive(m.bigFiveProfile),
-    });
+    const breakdown = scorePair(menti, m, weights);
     return { mentor: m, breakdown, totalScore: breakdown.totalScore };
   });
   scored.sort(byScoreDescThenId((s) => s.mentor.id));

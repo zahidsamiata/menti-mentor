@@ -13,9 +13,10 @@
  *  - UserProfile yoksa (eski kayıtlar / kayıt dışı yollar) VARSAYILAN alanlarla oluşturulur —
  *    kayıt akışının yaptığıyla aynı (`ensureUserProfile`, authController). Atlamak sayımı yanlış
  *    bırakırdı (görüşen menti yine "mentörsüz"); boş profil satırı hiçbir veriyi değiştirmez.
- *  - Skor: arketipler hesaplanmışsa ve çift hard-gate'e takılmıyorsa `calculateMatchScore`.
- *    Aksi halde karakter skoru NÖTR (50) — görüşme zaten gerçekleşiyor, skor yalnız bilgi amaçlı.
- *    Sektör skoru her durumda `resolveSectorScore` (profil etiketleri boşsa doğal olarak düşük).
+ *  - Skor: mentör ve menti listelerinin gösterdiği puanın AYNISI (`matching.scorePair`). Önceden ayrı
+ *    bir hesap (UserProfile etiketleri + arketip tablosu) kullanılıyordu; girdilerini hiçbir ekran
+ *    doldurmadığı için aynı çift listede %86, yönetici ekranında %63 görünüyordu. Puan, eşleşme
+ *    açıldığı andaki değerdir; eski kayıtlar değiştirilmez.
  *  - Var olan eşleşmenin DURUMU yalnız şu durumda değişir: TT-04 ile sistemin kendisinin kapattığı
  *    (DISSOLVED) eşleşme, çiftin yeni bir görüşmesi onaylanınca yeniden ACTIVE olur. Erken bitmiş
  *    (EARLY_EXIT — geri bildirim akışı) ya da COMPLETED eşleşme yeniden AÇILMAZ; o karar başka akışa ait.
@@ -31,9 +32,9 @@
 import { Prisma, type MatchStatus, type MeetingStatus, type UserProfile } from '@prisma/client';
 import { prisma } from '../db.js';
 import { logger } from './logger.js';
-import { calculateMatchScore } from './scoring.service.js';
-import { resolveSectorScore } from './sector-scorer.service.js';
-import { NEUTRAL_SCORE, WEIGHTS } from './scoring.config.js';
+import { getScoringWeightsSafe, MATCH_SCORE_INPUT_SELECT, personalityKnownFor, scorePair } from './matching.js';
+import { compatibilityReason, type ScoreBreakdown } from './scoring.js';
+import { NEUTRAL_SCORE } from './scoring.config.js';
 import { config } from '../config.js';
 import { parseBigFiveProfile } from './bigFiveProfileService.js';
 import { classifyArchetype } from './archetypeClassifier.js';
@@ -62,52 +63,73 @@ interface MatchScores {
   mentiArchetype: string;
 }
 
-const round2 = (n: number): number => Math.round(n * 100) / 100;
-
-/** Saf: profil verisinden eşleşme skorları. Veri eksikse nötr karakter skoru (dosya başı). */
-export function buildMatchScores(
-  mentorArchetype: string | null,
-  mentiArchetype: string | null,
-  sectorScore: number,
-  qualityMultiplier = 1.0,
-): MatchScores {
-  if (mentorArchetype && mentiArchetype) {
-    const r = calculateMatchScore(mentorArchetype, mentiArchetype, sectorScore, qualityMultiplier);
-    if (r.eligible && r.score !== null && r.characterScore !== null) {
-      return { predictedScore: r.score, sectorScore, characterScore: r.characterScore, mentorArchetype, mentiArchetype };
-    }
-  }
-  // Arketip yok ya da çift hard-gate'te (görüşme yine de onaylandı): karakter skoru NÖTR.
-  return {
-    predictedScore: round2(WEIGHTS.SECTOR * sectorScore + WEIGHTS.CHARACTER * NEUTRAL_SCORE),
-    sectorScore,
-    characterScore: NEUTRAL_SCORE,
-    mentorArchetype: mentorArchetype ?? UNKNOWN_ARCHETYPE,
-    mentiArchetype: mentiArchetype ?? UNKNOWN_ARCHETYPE,
-  };
-}
-
 /** Kayıt akışıyla aynı: profil yoksa varsayılan alanlarla oluştur, varsa dokunma. */
 function ensureProfile(userId: string): Promise<UserProfile> {
   return prisma.userProfile.upsert({ where: { userId }, create: { userId }, update: {} });
 }
 
 async function computeScores(tenantId: string, mentor: UserProfile, menti: UserProfile): Promise<MatchScores> {
-  let sectorScore = NEUTRAL_SCORE;
-  try {
-    sectorScore = await resolveSectorScore(mentor, menti);
-  } catch {
-    // Taksonomi okunamazsa eşleşme yine yazılır; sektör skoru nötr kalır.
-  }
-  const membership = await prisma.tenantMembership.findFirst({
-    where: { tenantId, userId: mentor.userId },
-    select: { qualityMultiplier: true },
-  });
-  const [mentorArchetype, mentiArchetype] = await Promise.all([
+  const [breakdowns, mentorArchetype, mentiArchetype] = await Promise.all([
+    scoreMentisForMentor(tenantId, mentor.userId, [menti.userId]),
     resolveArchetype(mentor, 'MENTOR'),
     resolveArchetype(menti, 'MENTI'),
   ]);
-  return buildMatchScores(mentorArchetype, mentiArchetype, sectorScore, membership?.qualityMultiplier ?? 1.0);
+  const breakdown = breakdowns.get(menti.userId);
+  return {
+    // Kişi okunamazsa (hesap arada silindi) eşleşme yine yazılır; puan nötr kalır.
+    predictedScore:  breakdown?.totalScore  ?? NEUTRAL_SCORE,
+    sectorScore:     breakdown?.sectorScore ?? NEUTRAL_SCORE,
+    characterScore:  breakdown?.discScore   ?? NEUTRAL_SCORE,
+    mentorArchetype: mentorArchetype ?? UNKNOWN_ARCHETYPE,
+    mentiArchetype:  mentiArchetype ?? UNKNOWN_ARCHETYPE,
+  };
+}
+
+/**
+ * Bir mentörün verilen mentilerle uyum puanı — listelerle aynı hesap (`scorePair`). Çağıran, çiftlerin
+ * bu kurumdaki görüşmelerden geldiğini doğrulamış olmalıdır. Tek sorgu, N+1 yok.
+ */
+export async function scoreMentisForMentor(
+  tenantId: string,
+  mentorUserId: string,
+  mentiUserIds: string[],
+): Promise<Map<string, ScoreBreakdown>> {
+  const [users, weights] = await Promise.all([
+    prisma.user.findMany({
+      where:  { id: { in: [mentorUserId, ...mentiUserIds] } },
+      select: { id: true, ...MATCH_SCORE_INPUT_SELECT },
+    }),
+    getScoringWeightsSafe(tenantId),
+  ]);
+  const mentor = users.find((u) => u.id === mentorUserId);
+  if (!mentor) return new Map();
+  return new Map(
+    users.filter((u) => u.id !== mentorUserId).map((menti) => [menti.id, scorePair(menti, mentor, weights)]),
+  );
+}
+
+/**
+ * Mentörün bekleyen talepleri için kartta gösterilen uyum (yüzde + gerekçe), menti kimliğiyle.
+ * Eşleşme kaydı onayda açıldığı için bekleyen talepte puan kayıttan okunamaz. Hata listeyi düşürmez.
+ */
+export async function scorePendingRequests(
+  tenantId: string,
+  requests: ReadonlyArray<{ mentorUserId: string; mentiUserId: string }>,
+): Promise<Map<string, { score: number; reason: string }>> {
+  const mentorUserId = requests[0]?.mentorUserId;
+  if (!mentorUserId) return new Map();
+  try {
+    const breakdowns = await scoreMentisForMentor(tenantId, mentorUserId, requests.map((r) => r.mentiUserId));
+    return new Map([...breakdowns].map(([mentiId, b]) => [mentiId, {
+      score:  Math.round(b.totalScore),
+      reason: compatibilityReason({ ...b, personalityKnown: personalityKnownFor(b) }),
+    }]));
+  } catch (err) {
+    void logger.warn('SYSTEM', 'Bekleyen talep uyumu hesaplanamadı', {
+      tenantId, message: err instanceof Error ? err.message : String(err),
+    });
+    return new Map();
+  }
 }
 
 /**

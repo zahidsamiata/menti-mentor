@@ -17,7 +17,7 @@ import { AUTO_DECLINED_NOTE, MENTI_BOOKED_ELSEWHERE_NOTE, NOT_HELD_NOTE, buildCa
 import { NOT_HELD_REPORT_WINDOW_DAYS, canReportNotHeld, isConfirmationPending } from '../services/meetingConfirmation.js';
 import { calendarWeekBounds } from '../services/weekBucket.js';
 import {
-  ensureMatchForMeetingPairSafe, syncMatchStatusForPairSafe, MATCH_FORMING_MEETING_STATUSES,
+  ensureMatchForMeetingPairSafe, scorePendingRequests, syncMatchStatusForPairSafe, MATCH_FORMING_MEETING_STATUSES,
 } from '../services/meetingMatch.service.js';
 
 // ─── Yardımcılar ─────────────────────────────────────────────────────────────
@@ -108,12 +108,13 @@ function getCtx(req: RequestWithTenant): { userId: string; tenantId: string } | 
 async function isBookableMentorInTenant(tenantId: string, mentorUserId: string): Promise<boolean> {
   const membership = await prisma.tenantMembership.findUnique({
     where:  { userId_tenantId: { userId: mentorUserId, tenantId } },
-    select: { role: true, isActive: true, user: { select: { isActive: true } } },
+    select: { role: true, isActive: true, user: { select: { isActive: true, approvalStatus: true } } },
   });
   return !!membership
     && membership.role === UserRole.MENTOR
     && membership.isActive
-    && membership.user.isActive;
+    && membership.user.isActive
+    && membership.user.approvalStatus === 'APPROVED'; // listeyle aynı kural: onaysız mentör önerilmez, görüşme talebi de almaz
 }
 
 // KR-19: idari blok kontrolü — randevu oluşturma yolları (createMeeting/bookMeeting) hiçbir
@@ -400,6 +401,9 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
   // + `canReportNotHeld` ("Hayır, yapılmadı" düğmesi açık mı). Yalnız boolean — PII yok.
   const now = new Date();
   const weeklyBlocked = await findWeeklyLimitBlockedPending(req.tenant.tenantId, meetings, now);
+  // Bekleyen talebin eşleşme kaydı henüz yoktur (kayıt onayda açılır) → uyum burada hesaplanır.
+  const pendingForMe = meetings.filter((m) => m.status === MeetingStatus.PENDING && m.mentorUserId === meId);
+  const fitByMenti = await scorePendingRequests(req.tenant.tenantId, pendingForMe);
   const items = meetings.map(({ checkIns, _count, ...m }) => {
     const myCheckInDone = checkIns.length > 0;
     const cancellationKind = classifyCancellation(m);
@@ -417,9 +421,9 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
     // talebi ONAYLADIKTAN sonra görür. Yönetici kişiye inmez (yalnız toplu dağılım, AJ-89).
     const { mentiNeeds, ...mentiRest } = m.menti;
     const menti = canMentorSeeMentiNeeds(m, meId) ? { ...mentiRest, mentiNeeds } : mentiRest;
-    return isAdmin || m.mentorUserId === meId
-      ? { ...m, menti, ...flags }
-      : { ...m, menti, notes: null, ...flags };
+    if (!isAdmin && m.mentorUserId !== meId) return { ...m, menti, notes: null, ...flags };
+    const fit = pendingForMe.some((p) => p.id === m.id) ? fitByMenti.get(m.mentiUserId) : undefined;
+    return { ...m, menti, ...flags, ...(fit && { fit }) };
   });
 
   return res.json({ items, total: items.length });

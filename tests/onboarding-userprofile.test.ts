@@ -141,7 +141,9 @@ describe('Onboarding → UserProfile (Aşama 1)', () => {
     const user = await testPrisma.user.findUnique({ where: { id: userId }, select: { skills: true, selfProfile: true, sectorTags: true } });
     expect(user!.skills).toEqual(['React']);
     expect((user!.selfProfile as Record<string, unknown>).experienceYears).toBe(5);
-    expect(user!.sectorTags).toEqual(expect.arrayContaining(['finans', 'teknoloji']));
+    // Sektör gönderilen alandır: formdaki tek seçim değişince eskisinin yerine geçer (industryCode gibi).
+    expect(user!.sectorTags).toContain('teknoloji');
+    expect(user!.sectorTags).not.toContain('finans');
 
     const profile = await testPrisma.userProfile.findUnique({ where: { userId } });
     expect(profile!.industryCode).toBe('TEK');

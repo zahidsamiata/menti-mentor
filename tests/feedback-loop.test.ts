@@ -118,7 +118,7 @@ describe('İş 1: computeMentorQualityMultiplier', () => {
     expect(await computeMentorQualityMultiplier(mentorId)).toBe(1.2);
   });
 
-  it('API: düşük puanlı mentor sıralamada eşleşme skoru azalmış', async () => {
+  it('API: mentörün aldığı düşük puan uyum yüzdesini DEĞİŞTİRMEZ (PO 2026-12-23)', async () => {
     const http = agent();
     const admin = await createAdminUser(tenant.id);
     const adminTokens = await loginAs(http, admin.email, admin.rawPassword);
@@ -156,8 +156,8 @@ describe('İş 1: computeMentorQualityMultiplier', () => {
     expect(badTarget, 'hedef menti kötü mentorun aday listesinde yok').toBeDefined();
 
     // qualityMultiplier API response'unda artık yok (KARAR 3 — PII/gürültü azaltma).
-    // Katsayının etkisini dolaylı doğrula: AYNI menti için kötü mentorun total skoru daha düşük.
-    expect(badTarget!.totalScore).toBeLessThan(goodTarget!.totalScore);
+    // Menti kendi listesinde puansız yüzdeyi görür; mentörün listesi de aynı yüzdeyi göstermeli.
+    expect(badTarget!.totalScore).toBe(goodTarget!.totalScore);
   });
 });
 

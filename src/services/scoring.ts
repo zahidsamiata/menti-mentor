@@ -60,10 +60,16 @@ function isFiniteNumber(value: unknown): value is number {
 // isAntiMatch) iki yönde de kaldırıldı. Bu çift artık elenmez; DISC matrisindeki düşük uyum
 // skoru (D→S 30) sıralamada yine geride tutar. Arşiv: çatı repo docs/arsiv/silinenler-2026-12-20.md.
 
+/**
+ * Kayıt formundaki "Diğer" sektörü (kayıtlı biçimi). İki kişinin de "Diğer" seçmesi ortak alan
+ * demek DEĞİLDİR (biri tarım, öbürü spor olabilir) → sektör uyumuna ve ortak sektörlere girmez.
+ */
+export const CATCH_ALL_SECTOR_TAG = 'diğer';
+
 export function computeSectorScore(mentiTags: string[], mentorTags: string[]): number {
+  const mentiSet = new Set(mentiTags.map((t) => t.toLowerCase()).filter((t) => t !== CATCH_ALL_SECTOR_TAG));
   // Menti etiketi yoksa uyum ölçülemez → 0 döndür (fallback katmanı bunu yakalar)
-  if (!mentiTags.length) return 0;
-  const mentiSet = new Set(mentiTags.map((t) => t.toLowerCase()));
+  if (mentiSet.size === 0) return 0;
   const mentorSet = new Set(mentorTags.map((t) => t.toLowerCase()));
   let matches = 0;
   for (const t of mentiSet) {
@@ -192,12 +198,33 @@ export function computeTotalScore(args: {
   };
 }
 
+/**
+ * "İletişim tarzları uyumlu" denebilecek en düşük kişilik puanı. 50 nötrdür ("bilinmiyor"); altındaki
+ * çift birbirinden uzaktır. Eskiden sıfırdan büyük her puan "uyumlu" sayılıyordu.
+ */
+export const MIN_PERSONALITY_FIT_SCORE = 60;
+
+/** Karttaki "neden uyumlu" cümlesi — iki yönde ve talep kartında aynı. DISC tipi/harfi içermez (KARAR 5). */
+export function compatibilityReason(
+  b: Pick<ScoreBreakdown, 'sectorScore' | 'discScore' | 'personalityKnown'>,
+): string {
+  const reasons: string[] = [];
+  if (b.sectorScore > 0) reasons.push('Ortak sektör ve ilgi alanları');
+  if (b.personalityKnown && b.discScore >= MIN_PERSONALITY_FIT_SCORE) reasons.push('İletişim tarzları uyumlu');
+  return reasons.join(' · ') || 'Genel profil uyumu';
+}
+
 // ─── Mentor kalite katsayısı (feedback döngüsü) ──────────────────────────────
+
+/** Kalite katsayısının hesaplanması için gereken en az değerlendirme sayısı (az veriyle ceza/ödül yok). */
+export const MIN_RATINGS_FOR_QUALITY = 3;
+/** Değerlendirmesi olmayan mentörün katsayısı: puanı değiştirmez. */
+export const NEUTRAL_QUALITY_MULTIPLIER = 1.0;
 
 // Saf hesaplama — DB bağlantısı gerektirmez, birim testlerde kullanılır.
 // avgScore: 1-5 arası ortalama; feedbackCount: en az 3 olmalı (az veriyle sert ceza yok).
 export function applyQualityMultiplier(avgScore: number, feedbackCount: number): number {
-  if (feedbackCount < 3) return 1.0;
+  if (feedbackCount < MIN_RATINGS_FOR_QUALITY) return NEUTRAL_QUALITY_MULTIPLIER;
   const raw = 1.0 + ((avgScore - 3.0) / 2.0) * 0.2;
   return Math.min(1.2, Math.max(0.8, Math.round(raw * 1000) / 1000));
 }
@@ -223,6 +250,19 @@ export async function computeMentorQualityMultiplier(mentorId: string): Promise<
   return applyQualityMultiplier(avgScore, checkIns.length);
 }
 
+/** Verilen mentörlerden kalite puanı hesaplanacak kadar menti değerlendirmesi almış olanlar (tek sorgu). */
+export async function mentorsWithEnoughRatings(mentorIds: string[]): Promise<Set<string>> {
+  if (mentorIds.length === 0) return new Set();
+  const { prisma } = await import('../db.js');
+  const checkIns = await prisma.meetingCheckIn.findMany({
+    where:  { role: 'MENTI', meeting: { mentorUserId: { in: mentorIds } } },
+    select: { meeting: { select: { mentorUserId: true } } },
+  });
+  const counts = new Map<string, number>();
+  for (const { meeting } of checkIns) counts.set(meeting.mentorUserId, (counts.get(meeting.mentorUserId) ?? 0) + 1);
+  return new Set([...counts].filter(([, count]) => count >= MIN_RATINGS_FOR_QUALITY).map(([id]) => id));
+}
+
 // Hesaplanan kalite katsayısını mentörün TenantMembership kaydına KALICI yazar.
 // Event-driven: menti görüşme değerlendirmesi gönderince çağrılır (meetingCheckInController).
 //
@@ -231,10 +271,9 @@ export async function computeMentorQualityMultiplier(mentorId: string): Promise<
 // kaliteyi (0.8–1.2) yazar. İki yazım FARKLI yaşam-döngüsü anındadır (sertifika = baştan
 // sıfırlama; feedback = süregelen güncelleme) → çakışmazlar.
 //
-// SIRALAMAYA ETKİ (kanıtlı): persist edilen alanı OKUYAN tek sıralama yolu
-// scoring.service.ts → /api/scoring/rank-mentors olup FE'de ÇAĞRILMIYOR. Canlı eşleştirme
-// (matching.ts) bu alanı OKUMAZ; katsayıyı her istekte CANLI hesaplar. Dolayısıyla persist,
-// canlı eşleştirme UI'ının sıralamasını DEĞİŞTİRMEZ (yalnız yöneticiye kalıcı puan görünürlüğü).
+// SIRALAMAYA ETKİ YOK (PO 2026-12-23): katsayı yalnız yönetici havuzunda görünür; canlı eşleştirme
+// (matching.scorePair) onu kullanmaz. Kayıtlı alanı okuyan tek sıralama yolu, hiçbir ekranın çağırmadığı
+// scoring.service.ts → /api/scoring/rank-mentors'tır.
 //
 // updateMany (update değil): mentörün bu tenant'ta üyeliği yoksa no-op — hata fırlatmaz.
 export async function persistMentorQualityMultiplier(

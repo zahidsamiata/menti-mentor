@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
+import { compatibilityReason } from '../services/scoring.js';
 import { rankMentisForMentor, rankMentorsForMenti, MAX_MATCH_CANDIDATES, type RankedMenti, type RankedMentor } from '../services/matching.js';
 import { resolveCrossTenantTarget } from '../services/tenantSharing.js';
 import { getMentorMatchDetail } from '../services/mentorMatchDetail.service.js';
@@ -10,15 +11,10 @@ import { rejectIfCallerNotApproved } from '../middleware/approvalGate.js';
 import { activeMemberRoleWhere, ACTIVE_MEMBERSHIP_ROLES_SELECT, roleInTenant } from '../services/membership.js';
 import { trackMatchingFallback } from '../services/matchingFallbackStats.js';
 
-// KARAR 3: qualityMultiplier kullanıcıya gösterilmez (gizli yorumları dolaylı sızdırır).
 // DISC tipi açıklanmaz; bunun yerine nitel uyum gerekçesi üretilir.
 function buildPublicItem(item: RankedMenti) {
-  const { qualityMultiplier: _hidden, personalityKnown: _known, ...rest } = item;
-  const reasons: string[] = [];
-  if (item.sectorScore > 0) reasons.push('Ortak sektör ve ilgi alanları');
-  // TT-01: bir tarafın kişilik sonucu yoksa skor nötr 50'dir — "uyumlu" denmez.
-  if (item.personalityKnown && item.discScore > 0) reasons.push('İletişim tarzları uyumlu');
-  return { ...rest, compatibilityReason: reasons.join(' · ') || 'Genel profil uyumu' };
+  const { personalityKnown: _known, ...rest } = item;
+  return { ...rest, compatibilityReason: compatibilityReason(item) };
 }
 
 // U-08: onay kapısı ortak yardımcıda (middleware/approvalGate.ts) — rank-mentors ile aynı kural.
@@ -88,10 +84,6 @@ export async function getRankedMentisForMentor(req: RequestWithTenant, res: Resp
 // gerekçe görür. buildMentiFacingMentorItem çıktısında discType YOK, discScore YOK ve
 // compatibilityReason harf içermez ("İletişim tarzları uyumlu" — hangi DISC olduğu belli değil).
 function buildMentiFacingMentorItem(m: RankedMentor) {
-  const reasons: string[] = [];
-  if (m.sectorScore > 0) reasons.push('Ortak sektör ve ilgi alanları');
-  // jenerik — DISC harfi/tipi sızmaz; TT-01: iki tarafta kişilik sonucu yoksa (nötr 50) gösterilmez
-  if (m.personalityKnown && m.discScore > 0) reasons.push('İletişim tarzları uyumlu');
   return {
     mentorId:        m.mentorId,
     mentorName:      m.mentorName,
@@ -99,7 +91,7 @@ function buildMentiFacingMentorItem(m: RankedMentor) {
     sectorTags:      m.sectorTags,
     skills:          m.skills,
     matchScore:      Math.round(m.totalScore), // menti'ye yüzde olarak gösterilir
-    compatibilityReason: reasons.join(' · ') || 'Genel profil uyumu',
+    compatibilityReason: compatibilityReason(m),
     // AN-28: kart soluk mu (KARAR-80/M7 — meşgul VEYA profili eksik, kart GİZLENMEZ) +
     // "Randevu Al" gösterilebilir mi (KARAR-32 revizyonu — değilse yalnız mesaj). İç sebep
     // detayı (isVisibilityFaded/isProfileFaded) menti'ye sızmaz, yalnız nihai iki bayrak döner.
