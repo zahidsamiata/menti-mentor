@@ -36,7 +36,7 @@ export async function uploadMyAvatar(req: RequestWithTenant, res: Response) {
   if (!kind) {
     return res.status(400).json({
       error: 'GECERSIZ_DOSYA_TIPI',
-      message: 'Yalnızca JPEG, PNG veya WEBP formatında fotoğraf yükleyebilirsiniz.',
+      message: 'Yalnızca JPEG, PNG veya WEBP formatında fotoğraf yükleyebilirsin.',
     });
   }
 
@@ -46,7 +46,7 @@ export async function uploadMyAvatar(req: RequestWithTenant, res: Response) {
   if (!sanitized) {
     return res.status(400).json({
       error: 'GECERSIZ_DOSYA',
-      message: 'Fotoğraf okunamadı. Lütfen başka bir JPEG, PNG veya WEBP dosyası deneyin.',
+      message: 'Fotoğraf okunamadı. Lütfen başka bir JPEG, PNG veya WEBP dosyası dene.',
     });
   }
   if (!isWithinAvatarLimits(sanitized.size)) {
@@ -75,7 +75,7 @@ export async function uploadMyAvatar(req: RequestWithTenant, res: Response) {
     });
     return res.status(503).json({
       error: 'AVATAR_YAZILAMADI',
-      message: 'Fotoğraf şu anda kaydedilemedi. Lütfen daha sonra tekrar deneyin; sorun sürerse yöneticinize bildirin.',
+      message: 'Fotoğraf şu anda kaydedilemedi. Lütfen daha sonra tekrar dene; sorun sürerse yöneticine bildir.',
     });
   }
   const avatarUrl = buildAvatarUrl(filename);

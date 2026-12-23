@@ -220,7 +220,7 @@ export function compatibilityReason(
   b: Pick<ScoreBreakdown, 'sectorScore' | 'discScore' | 'personalityKnown'>,
 ): string {
   const reasons: string[] = [];
-  if (b.sectorScore > 0) reasons.push('Ortak sektör ve ilgi alanları');
+  if (b.sectorScore > 0) reasons.push('Ortak sektör');
   if (b.personalityKnown && b.discScore >= MIN_PERSONALITY_FIT_SCORE) reasons.push('İletişim tarzları uyumlu');
   return reasons.join(' · ') || 'Genel profil uyumu';
 }

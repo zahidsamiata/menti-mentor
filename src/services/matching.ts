@@ -329,7 +329,7 @@ export async function rankMentisForMentor(args: {
     items: looseFilter(scored).slice(0, limit).map((m) => ({
       ...m,
       fallbackLevel: 3 as const,
-      warnings: ['Uyum puanı kurumunuzun alt sınırının altında — ilerlemeden önce beklentileri konuşmanız önerilir.'],
+      warnings: ['Uyum puanı kurumunun alt sınırının altında. Başlamadan önce beklentileri konuşmanız iyi olur.'],
     })),
     fallbackLevel: 3,
   };

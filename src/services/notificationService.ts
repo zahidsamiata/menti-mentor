@@ -62,8 +62,8 @@ export async function notifyVisibilityApproved(
   tenantId: string,
 ): Promise<NotificationResult> {
   return sendPushNotification(mentiId, {
-    title: 'Mentörünüz Sizi Onayladı',
-    body: 'Profiliniz mentor tarafından onaylandı. Artık eşleşme isteği gönderebilirsiniz.',
+    title: 'Mentörün Seni Onayladı',
+    body: 'Profilin mentör tarafından onaylandı. Artık eşleşme isteği gönderebilirsin.',
     data: { action: 'OPEN_MATCHES', tenantId },
   });
 }
@@ -77,8 +77,8 @@ export async function notifyMeetingRequestDeclined(
   tenantId: string,
 ): Promise<NotificationResult> {
   return sendPushNotification(mentiId, {
-    title: 'Görüşme Talebiniz Hakkında',
-    body: 'Mentörünüz şu an yeni görüşme alamıyor. Bu durum sizinle ilgili bir değerlendirme değildir.',
+    title: 'Görüşme Talebin Hakkında',
+    body: 'Mentörün şu an yeni görüşme alamıyor. Bu durum seninle ilgili bir değerlendirme değildir.',
     data: { action: 'OPEN_MEETINGS', tenantId },
   });
 }
@@ -89,8 +89,8 @@ export async function notifyMeetingSlotTaken(
   tenantId: string,
 ): Promise<NotificationResult> {
   return sendPushNotification(mentiId, {
-    title: 'Görüşme Talebiniz Hakkında',
-    body: 'Seçtiğiniz saat doldu. Mentörünüzün uygun olduğu başka bir saat için yeni talep gönderebilirsiniz.',
+    title: 'Görüşme Talebin Hakkında',
+    body: 'Seçtiğin saat doldu. Mentörünün uygun olduğu başka bir saat için yeni talep gönderebilirsin.',
     data: { action: 'OPEN_MEETINGS', tenantId },
   });
 }
@@ -102,7 +102,7 @@ export async function notifyMeetingRequestReceived(
 ): Promise<NotificationResult> {
   return sendPushNotification(mentorId, {
     title: 'Yeni Görüşme Talebi',
-    body: 'Bir menti sizinle görüşme talep etti. Onayınızı bekliyor.',
+    body: 'Bir menti seninle görüşmek istiyor. Onayını bekliyor.',
     data: { action: 'OPEN_MEETING_REQUESTS', tenantId },
   });
 }
@@ -113,8 +113,8 @@ export async function notifyMeetingRequestApproved(
   tenantId: string,
 ): Promise<NotificationResult> {
   return sendPushNotification(mentiId, {
-    title: 'Görüşme Talebiniz Onaylandı',
-    body: 'Mentörünüz görüşme talebinizi onayladı. Ayrıntılar Görüşmelerim sayfasında.',
+    title: 'Görüşme Talebin Onaylandı',
+    body: 'Mentörün görüşme talebini onayladı. Ayrıntılar Görüşmelerim sayfasında.',
     data: { action: 'OPEN_MEETINGS', tenantId },
   });
 }
@@ -199,8 +199,8 @@ export async function notifyMentorResponseReminder(
   conversationId: string,
 ): Promise<NotificationResult> {
   return sendPushNotification(mentorId, {
-    title: 'Bir menti yanıtınızı bekliyor',
-    body: 'Size gelen bir mesaj talebi birkaç gündür yanıt bekliyor. Kısa bir yanıt bile çok değerli.',
+    title: 'Bir menti yanıtını bekliyor',
+    body: 'Sana gelen bir mesaj talebi birkaç gündür yanıt bekliyor. Kısa bir yanıt bile çok değerli.',
     data: { action: 'OPEN_CONVERSATION', tenantId, conversationId },
   });
 }

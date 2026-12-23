@@ -51,7 +51,7 @@ export async function getRankedMentisForMentor(req: RequestWithTenant, res: Resp
   if (!isAdmin && !isOwner) {
     return res.status(403).json({
       error: 'YETKISIZ',
-      message: 'Yalnızca kendi aday listenizi görüntüleyebilirsiniz.',
+      message: 'Yalnızca kendi aday listeni görüntüleyebilirsin.',
     });
   }
 

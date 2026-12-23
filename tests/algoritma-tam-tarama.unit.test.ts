@@ -173,7 +173,7 @@ describe('Mentör kalite katsayısı: her ortalama ve değerlendirme sayısı', 
 });
 
 describe('Karttaki "neden uyumlu" cümlesi: her birleşim', () => {
-  const SECTOR = 'Ortak sektör ve ilgi alanları';
+  const SECTOR = 'Ortak sektör';
   const PERSONALITY = 'İletişim tarzları uyumlu';
 
   it.each([
