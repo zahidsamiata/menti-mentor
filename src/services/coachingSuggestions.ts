@@ -90,7 +90,7 @@ export async function generateSuggestions(
         description: 'Son görüşme değerlendirmeleri düşük puan gösteriyor.',
         actions: [
           'Kullanıcıyla birebir görüşme planla',
-          'Eşleşmeyi sonlandır ve yeniden eşleştir',
+          'Başka bir mentörle görüşmeyi denemesini öner',
           'Kişilik testinin kalan senaryolarını çözmesini öner',
         ],
       });
@@ -114,7 +114,7 @@ export async function generateSuggestions(
         title: `${exitCount} kez "devam etmek istemiyorum" yanıtı`,
         description: 'Kullanıcı birden fazla kez ilişkiyi bitirmek istediğini belirtti.',
         actions: [
-          'Yeniden eşleştirmeyi başlat',
+          'Başka bir mentörden görüşme istemesini öner',
           'Kullanıcıyla neden bitmek istediğini konuş',
           'Gerekirse programdan çıkar',
         ],

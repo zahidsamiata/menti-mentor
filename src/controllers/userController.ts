@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { socialUrlSchema, websiteUrlSchema } from '../services/socialUrl.js';
 import { fullNameSchema } from '../services/fullName.js';
@@ -395,14 +396,16 @@ const CreateUserSchema = z.object({
 // endpoint'ten değiştirilemez — .strict() ile whitelist korunur.
 //
 // Prisma Json? alanlar (education, pastProjects, volunteerHistory):
-//   string → doğrudan kaydedilir, boş string → undefined (güncelleme atlanır).
+//   string → doğrudan kaydedilir, boş string → alan temizlenir (Prisma.DbNull), gönderilmezse dokunulmaz.
 // Prisma String? alanlar: null doğrudan kabul edilir.
 
 const NULLABLE_STR = (max: number) =>
   z.preprocess((v) => (v === '' ? null : v), z.string().max(max).nullable().optional());
 
-const OPTIONAL_JSON_STR = (max: number) =>
-  z.preprocess((v) => (v === '' ? undefined : v), z.string().max(max).optional());
+/** Json? kolonuna yazılacak değer: boş metin alanı temizler, `undefined` alana dokunmaz. */
+function jsonTextValue(text: string | null | undefined) {
+  return text === null ? Prisma.DbNull : text;
+}
 
 const UpdateMyProfileSchema = z.object({
   // PILOT-A: kullanıcı kendi görünen adını düzeltebilir (kayıtta yanlış girildiyse).
@@ -416,9 +419,9 @@ const UpdateMyProfileSchema = z.object({
   // KARAR-2 A: tek serbest bağlantı — yalnız https, gömülü kimlik bilgisi yok (services/socialUrl.ts).
   websiteUrl:       websiteUrlSchema(),
   // Json? alanlar — null için Prisma.DbNull dönüşümü controller'da yapılır
-  education:        OPTIONAL_JSON_STR(2000),
-  pastProjects:     OPTIONAL_JSON_STR(2000),
-  volunteerHistory: OPTIONAL_JSON_STR(2000),
+  education:        NULLABLE_STR(2000),
+  pastProjects:     NULLABLE_STR(2000),
+  volunteerHistory: NULLABLE_STR(2000),
   // Array alanlar
   skills:    z.array(z.string().min(1).max(100)).max(30).optional(),
   sectorTags: SECTOR_TAGS_SCHEMA,
@@ -464,10 +467,9 @@ export async function updateMyProfile(req: RequestWithTenant, res: Response) {
     where: { id: user.id },
     data: {
       ...rest,
-      // Json? alanlar: undefined → atla, string → kaydet
-      ...(education        !== undefined && { education }),
-      ...(pastProjects     !== undefined && { pastProjects }),
-      ...(volunteerHistory !== undefined && { volunteerHistory }),
+      education:        jsonTextValue(education),
+      pastProjects:     jsonTextValue(pastProjects),
+      volunteerHistory: jsonTextValue(volunteerHistory),
       ...(mentorVisibilityEnabled !== undefined && { mentorVisibilityEnabled }),
       // "Sınırlı" etiketi UserProfile.skillTags'e bakar. Yalnız User.skills yazılırsa kayıttan sonra
       // profilinden beceri ekleyen mentörün etiketi hiç kalkmaz; iki alan aynı yazımda güncellenir.

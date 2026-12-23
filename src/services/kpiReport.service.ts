@@ -271,10 +271,13 @@ export function buildKpiReportRows(stats: KpiStats, meta: KpiReportMeta): CsvCel
   }
 
   add('Eşleşme', 'Aktif eşleşme', stats.matching.activeMatches);
-  add('Eşleşme', 'Bekleyen eşleşme talebi', stats.matching.pendingOptIns);
-  add('Eşleşme', 'Yeniden eşleşme öncelikli kullanıcı', stats.matching.rematchPriorityUsers);
+  // Canlı akışın yazmadığı sayaçlar yalnız eski kayıt varsa yazılır: her raporda duran "0" satırı,
+  // özellik kullanılmıyor diye okunuyordu.
+  const addIfAny = (section: string, metric: string, value: number) => { if (value > 0) add(section, metric, value); };
+  addIfAny('Eşleşme', 'Bekleyen eşleşme talebi', stats.matching.pendingOptIns);
+  addIfAny('Eşleşme', 'Yeniden eşleşme öncelikli kullanıcı', stats.matching.rematchPriorityUsers);
 
-  add('Geri bildirim', 'Toplam geri bildirim', stats.feedback.totalFeedbackLogs);
+  addIfAny('Geri bildirim', 'Toplam geri bildirim', stats.feedback.totalFeedbackLogs);
   for (const p of stats.feedback.npsByPhase) {
     if (p.suppressed) {
       add('Geri bildirim', `${p.phase}. ay NPS ortalaması (0-10)`, SUPPRESSED_CELL_TEXT, SUPPRESSED_NOTE);
@@ -297,7 +300,7 @@ export function buildKpiReportRows(stats: KpiStats, meta: KpiReportMeta): CsvCel
         : `${success.positive}/${success.total} değerlendirme. Görüşme değerlendirmelerinden "değerli" puanı ${success.positiveRatingMin}-5 olanların payı.`,
   );
 
-  add('İş ilanları', 'Aktif iş ilanı', stats.activeJobListings);
+  addIfAny('İş ilanları', 'Aktif iş ilanı', stats.activeJobListings);
 
   // AJ-78: tamamlama oranları — gizli hücre NPS'teki gibi açık "gizli" metniyle (0 ile karışmasın).
   const addRate = (metric: string, rate: KpiCompletionRate, definition: string) => {

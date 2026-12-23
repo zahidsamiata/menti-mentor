@@ -335,6 +335,23 @@ export async function rankMentisForMentor(args: {
   };
 }
 
+/** Mentinin kendini tanıttığı metin ve bağlantı (PII). */
+export type MentiAbout = { bioSummary: string | null; websiteUrl: string | null };
+
+/**
+ * Mentör adayı tanısın diye listede dönecek mentilerin tanıtımı. Mentör kartındaki `about` ile aynı
+ * kural: yalnız mentörün kendi kurumundaki mentiler okunur; başka kurumdaki aday haritada yer almaz.
+ */
+export async function readMentiAbouts(items: readonly RankedMenti[], tenantId: string): Promise<Map<string, MentiAbout>> {
+  const ids = items.filter((m) => m.mentiTenantId === tenantId).map((m) => m.mentiId);
+  if (ids.length === 0) return new Map();
+  const rows = await prisma.user.findMany({
+    where:  { id: { in: ids }, tenantId },
+    select: { id: true, bioSummary: true, websiteUrl: true },
+  });
+  return new Map(rows.map(({ id, ...about }) => [id, about]));
+}
+
 /** KARAR-54 (54.1 A): kişinin o roldeki arketip kodu — Big Five kapalıysa ya da profil yoksa null. */
 export function archetypeCodeFor(rawBigFive: unknown, role: 'MENTOR' | 'MENTI'): string | null {
   const profile = readBigFive(rawBigFive);

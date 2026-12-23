@@ -41,6 +41,7 @@ import {
   CHOICE_OPTIONS_MAX,
   CHOICE_OPTION_TEXT_MAX,
 } from '../services/questionService.js';
+import { computeInstitutionSurveyResults } from '../services/institutionSurveyResults.service.js';
 import { notifyAdminsPendingUser } from '../services/notificationService.js';
 import { sendAdminTestCompletedNotification } from '../services/emailService.js';
 import { USER_IDENTITY_SELECT } from '../utils/userSelect.js';
@@ -526,6 +527,11 @@ export async function listInstitutionSurvey(req: RequestWithTenant, res: Respons
   if (!req.auth) return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI', message: 'Giriş gerekli.' });
   const items = await listInstitutionQuestions(req.auth.userId, req.tenant.tenantId);
   return res.json({ items, total: items.length });
+}
+
+/** GET /api/questions/institution/results — kurum anketinin toplu sonucu (yalnız ADMIN; kişi düzeyinde veri yok). */
+export async function getInstitutionSurveyResults(req: RequestWithTenant, res: Response) {
+  return res.json(await computeInstitutionSurveyResults(req.tenant.tenantId));
 }
 
 const InstitutionAnswerSchema = z.object({

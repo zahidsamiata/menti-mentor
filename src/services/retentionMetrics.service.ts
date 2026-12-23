@@ -19,7 +19,8 @@ export const DEFAULT_PASSIVE_DAYS = 30;
 export const DEFAULT_STALE_MATCH_DAYS = 14;
 
 type MemberItem = { id: string; fullName: string; avatarUrl: string | null; role: string; lastLoginAt: Date | null; createdAt: Date };
-type DeadMatchItem = { optInId: string; mentorId: string; mentiId: string; mentorName: string; mentiName: string; since: Date };
+/** `mentorId`/`mentiId` kullanıcı kimliğidir. `since`: son görüşmenin tarihi, hiç görüşme yoksa eşleşme tarihi. */
+type DeadMatchItem = { matchId: string; mentorId: string; mentiId: string; mentorName: string; mentiName: string; since: Date; hasMet: boolean };
 
 export type HealthMetrics = {
   thresholds: { passiveDays: number; staleMatchDays: number };
@@ -100,8 +101,7 @@ export async function computeHealthMetrics(
     mentorlessItems,
     passiveCount,
     passiveItems,
-    approvedOptIns,
-    meetingPairs,
+    staleMatches,
   ] = await Promise.all([
     prisma.tenantMembership.count({ where: mentorlessWhere }),
     prisma.tenantMembership.findMany({
@@ -117,35 +117,43 @@ export async function computeHealthMetrics(
       orderBy: { user: { lastLoginAt: { sort: 'asc', nulls: 'first' } } }, // en pasif üstte
       take: DRILLDOWN_CAP,
     }),
-    // Ölü eşleşme adayları: X gün+ önce onaylanmış opt-in'ler
-    prisma.visibilityOptIn.findMany({
-      where: { tenantId, status: 'APPROVED', createdAt: { lt: staleCutoff } },
-      select: {
-        id: true, mentorId: true, mentiId: true, createdAt: true,
-        mentor: { select: { fullName: true } },
-        menti: { select: { fullName: true } },
+    // Hareketsiz eşleşme = bu kurumda AKTİF `Match` (ilk onaylanan görüşmede açılır,
+    // meetingMatch.service) ama son X gün içinde ya da ileri tarihte iptal edilmemiş görüşmesi yok.
+    // Eskiden onaylı opt-in'e bakılıyordu; canlı akış opt-in yazmadığı için liste hep boştu.
+    prisma.match.findMany({
+      where: {
+        tenantId,
+        status: 'ACTIVE',
+        createdAt: { lt: staleCutoff },
+        meetings: { none: { tenantId, status: { not: 'CANCELLED' }, startsAt: { gte: staleCutoff } } },
+        mentor: { user: { isActive: true } },
+        menti: { user: { isActive: true } },
       },
-      orderBy: { createdAt: 'asc' },
-    }),
-    // Bu tenant'ta görüşmesi olan (mentor,menti) çiftleri — "hiç görüşmemiş" farkı için
-    prisma.meeting.findMany({
-      where: { tenantId },
-      select: { mentorUserId: true, mentiUserId: true },
-      distinct: ['mentorUserId', 'mentiUserId'],
+      select: {
+        id: true, createdAt: true,
+        mentor: { select: { user: { select: { id: true, fullName: true } } } },
+        menti: { select: { user: { select: { id: true, fullName: true } } } },
+        meetings: {
+          where: { tenantId, status: { not: 'CANCELLED' } },
+          select: { startsAt: true },
+          orderBy: { startsAt: 'desc' },
+          take: 1,
+        },
+      },
     }),
   ]);
 
-  // Ölü eşleşme = onaylı opt-in (X gün+) AMA çift arasında HİÇ görüşme kaydı yok.
-  const metPairs = new Set(meetingPairs.map((m) => `${m.mentorUserId}:${m.mentiUserId}`));
-  const deadAll = approvedOptIns.filter((o) => !metPairs.has(`${o.mentorId}:${o.mentiId}`));
-  const deadItems: DeadMatchItem[] = deadAll.slice(0, DRILLDOWN_CAP).map((o) => ({
-    optInId: o.id,
-    mentorId: o.mentorId,
-    mentiId: o.mentiId,
-    mentorName: o.mentor.fullName,
-    mentiName: o.menti.fullName,
-    since: o.createdAt,
-  }));
+  const deadAll: DeadMatchItem[] = staleMatches
+    .map((m) => ({
+      matchId: m.id,
+      mentorId: m.mentor.user.id,
+      mentiId: m.menti.user.id,
+      mentorName: m.mentor.user.fullName,
+      mentiName: m.menti.user.fullName,
+      since: m.meetings[0]?.startsAt ?? m.createdAt,
+      hasMet: m.meetings.length > 0,
+    }))
+    .sort((a, b) => a.since.getTime() - b.since.getTime()); // en uzun süredir hareketsiz üstte
 
   return {
     thresholds: { passiveDays, staleMatchDays },
@@ -155,7 +163,7 @@ export async function computeHealthMetrics(
       ratio: mentis > 0 ? Math.round((mentors / mentis) * 100) / 100 : null,
     },
     mentorlessMenti: { count: mentorlessCount, items: mentorlessItems.map((m) => m.user) },
-    deadMatches: { count: deadAll.length, items: deadItems },
+    deadMatches: { count: deadAll.length, items: deadAll.slice(0, DRILLDOWN_CAP) },
     passiveMembers: {
       count: passiveCount,
       items: passiveItems.map(({ role, user }) => ({ ...user, role })),
