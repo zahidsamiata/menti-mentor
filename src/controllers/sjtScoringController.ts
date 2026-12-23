@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
-import { computeAndStoreProfile, rankMentorsForMenti, type CertData } from '../services/scoring.service.js';
+import { computeAndStoreProfile, rankMentorsByOcean, type CertData } from '../services/scoring.service.js';
 import { computeSectorScore } from '../services/scoring.js';
 import { submitFeedback, FeedbackAuthError } from '../services/feedback.service.js';
 import { scoreSjtAnswers, type SjtAnswer } from '../services/sjt-scorer.js';
@@ -151,7 +151,7 @@ export async function rankMentorsHandler(req: RequestWithTenant, res: Response) 
     }]),
   );
 
-  const ranked = rankMentorsForMenti(
+  const ranked = rankMentorsByOcean(
     menti,
     mentors,
     (mentor) => computeSectorScore(menti.goalTags, mentor.skillTags),

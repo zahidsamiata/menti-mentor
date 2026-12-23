@@ -12,8 +12,8 @@ export type TemperamentResult = {
   confidence: 'HIGH' | 'MEDIUM' | 'LOW'; // HIGH: dominant >= 4, MEDIUM: 3, LOW: tie
 };
 
-// Tiebreak order: most assertive wins (D > I > C > S)
-const DISC_PRIORITY: Array<'D' | 'I' | 'S' | 'C'> = ['D', 'I', 'C', 'S'];
+// Tiebreak order D > I > S > C — same as every other DISC path (KARAR-108 A)
+const DISC_PRIORITY: Array<'D' | 'I' | 'S' | 'C'> = ['D', 'I', 'S', 'C'];
 
 export function analyzeTemperament(answers: QuestionAnswer[]): TemperamentResult {
   const total = answers.length;
@@ -24,7 +24,7 @@ export function analyzeTemperament(answers: QuestionAnswer[]): TemperamentResult
     scores[answer.selectedDisc] += 1;
   }
 
-  // Determine dominant type with tiebreak: D > I > C > S
+  // Determine dominant type with tiebreak: D > I > S > C
   const maxScore = Math.max(scores.D, scores.I, scores.S, scores.C);
   const dominantDisc = DISC_PRIORITY.find((disc) => scores[disc] === maxScore) as
     | 'D'

@@ -27,7 +27,7 @@ vi.mock('../src/db.js', () => ({
       findMany: (...a: unknown[]) => tenantFindMany(...a),
     },
     mentorFilter: { findUnique: vi.fn().mockResolvedValue(null) },
-    feedback: { findMany: vi.fn().mockResolvedValue([]) },
+    meetingCheckIn: { findMany: vi.fn().mockResolvedValue([]) },
     availabilityBlock: { groupBy: vi.fn().mockResolvedValue([]) },
     userProfile: { findFirst: vi.fn().mockResolvedValue(null) },
     matchFeedback: { count: vi.fn().mockResolvedValue(0) },

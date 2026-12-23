@@ -7,10 +7,11 @@
  * Sorgu üyelik tablosundan başlar; kurum filtresi (tenantId) üyelik satırındadır → başka kurumun
  * (bu kurumda üyeliği olmayan) kişisi bulunmaz. Yalnız AKTİF üyelik sayılır.
  *
- * ⚠️ Kullanım sınırı (KARAR-133, CEVAP bekliyor): bu yardımcı yalnız BU KURUMA ÖZGÜ okuma/hatırlatma
- * işlemlerinde kullanılır (nudge, koçluk önerisi). Kişi-genel alan yazan işlemler (onay/ret/düzeltme
- * isteği/yeniden eşleştirme/yönetici yap-geri al → approvalStatus, role, rematchPriority) karar
- * gelene kadar ev-sahibi kurum sorgusunda kalır; misafirde 404 verir.
+ * Kullanım sınırı (KARAR-133 A): bu yardımcı yalnız BU KURUMA ÖZGÜ okuma/hatırlatma işlemlerinde
+ * kullanılır (nudge, koçluk önerisi). Kişi-genel alan yazan işlemler (onay/ret/düzeltme isteği/
+ * yeniden eşleştirme/yönetici yap-geri al → approvalStatus, role, rematchPriority) yalnız ev-sahibi
+ * kurumun yöneticisine aittir: ev-sahibi kurum sorgusunda kalır, misafirde 404 verir; ekran bu
+ * düğmeleri misafirde (`adminListUsers` → `isGuest`) göstermez.
  */
 
 import type { Prisma, UserRole } from '@prisma/client';

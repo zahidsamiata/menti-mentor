@@ -166,7 +166,7 @@ export interface RankedMentor extends MatchResult {
  *   TenantMembership'ten okunmalıdır — UserProfile'daki cert alanları kullanılmaz.
  *   Sertifikasız mentör (isCertified=false veya map'te yok) tamamen elenir.
  */
-export function rankMentorsForMenti(
+export function rankMentorsByOcean(
   menti: UserProfile,
   mentors: UserProfile[],
   sectorScoreResolver: (mentor: UserProfile, menti: UserProfile) => number,

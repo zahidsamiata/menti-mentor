@@ -202,39 +202,29 @@ export function applyQualityMultiplier(avgScore: number, feedbackCount: number):
   return Math.min(1.2, Math.max(0.8, Math.round(raw * 1000) / 1000));
 }
 
-// Mentorun son 10 görüşmesindeki menti → mentor geri bildirim ortalamasından
-// kalite katsayısı hesaplar. Yeni mentor (< 3 görüşme) → 1.0 (nötr, ceza yok).
-// guidanceScore + resourceSharingScore + trustScore ortalaması → ±%20 aralık.
+// Kalite katsayısı mentörün en yeni kaç değerlendirmesinden hesaplanır (eski görüşmeler sönümlenir).
+const QUALITY_SAMPLE_SIZE = 10;
+
+// Mentörün son QUALITY_SAMPLE_SIZE görüşmesine mentilerin verdiği genel puanın (1-5) ortalamasından
+// kalite katsayısı hesaplar. 3'ten az değerlendirme → 1.0 (nötr, ceza yok).
+// KARAR-89 C: kaynak, görüşme sonrası ekranın gerçekten doldurduğu MeetingCheckIn'dir. Eski kaynak
+// `Feedback` tablosuna hiçbir ekran yazmıyordu → katsayı herkeste 1.0 kalıyordu.
 export async function computeMentorQualityMultiplier(mentorId: string): Promise<number> {
   const { prisma } = await import('../db.js');
-  const feedbacks = await prisma.feedback.findMany({
-    where: {
-      mentorId,
-      OR: [
-        { guidanceScore: { not: null } },
-        { resourceSharingScore: { not: null } },
-        { trustScore: { not: null } },
-      ],
-    },
-    select: { guidanceScore: true, resourceSharingScore: true, trustScore: true },
-    orderBy: { createdAt: 'desc' },
-    take: 10,
+  const checkIns = await prisma.meetingCheckIn.findMany({
+    where: { role: 'MENTI', meeting: { mentorUserId: mentorId } },
+    select: { overallRating: true },
+    orderBy: { submittedAt: 'desc' },
+    take: QUALITY_SAMPLE_SIZE,
   });
+  if (checkIns.length === 0) return 1.0;
 
-  let total = 0;
-  let count = 0;
-  for (const fb of feedbacks) {
-    if (fb.guidanceScore != null) { total += fb.guidanceScore; count++; }
-    if (fb.resourceSharingScore != null) { total += fb.resourceSharingScore; count++; }
-    if (fb.trustScore != null) { total += fb.trustScore; count++; }
-  }
-
-  const avgScore = count === 0 ? 3.0 : total / count;
-  return applyQualityMultiplier(avgScore, feedbacks.length);
+  const avgScore = checkIns.reduce((sum, c) => sum + c.overallRating, 0) / checkIns.length;
+  return applyQualityMultiplier(avgScore, checkIns.length);
 }
 
 // Hesaplanan kalite katsayısını mentörün TenantMembership kaydına KALICI yazar.
-// Event-driven: yeni menti→mentör feedback'i geldiğinde çağrılır (feedbackController).
+// Event-driven: menti görüşme değerlendirmesi gönderince çağrılır (meetingCheckInController).
 //
 // SERTİFİKA İLE BİRLİKTE YAŞAMA: certification.service STARTING_MULTIPLIER (1.0) yazar =
 // "sertifika alınınca nötr başlangıç". Bu fonksiyon feedback biriktikçe üstüne gerçek
