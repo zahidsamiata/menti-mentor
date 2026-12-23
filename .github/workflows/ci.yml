@@ -85,6 +85,12 @@ jobs:
       - name: İmajı derle
         run: docker build -t menti-backend:ci --build-arg GIT_SHA=${{ github.sha }} .
 
+      # Volume iki ayrı konteynere bağlanır: ilki yazar, ikincisi (yeni dağıtım gibi) aynı dosyayı okur.
+      - name: Fotoğraf klasörü yazılabilir ve kalıcı
+        run: |
+          docker run --rm -v uploads_check:/app/uploads menti-backend:ci sh -c 'echo ok > uploads/deneme.txt'
+          docker run --rm -v uploads_check:/app/uploads menti-backend:ci grep -qx ok uploads/deneme.txt
+
       - name: Ağsız — Prisma CLI sürümü ve motorlar
         run: |
           set -o pipefail
