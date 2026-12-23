@@ -26,7 +26,7 @@ import {
 import { validateRequest } from '../middleware/validate.js';
 import { parseDiscVector, type DiscVector } from '../services/scoring.js';
 import { invitationFormatSchema, mentorshipSideSchema, onboardingStepSchema, programTemplateSchema } from '../services/statusFieldSchemas.js';
-import { sendAlreadyRegisteredEmail, sendTenantReapplyHelpEmail, sendPersonalInvitationEmail } from '../services/emailService.js';
+import { sendAlreadyRegisteredEmail, sendTenantReapplyHelpEmail, sendPersonalInvitationEmail, sendTenantApplicationAlert } from '../services/emailService.js';
 import { maskEmail } from '../services/mask.js';
 import { takePersonalInvitationQuota } from '../middleware/rateLimiter.js';
 import { setRefreshCookie, refreshTokenExpiresAt } from '../utils/authCookies.js';
@@ -274,6 +274,7 @@ export async function selfServeRegister(req: Request, res: Response) {
     });
     if (reopened === 'SLUG_TAKEN') return res.status(409).json(SLUG_TAKEN_BODY);
     if (reopened) {
+      notifyPlatformAdmin(reopened.tenant, { isNew: false });
       return respondWithAdminSession(res, 'Başvurunuz alındı. Platform ekibimiz en kısa sürede inceleyecektir.', reopened);
     }
   }
@@ -363,7 +364,19 @@ export async function selfServeRegister(req: Request, res: Response) {
 
   if (slugExists) invalidateTenant(slugExists.id); // adres değişti; önbellekteki kopya eskidi
 
+  notifyPlatformAdmin(tenant, { isNew: true });
+
   return respondWithAdminSession(res, successMessage, { tenant, user });
+}
+
+/** Platform yöneticisine başvuru haberi. Beklenmez: `send` hata fırlatmaz, kayıt yanıtı gecikmez. */
+function notifyPlatformAdmin(tenant: Pick<Tenant, 'name' | 'verificationStatus'>, { isNew }: { isNew: boolean }) {
+  void sendTenantApplicationAlert({
+    toEmail:     config.platformAdminEmail,
+    tenantName:  tenant.name,
+    isNew,
+    needsReview: tenant.verificationStatus === 'PENDING_REVIEW',
+  });
 }
 
 /** Kurum başvurusunun ortak sonu: kurucu yönetici için oturum açar ve kayıt yanıtını döner. */
@@ -508,16 +521,18 @@ export async function resubmitTenantApplication(req: Request, res: Response) {
   // Kanıtı kayıt akışıyla AYNI biçimde sakla (JSON: görev + ispat).
   const combinedNote = buildResubmissionNote({ institutionRole, proof: verificationNote }, tenant.verificationNote);
 
-  await prisma.tenant.update({
+  const resubmitted = await prisma.tenant.update({
     where: { id: tenant.id },
     data: {
       verificationNote:   combinedNote,     // güncel kanıt
       verificationStatus: 'PENDING_REVIEW', // tekrar incelemeye
       // correctionNote'a DOKUNULMAZ → düzeltme geçmişi korunur (kişi tarafı red-geçmişi deseni gibi).
     },
+    select: { name: true, verificationStatus: true },
   });
 
   invalidateTenant(tenant.id);
+  notifyPlatformAdmin(resubmitted, { isNew: false });
 
   return res.json({
     message: 'Başvurunuz güncellendi ve tekrar incelemeye gönderildi.',

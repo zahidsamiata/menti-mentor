@@ -4,6 +4,8 @@ import { platformAuthRateLimiter, platformReadRateLimiter } from '../middleware/
 import {
   platformLogin,
   platformLogout,
+  requestPlatformLoginLink,
+  redeemPlatformLoginLink,
   getPlatformStats,
   getPlatformHealth,
   getPlatformLogs,
@@ -38,6 +40,9 @@ const router = Router();
 // Güvenlik: /auth brute-force'a açık → IP-bazlı sıkı rate-limit.
 router.post('/auth', platformAuthRateLimiter, platformLogin);
 router.post('/logout', platformLogout);
+// Public: şifresiz giriş — yöneticinin kendi e-postasına tek kullanımlık bağlantı.
+router.post('/login-link', platformAuthRateLimiter, requestPlatformLoginLink);
+router.post('/login-link/use', platformAuthRateLimiter, redeemPlatformLoginLink);
 
 // Protected: platform-admin token tüm aşağıdaki endpoint'ler için zorunlu.
 // Ardından IP-bazlı makul okuma limiti (X-Tenant-Id taşımayan platform trafiği için).
