@@ -42,6 +42,7 @@ export const TOKEN_TYPES = {
   PLATFORM:    'platform',
   OAUTH_STATE: 'oauth_state',
   INVITATION:  'invitation',
+  PLATFORM_LOGIN_LINK: 'platform_login_link', // yalnız services/platformLoginLink.ts
 } as const;
 export type TokenType = (typeof TOKEN_TYPES)[keyof typeof TOKEN_TYPES];
 

@@ -620,3 +620,43 @@ export async function sendPendingMeetingReminderEmail(args: {
      ${emailButton('/mentor', 'Talebi Görüntüle')}`,
   );
 }
+
+/** Platform yöneticisinin tek kullanımlık giriş bağlantısı (bkz. services/platformLoginLink.ts). */
+export async function sendPlatformLoginLinkEmail(args: {
+  toEmail: string;
+  loginUrl: string;
+  validMinutes: number;
+}): Promise<boolean> {
+  const url = escapeHtml(args.loginUrl);
+  return send(
+    args.toEmail,
+    'MentiMentor yönetim paneline giriş bağlantın',
+    `<p>Merhaba,</p>
+     <p>Yönetim paneline girmek için düğmeye bas. Şifre gerekmez.</p>
+     <p><a href="${url}" style="background:#6366f1;color:#fff;padding:10px 20px;text-decoration:none;border-radius:6px;display:inline-block">Panele gir</a></p>
+     <p>Bağlantı <strong>${escapeHtml(args.validMinutes)} dakika</strong> geçerlidir ve bir kez kullanılır. Kimseye iletme: bağlantıya basan herkes panele girebilir.</p>
+     <p>Bu bağlantıyı sen istemediysen e-postayı silmen yeterli.</p>
+     <p style="font-size:12px;color:#6b7280">Düğme çalışmazsa bu adresi tarayıcına yapıştır: ${url}</p>`,
+  );
+}
+
+/** Yeni ya da yeniden gönderilen kurum başvurusu → platform yöneticisine haber. Başvuranın kişisel bilgisi yazılmaz. */
+export async function sendTenantApplicationAlert(args: {
+  toEmail: string;
+  tenantName: string;
+  isNew: boolean;
+  needsReview: boolean;
+}): Promise<boolean> {
+  const heading = args.isNew ? 'Yeni kurum kaydı' : 'Kurum başvurusu yeniden gönderildi';
+  const nextStep = args.needsReview
+    ? 'Başvuru onayını bekliyor. Panelden inceleyip onaylayabilir ya da reddedebilirsin.'
+    : 'Kurumsal e-posta adresiyle kaydolduğu için kendiliğinden onaylandı. Bir şey yapman gerekmiyor.';
+  return send(
+    args.toEmail,
+    `${heading}: ${args.tenantName}`,
+    `<p>Merhaba,</p>
+     <p><strong>${escapeHtml(args.tenantName)}</strong> platforma başvurdu.</p>
+     <p>${nextStep}</p>
+     ${emailButton('/platform/dashboard', 'Kurumları gör')}`,
+  );
+}

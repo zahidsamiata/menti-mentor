@@ -5,6 +5,7 @@ import { prisma } from '../db.js';
 import { config } from '../config.js';
 import { signToken, verifyPlatformToken, PLATFORM_AUDIENCE } from '../middleware/jwtAuth.js';
 import { recordPlatformLogout } from '../services/platformSessionRevocation.js';
+import { sendLoginLink, consumeLoginLink } from '../services/platformLoginLink.js';
 import { logger } from '../services/logger.js';
 import { auditPlatformAction } from '../services/platformAudit.js';
 import { getTenantActivities } from '../services/platformTenantActivity.js';
@@ -40,6 +41,23 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
+/** Platform oturumunu açar (tek yer): şifreyle giriş ve e-posta bağlantısı aynı çerezi üretir. */
+function startPlatformSession(res: Response) {
+  const token = signToken(
+    {
+      sub: 'platform-admin',
+      tenantId: '__platform__',
+      role: 'ADMIN',
+      fullName: 'Platform Yöneticisi',
+      isPlatformAdmin: true,
+    },
+    { audience: PLATFORM_AUDIENCE },
+  );
+
+  res.cookie(PLATFORM_COOKIE, token, PLATFORM_COOKIE_OPTS);
+  return res.json({ ok: true });
+}
+
 // POST /api/platform/auth
 export async function platformLogin(req: Request, res: Response) {
   const { email, password } = req.body as { email?: string; password?: string };
@@ -57,19 +75,47 @@ export async function platformLogin(req: Request, res: Response) {
     return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI', message: 'Geçersiz platform yönetici bilgileri.' });
   }
 
-  const token = signToken(
-    {
-      sub: 'platform-admin',
-      tenantId: '__platform__',
-      role: 'ADMIN',
-      fullName: 'Platform Yöneticisi',
-      isPlatformAdmin: true,
-    },
-    { audience: PLATFORM_AUDIENCE },
-  );
+  return startPlatformSession(res);
+}
 
-  res.cookie(PLATFORM_COOKIE, token, PLATFORM_COOKIE_OPTS);
+/**
+ * POST /api/platform/login-link — yöneticinin kayıtlı adresine tek kullanımlık giriş bağlantısı gönderir.
+ * Herkese açık; alıcı istekten ALINMAZ ve yanıtta yazılmaz (bkz. services/platformLoginLink.ts).
+ */
+export async function requestPlatformLoginLink(req: Request, res: Response) {
+  const result = await sendLoginLink();
+  void logger.info('AUTH', 'Platform giriş bağlantısı istendi', { result, ip: req.ip ?? 'unknown' });
+
+  if (result === 'QUOTA_EXCEEDED') {
+    return res.status(429).json({
+      error:   'RATE_LIMIT',
+      message: 'Son bir saatte yeterince bağlantı gönderildi. E-postandaki en son bağlantı hâlâ çalışıyor olabilir.',
+    });
+  }
+  if (result === 'NOT_SENT') {
+    return res.status(503).json({
+      error:   'EPOSTA_GONDERILEMEDI',
+      message: 'Giriş bağlantısı gönderilemedi. Biraz sonra yeniden dene.',
+    });
+  }
   return res.json({ ok: true });
+}
+
+const LoginLinkSchema = z.object({ token: z.string().min(1).max(2048) });
+
+// POST /api/platform/login-link/use — bağlantıdaki anahtarı bir kez kullanıp oturum açar.
+export async function redeemPlatformLoginLink(req: Request, res: Response) {
+  const parsed = validateRequest(LoginLinkSchema, req.body, res);
+  if (!parsed.success) return parsed.response;
+
+  if (!(await consumeLoginLink(parsed.data.token))) {
+    void logger.warn('AUTH', 'Platform giriş bağlantısı geçersiz', { ip: req.ip ?? 'unknown' });
+    return res.status(401).json({
+      error:   'BAGLANTI_GECERSIZ',
+      message: 'Bu bağlantının süresi dolmuş ya da daha önce kullanılmış. Yeni bir bağlantı iste.',
+    });
+  }
+  return startPlatformSession(res);
 }
 
 /**
