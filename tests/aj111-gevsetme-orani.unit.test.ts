@@ -36,6 +36,7 @@ const rankMentisForMentor = vi.fn();
 vi.mock('../src/services/matching.js', () => ({
   rankMentisForMentor: (...a: unknown[]) => rankMentisForMentor(...a),
   rankMentorsForMenti: vi.fn(),
+  readMentiAbouts: vi.fn().mockResolvedValue(new Map()),
   MAX_MATCH_CANDIDATES: 500,
 }));
 
