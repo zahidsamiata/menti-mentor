@@ -42,15 +42,25 @@ export interface MatchCommonGround {
   sharedPriority: PriorityValue | null;
 }
 
+/** Mentörün etiketlerinden mentide de olanlar — harf duyarsız, boş ve tekrar eden etiket atılır (saf). */
+function sharedSectorTags(mentiTags: readonly string[], mentorTags: readonly string[]): string[] {
+  const mentiKeys = new Set(mentiTags.map(normalizeSectorTag));
+  const shared = new Map<string, string>();
+  for (const tag of mentorTags) {
+    const key = normalizeSectorTag(tag);
+    if (key && mentiKeys.has(key) && !shared.has(key)) shared.set(key, tag.trim());
+  }
+  return [...shared.values()];
+}
+
 /** Örtüşen cevaplar (saf — DB yok). Örtüşmeyen hiçbir mentör cevabı çıktıya girmez. */
 export function buildCommonGround(
   menti: Pick<MatchAnswers, 'sectorTags' | 'mentiNeeds' | 'supportApproach' | 'priorityValue'>,
   mentor: Pick<MatchAnswers, 'sectorTags' | 'mentorStrengths' | 'supportApproach' | 'priorityValue'>,
 ): MatchCommonGround {
-  const mentiSectors = new Set(menti.sectorTags.map(normalizeSectorTag));
   const wanted = new Set(menti.mentiNeeds.map((n) => NEED_TO_STRENGTH[n]));
   return {
-    sharedSectors: mentor.sectorTags.filter((t) => mentiSectors.has(normalizeSectorTag(t))),
+    sharedSectors: sharedSectorTags(menti.sectorTags, mentor.sectorTags),
     sharedSupport: mentor.mentorStrengths.filter((s) => wanted.has(s)),
     sharedApproach: menti.supportApproach === mentor.supportApproach ? menti.supportApproach : null,
     sharedPriority: menti.priorityValue === mentor.priorityValue ? menti.priorityValue : null,

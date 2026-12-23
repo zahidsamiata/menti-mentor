@@ -28,8 +28,8 @@ describe('buildCommonGround (saf)', () => {
 
   it('ihtiyaç ile destek karşılık tablosundan eşleşir; sektör büyük/küçük harf duyarsız', () => {
     const r = buildCommonGround(
-      { sectorTags: ['Teknoloji'], mentiNeeds: ['INSANLARI_TANIMIYORUM', 'GUVENMIYORUM'], supportApproach: 'DINLEME', priorityValue: 'RESULT' },
-      { sectorTags: ['teknoloji', 'finans'], mentorStrengths: ['AG_KURMA', 'BECERI'], supportApproach: 'YOL_GOSTERME', priorityValue: 'RESULT' },
+      { sectorTags: ['Teknoloji', ' '], mentiNeeds: ['INSANLARI_TANIMIYORUM', 'GUVENMIYORUM'], supportApproach: 'DINLEME', priorityValue: 'RESULT' },
+      { sectorTags: ['teknoloji', 'finans', 'TEKNOLOJI', ' '], mentorStrengths: ['AG_KURMA', 'BECERI'], supportApproach: 'YOL_GOSTERME', priorityValue: 'RESULT' },
     );
     expect(r).toEqual({
       sharedSectors: ['teknoloji'], sharedSupport: ['AG_KURMA'], sharedApproach: null, sharedPriority: 'RESULT',
