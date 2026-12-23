@@ -337,10 +337,10 @@ const INSTITUTION_QUESTION_SELECT = {
 } as const;
 
 /**
- * Kişinin kurumunda görünen aktif kurum anketi soruları (kurumun kendi + gizlenmemiş global
- * STK_CUSTOM) ve kişinin kendi cevabı. Tenant izolasyonu: yalnız `tenantId` ya da global soru.
+ * Kurumda görünen aktif kurum anketi soruları (kurumun kendi + gizlenmemiş global STK_CUSTOM).
+ * Tenant izolasyonu: yalnız `tenantId` ya da global soru.
  */
-export async function listInstitutionQuestions(userId: string, tenantId: string) {
+export async function listVisibleInstitutionQuestions(tenantId: string) {
   const [hidden, questions] = await Promise.all([
     prisma.questionHide.findMany({ where: { tenantId }, select: { questionId: true } }),
     prisma.question.findMany({
@@ -350,7 +350,12 @@ export async function listInstitutionQuestions(userId: string, tenantId: string)
     }),
   ]);
   const hiddenSet = new Set(hidden.map((h) => h.questionId));
-  const visible = questions.filter((q) => !hiddenSet.has(q.id));
+  return questions.filter((q) => !hiddenSet.has(q.id));
+}
+
+/** Üyenin gördüğü kurum anketi: görünen sorular ve kişinin YALNIZ kendi cevabı. */
+export async function listInstitutionQuestions(userId: string, tenantId: string) {
+  const visible = await listVisibleInstitutionQuestions(tenantId);
   const answers = visible.length
     ? await prisma.userResponse.findMany({
         where: { userId, questionId: { in: visible.map((q) => q.id) } },

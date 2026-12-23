@@ -382,7 +382,7 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
     include: {
       mentor: { select: { id: true, fullName: true } },
       // KARAR-130 A: mentiNeeds yalnız AŞAĞIDA süzülerek döner (mentör onayladıktan sonra, yalnız mentöre).
-      menti:  { select: { id: true, fullName: true, sectorTags: true, expectationCategories: true, mentiNeeds: true } },
+      menti:  { select: { id: true, fullName: true, sectorTags: true, expectationCategories: true, mentiNeeds: true, ...MENTI_INTRO_SELECT } },
       match:  { select: { id: true, predictedScore: true, sectorScore: true, characterScore: true } },
       // PILOT-B: "N görüşme değerlendirme bekliyor" sayacı, isteyen kullanıcının KENDİ check-in'i
       // olmayan tamamlanmış görüşmeleri saymalı. Yalnız kendi kaydının varlığı okunur (id) —
@@ -419,14 +419,32 @@ export async function listMeetings(req: RequestWithTenant, res: Response) {
     };
     // KARAR-130 A: mentinin "şu an en çok neye ihtiyacın var?" cevabını YALNIZ görüşmenin mentörü,
     // talebi ONAYLADIKTAN sonra görür. Yönetici kişiye inmez (yalnız toplu dağılım, AJ-89).
-    const { mentiNeeds, ...mentiRest } = m.menti;
-    const menti = canMentorSeeMentiNeeds(m, meId) ? { ...mentiRest, mentiNeeds } : mentiRest;
+    const { mentiNeeds, bioSummary, websiteUrl, skills, ...mentiRest } = m.menti;
+    const menti = {
+      ...mentiRest,
+      ...(canMentorSeeMentiNeeds(m, meId) && { mentiNeeds }),
+      ...(canMentorSeeMentiIntro(m, meId) && { bioSummary, websiteUrl, skills }),
+    };
     if (!isAdmin && m.mentorUserId !== meId) return { ...m, menti, notes: null, ...flags };
     const fit = pendingForMe.some((p) => p.id === m.id) ? fitByMenti.get(m.mentiUserId) : undefined;
     return { ...m, menti, ...flags, ...(fit && { fit }) };
   });
 
   return res.json({ items, total: items.length });
+}
+
+/** Mentinin mentöre kendini tanıttığı alanlar (tanıtım metni ve bağlantı PII) — yalnız süzülerek döner. */
+const MENTI_INTRO_SELECT = { bioSummary: true, websiteUrl: true, skills: true } as const;
+
+/**
+ * Saf: istek sahibi bu görüşmede mentinin tanıtımını görebilir mi? Yalnız görüşmenin mentörü; talebi
+ * değerlendirirken de okuyabilsin diye bekleyen talepte de açık, iptal edilen görüşmede kapalı.
+ */
+export function canMentorSeeMentiIntro(
+  meeting: { mentorUserId: string; status: MeetingStatus },
+  requesterId: string | undefined,
+): boolean {
+  return !!requesterId && meeting.mentorUserId === requesterId && meeting.status !== MeetingStatus.CANCELLED;
 }
 
 /** KARAR-130 A: mentör talebi onayladıktan sonraki durumlar (iptal edilen ve bekleyen talep hariç). */

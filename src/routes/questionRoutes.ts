@@ -25,6 +25,7 @@ import {
   unhideGlobalQuestion,
   listHiddenGlobalQuestions,
   listInstitutionSurvey,
+  getInstitutionSurveyResults,
   answerInstitutionQuestion,
 } from '../controllers/questionController.js';
 
@@ -55,6 +56,9 @@ router.get('/hidden', requireRole('ADMIN'), listHiddenGlobalQuestions as unknown
 
 /** GET /api/questions/institution — KARAR-21 A: kurum anketi soruları + kişinin kendi cevabı */
 router.get('/institution', requireAuth(), listInstitutionSurvey as unknown as RequestHandler);
+
+/** GET /api/questions/institution/results — kurum anketinin toplu, isimsiz sonucu (yalnız ADMIN) */
+router.get('/institution/results', requireRole('ADMIN'), getInstitutionSurveyResults as unknown as RequestHandler);
 
 /** POST /api/questions/institution/:questionId/answer — KARAR-21 A: kurum anketi cevabı (Likert ya da şık) */
 router.post('/institution/:questionId/answer', requireAuth(), answerInstitutionQuestion as unknown as RequestHandler);

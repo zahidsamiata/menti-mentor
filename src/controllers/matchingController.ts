@@ -3,7 +3,7 @@ import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { compatibilityReason } from '../services/scoring.js';
-import { rankMentisForMentor, rankMentorsForMenti, MAX_MATCH_CANDIDATES, type RankedMenti, type RankedMentor } from '../services/matching.js';
+import { rankMentisForMentor, rankMentorsForMenti, readMentiAbouts, MAX_MATCH_CANDIDATES, type RankedMenti, type RankedMentor } from '../services/matching.js';
 import { resolveCrossTenantTarget } from '../services/tenantSharing.js';
 import { getMentorMatchDetail } from '../services/mentorMatchDetail.service.js';
 import { validateRequest } from '../middleware/validate.js';
@@ -73,8 +73,9 @@ export async function getRankedMentisForMentor(req: RequestWithTenant, res: Resp
   // Yangın-ve-unut: yanıtı bekletmez, yazım hatası yanıtı değiştirmez.
   if (result.items.length > 0) trackMatchingFallback(req.tenant.tenantId, result.fallbackLevel);
 
+  const abouts = await readMentiAbouts(result.items, req.tenant.tenantId);
   return res.json({
-    items: result.items.map(buildPublicItem),
+    items: result.items.map((m) => ({ ...buildPublicItem(m), about: abouts.get(m.mentiId) ?? null })),
     fallbackLevel: result.fallbackLevel,
   });
 }
