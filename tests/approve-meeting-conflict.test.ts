@@ -4,12 +4,19 @@
  * aynı saatteki diğer bekleyen talepler otomatik reddedilir (CANCELLED) → ikinci onay 404.
  * Onaylı görüşmeyle çakışma kontrolü (409) aynen sürer.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { agent, tenantHeaders, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant, createMentor, createMenti } from './helpers/factories.js';
 import { signToken } from '../src/middleware/jwtAuth.js';
 import type { User } from '@prisma/client';
+
+const mocks = vi.hoisted(() => ({ rejected: vi.fn(async () => true), slotTaken: vi.fn(async () => true) }));
+vi.mock('../src/services/emailService.js', async (orig) => ({
+  ...(await orig<typeof import('../src/services/emailService.js')>()),
+  sendMeetingRejectedEmail: mocks.rejected,
+  sendMeetingSlotTakenEmail: mocks.slotTaken,
+}));
 
 function tokenFor(u: Pick<User, 'id' | 'tenantId' | 'role' | 'fullName'>): string {
   return signToken({ sub: u.id, tenantId: u.tenantId, role: u.role, fullName: u.fullName });
@@ -55,6 +62,10 @@ describe('KR-17: onayda çakışma kontrolü', () => {
     const after = await testPrisma.meeting.findUnique({ where: { id: b.id }, select: { status: true } });
     expect(after?.status).toBe('CANCELLED');
     expect((await approve(b.id)).status).toBe(404);
+    // Neden "saat doldu"dur; "mentörünüz görüşme alamıyor" ret metni gitmez.
+    await vi.waitFor(() => expect(mocks.slotTaken).toHaveBeenCalledWith(
+      { toEmail: mentiB.email, mentiName: mentiB.fullName, scheduledAt: slotStart }));
+    expect(mocks.rejected).not.toHaveBeenCalled();
   });
 
   it('onaylı görüşmeyle çakışan (sonradan yazılmış) bekleyen talep 409 alır ve PENDING kalır', async () => {
