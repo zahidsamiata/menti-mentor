@@ -319,6 +319,10 @@ export interface ParsedVerificationNote {
   proof: string | null;
   /** Yalnız `http:`/`https:` şemalı kanıt adresi; aksi hâlde null (javascript: vb. link olmaz). */
   proofUrl: string | null;
+  /** Kurum daha önce reddedilip yeniden mi başvurdu? */
+  reapplied: boolean;
+  /** Önceki rette platform yöneticisinin yazdığı neden (yazılmadıysa null). */
+  previousRejectionNote: string | null;
 }
 
 function toSafeHttpUrl(value: string | null): string | null {
@@ -336,20 +340,24 @@ function toSafeHttpUrl(value: string | null): string | null {
  * (`selfServeController.selfServeRegister`); eski kayıtlarda düz metin olabilir. Saf fonksiyon.
  */
 export function parseVerificationNote(note: string | null): ParsedVerificationNote {
-  if (!note) return { institutionRole: null, proof: null, proofUrl: null };
+  if (!note) return { institutionRole: null, proof: null, proofUrl: null, reapplied: false, previousRejectionNote: null };
   let institutionRole: string | null = null;
   let proof: string | null = note;
+  let reapplied = false;
+  let previousRejectionNote: string | null = null;
   try {
     const parsed: unknown = JSON.parse(note);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const obj = parsed as Record<string, unknown>;
       institutionRole = typeof obj['institutionRole'] === 'string' && obj['institutionRole'] ? obj['institutionRole'] : null;
       proof = typeof obj['proof'] === 'string' && obj['proof'] ? obj['proof'] : null;
+      reapplied = obj['reapplied'] === true;
+      previousRejectionNote = typeof obj['previousRejectionNote'] === 'string' && obj['previousRejectionNote'] ? obj['previousRejectionNote'] : null;
     }
   } catch {
     // düz metin kanıt (eski kayıt) — olduğu gibi
   }
-  return { institutionRole, proof, proofUrl: toSafeHttpUrl(proof) };
+  return { institutionRole, proof, proofUrl: toSafeHttpUrl(proof), reapplied, previousRejectionNote };
 }
 
 /**
