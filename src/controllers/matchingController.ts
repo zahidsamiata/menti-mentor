@@ -4,6 +4,7 @@ import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { rankMentisForMentor, rankMentorsForMenti, MAX_MATCH_CANDIDATES, type RankedMenti, type RankedMentor } from '../services/matching.js';
 import { resolveCrossTenantTarget } from '../services/tenantSharing.js';
+import { getMentorMatchDetail } from '../services/mentorMatchDetail.service.js';
 import { validateRequest } from '../middleware/validate.js';
 import { rejectIfCallerNotApproved } from '../middleware/approvalGate.js';
 import { activeMemberRoleWhere, ACTIVE_MEMBERSHIP_ROLES_SELECT, roleInTenant } from '../services/membership.js';
@@ -155,6 +156,21 @@ export async function getRankedMentorsForMenti(req: RequestWithTenant, res: Resp
     noMentorsInSector: result.noMentorsInSector,
     availableSectors: result.availableSectors,
   });
+}
+
+// GET /mentis/:mentiId/mentor-matches/:mentorId — I-11: menti, listesindeki bir mentörün ayrıntısını
+// açar ("Neden bu mentör?"). Kapılar listeyle aynı; mentör mentinin listesinde değilse 404.
+export async function getMentorMatchDetailForMenti(req: RequestWithTenant, res: Response) {
+  if (await rejectIfCallerNotApproved(req, res)) return;
+
+  const detail = await getMentorMatchDetail({
+    mentiId: req.params['mentiId'] as string,
+    mentorId: req.params['mentorId'] as string,
+    tenantId: req.tenant.tenantId,
+  });
+  if (!detail) return res.status(404).json({ error: 'NOT_FOUND', message: 'Mentör bulunamadı.' });
+
+  return res.json({ mentor: buildMentiFacingMentorItem(detail.mentor), commonGround: detail.commonGround });
 }
 
 const OptInSchema = z.object({
