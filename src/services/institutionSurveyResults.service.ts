@@ -20,14 +20,15 @@ import {
 
 export interface InstitutionQuestionResult {
   questionId: string;
+  text: string;
   /** Cevaplayan kişi sayısı; eşik altındaysa 0. */
   respondentCount: number;
   /** Cevap var ama eşik altında → sayı ve dağılım gizli. */
   suppressed: boolean;
   /** Yalnız Likert (1-5). */
   average: AverageCell['average'];
-  /** `value`: Likert puanı ya da şıkkın 1'den başlayan sırası. */
-  options: Array<{ value: number; percent: number | null; suppressed: boolean }>;
+  /** `value`: Likert puanı ya da şıkkın 1'den başlayan sırası. `label`: şık metni (Likert'te null). */
+  options: Array<{ value: number; label: string | null; percent: number | null; suppressed: boolean }>;
 }
 
 export interface InstitutionSurveyResults {
@@ -35,7 +36,7 @@ export interface InstitutionSurveyResults {
   items: InstitutionQuestionResult[];
 }
 
-type SurveyQuestion = { id: string; answerType: InstitutionAnswerType; options: string[] };
+type SurveyQuestion = { id: string; text: string; answerType: InstitutionAnswerType; options: string[] };
 type SurveyAnswer = { userId: string; value: number };
 
 /** Tek sorunun toplu sonucu (saf — DB yok). Sorunun aralığı dışındaki eski değerler sayılmaz. */
@@ -46,7 +47,7 @@ export function buildInstitutionQuestionResult(
   const valid = answers.filter((a) => isValidInstitutionAnswer(question, a.value));
   const respondents = applyKAnonymity(valid.length);
   if (respondents.suppressed) {
-    return { questionId: question.id, respondentCount: 0, suppressed: valid.length > 0, average: null, options: [] };
+    return { questionId: question.id, text: question.text, respondentCount: 0, suppressed: valid.length > 0, average: null, options: [] };
   }
 
   const isLikert = question.answerType === 'LIKERT';
@@ -59,10 +60,11 @@ export function buildInstitutionQuestionResult(
   );
   return {
     questionId: question.id,
+    text: question.text,
     respondentCount: respondents.count,
     suppressed: false,
     average: isLikert ? buildAverage(valid.map((a) => ({ userId: a.userId, sum: a.value, count: 1 }))).average : null,
-    options: distribution.options.map((o) => ({ ...o, value: Number(o.value) })),
+    options: distribution.options.map((o) => ({ ...o, value: Number(o.value), label: isLikert ? null : question.options[Number(o.value) - 1] ?? null })),
   };
 }
 

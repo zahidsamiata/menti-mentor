@@ -22,8 +22,8 @@ function h(u: Pick<User, 'id' | 'tenantId' | 'role' | 'fullName'>): Record<strin
 const answers = (...values: number[]) => values.map((value, i) => ({ userId: `u${i}`, value }));
 
 describe('buildInstitutionQuestionResult (saf)', () => {
-  const likert = { id: 'q', answerType: 'LIKERT' as const, options: [] };
-  const choice = { id: 'q', answerType: 'MULTIPLE_CHOICE' as const, options: ['A', 'B'] };
+  const likert = { id: 'q', text: 'Soru', answerType: 'LIKERT' as const, options: [] };
+  const choice = { id: 'q', text: 'Soru', answerType: 'MULTIPLE_CHOICE' as const, options: ['A', 'B'] };
 
   it('cevap yoksa gizli değil, boş', () => {
     expect(buildInstitutionQuestionResult(likert, [])).toMatchObject({ suppressed: false, respondentCount: 0, options: [] });
@@ -31,14 +31,14 @@ describe('buildInstitutionQuestionResult (saf)', () => {
 
   it('3 cevaptan azında sayı ve ortalama dönmez', () => {
     expect(buildInstitutionQuestionResult(likert, answers(5, 1))).toEqual({
-      questionId: 'q', respondentCount: 0, suppressed: true, average: null, options: [],
+      questionId: 'q', text: 'Soru', respondentCount: 0, suppressed: true, average: null, options: [],
     });
   });
 
   it('Likert: ortalama döner; az kişinin seçtiği puan gizlenir', () => {
     const r = buildInstitutionQuestionResult(likert, answers(4, 4, 4, 5, 5, 5, 1));
     expect(r).toMatchObject({ respondentCount: 7, average: 4 });
-    expect(r.options.find((o) => o.value === 1)).toEqual({ value: 1, percent: null, suppressed: true });
+    expect(r.options.find((o) => o.value === 1)).toEqual({ value: 1, label: null, percent: null, suppressed: true });
     expect(r.options.find((o) => o.value === 4)?.percent).toBe(43);
   });
 
@@ -46,7 +46,7 @@ describe('buildInstitutionQuestionResult (saf)', () => {
     const r = buildInstitutionQuestionResult(choice, answers(1, 1, 1, 2, 2, 2, 9));
     expect(r).toMatchObject({ respondentCount: 6, average: null });
     expect(r.options).toEqual([
-      { value: 1, percent: 50, suppressed: false }, { value: 2, percent: 50, suppressed: false },
+      { value: 1, label: 'A', percent: 50, suppressed: false }, { value: 2, label: 'B', percent: 50, suppressed: false },
     ]);
   });
 });
@@ -96,7 +96,7 @@ describe('uçtan uca kopuk alanlar', () => {
       });
       const res = await get(admin).expect(200);
       expect(res.body.items).toEqual([
-        { questionId: global.id, respondentCount: 0, suppressed: true, average: null, options: [] },
+        { questionId: global.id, text: 'Ortak soru', respondentCount: 0, suppressed: true, average: null, options: [] },
       ]);
     });
   });
