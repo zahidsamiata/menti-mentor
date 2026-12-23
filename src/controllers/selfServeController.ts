@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import type { Request, Response } from 'express';
+import type { Tenant, User } from '@prisma/client';
 import { prisma } from '../db.js';
 import { logoUrlSchema } from '../services/logoUrl.js';
 import { passwordSchema } from '../services/passwordPolicy.js';
@@ -25,11 +26,12 @@ import {
 import { validateRequest } from '../middleware/validate.js';
 import { parseDiscVector, type DiscVector } from '../services/scoring.js';
 import { invitationFormatSchema, mentorshipSideSchema, onboardingStepSchema, programTemplateSchema } from '../services/statusFieldSchemas.js';
-import { sendAlreadyRegisteredEmail, sendPersonalInvitationEmail } from '../services/emailService.js';
+import { sendAlreadyRegisteredEmail, sendTenantReapplyHelpEmail, sendPersonalInvitationEmail } from '../services/emailService.js';
 import { maskEmail } from '../services/mask.js';
 import { takePersonalInvitationQuota } from '../middleware/rateLimiter.js';
 import { setRefreshCookie, refreshTokenExpiresAt } from '../utils/authCookies.js';
 import { releasedTenantSlug } from '../utils/tenantSlug.js';
+import { REAPPLICANT_SELECT, canReapplyForTenant, reopenRejectedTenant } from '../services/rejectedTenantReapply.js';
 
 const BCRYPT_ROUNDS = 12;
 
@@ -223,6 +225,11 @@ const SelfServeRegisterSchema = z.object({
   verificationNote: z.string().min(1).max(1000).optional(),
 });
 
+const SLUG_TAKEN_BODY = {
+  error:   'SLUG_MEVCUT',
+  message: 'Bu kurum adresi (slug) zaten kullanılıyor. Farklı bir tane deneyin.',
+} as const;
+
 export async function selfServeRegister(req: Request, res: Response) {
   const parsed = validateRequest(SelfServeRegisterSchema, req.body, res);
   if (!parsed.success) return parsed.response;
@@ -238,14 +245,11 @@ export async function selfServeRegister(req: Request, res: Response) {
       select: { id: true, verificationStatus: true },
     }),
     // eslint-disable-next-line no-restricted-syntax -- bilinçli global e-posta araması: e-posta tüm kurumlarda tekil (kayıt tekilliği), yanıt kayıtlı/kayıtsız için aynı
-    prisma.user.findUnique({ where: { email }, select: { id: true, fullName: true } }),
+    prisma.user.findUnique({ where: { email }, select: REAPPLICANT_SELECT }),
   ]);
 
   if (slugExists && slugExists.verificationStatus !== 'REJECTED') {
-    return res.status(409).json({
-      error:   'SLUG_MEVCUT',
-      message: 'Bu kurum adresi (slug) zaten kullanılıyor. Farklı bir tane deneyin.',
-    });
+    return res.status(409).json(SLUG_TAKEN_BODY);
   }
   // Kurum adresi (slug) çakışması AÇIK kalır: kurum adresi zaten herkese açık bir bilgidir
   // (üyeler /join/<slug> linkiyle katılır; check-slug ucu da aynı bilgiyi public verir) → kişi
@@ -253,11 +257,26 @@ export async function selfServeRegister(req: Request, res: Response) {
 
   // bcrypt, e-posta dalından ÖNCE hesaplanır: kayıtlı e-posta dalı hash'i atlarsa yanıt süresi
   // belirgin kısalır ve "bu e-posta kayıtlı" bilgisi zamanlamadan okunabilir.
-  const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
+  // Yeniden başvuru adayında hash YERİNE karşılaştırma yapılır (aynı maliyet) → süre yine ayırt etmez.
+  const reapplicant = emailExists && canReapplyForTenant(emailExists) ? emailExists : null;
+  const ownsRejectedTenant = reapplicant ? await bcrypt.compare(password, reapplicant.password) : false;
+  const hashedPassword = reapplicant ? '' : await bcrypt.hash(password, BCRYPT_ROUNDS);
 
   const successMessage = verificationStatus === 'AUTO_APPROVED'
     ? 'Kurumunuz başarıyla oluşturuldu.'
     : 'Başvurunuz alındı. Platform ekibimiz en kısa sürede inceleyecektir.';
+
+  // Reddedilen kurumun yöneticisi aynı e-posta + kendi şifresiyle geldi → başvurusu yeniden açılır.
+  if (reapplicant && ownsRejectedTenant) {
+    const reopened = await reopenRejectedTenant(reapplicant, {
+      fullName: name, tenantName, slug, programTemplate, institutionRole, proof: verificationNote,
+      slugHolderId: slugExists && slugExists.id !== reapplicant.tenantId ? slugExists.id : undefined,
+    });
+    if (reopened === 'SLUG_TAKEN') return res.status(409).json(SLUG_TAKEN_BODY);
+    if (reopened) {
+      return respondWithAdminSession(res, 'Başvurunuz alındı. Platform ekibimiz en kısa sürede inceleyecektir.', reopened);
+    }
+  }
 
   if (emailExists) {
     // GV-12 — E-posta numaralandırmasını önle (komşu uç authController.register ile AYNI desen):
@@ -266,7 +285,9 @@ export async function selfServeRegister(req: Request, res: Response) {
     // e-postasıyla kurum kurup o hesabın adına yönetici oturumu almak mümkün olmamalı).
     // Bilinen sınır: gövdede tenant/accessToken yok (null) — komşu uçtaki `user: null` ile aynı
     // kalıntı; tam ayırt-edilemezlik oturumsuz kayıt (ürün kararı) gerektirir.
-    void sendAlreadyRegisteredEmail({ toEmail: email, userName: emailExists.fullName });
+    // Şifresi tutmayan yeniden başvuruya ne yapacağı yalnız E-POSTAYLA söylenir (yanıt aynı kalır).
+    const notify = reapplicant && !ownsRejectedTenant ? sendTenantReapplyHelpEmail : sendAlreadyRegisteredEmail;
+    void notify({ toEmail: email, userName: emailExists.fullName });
     return res.status(201).json({
       message: successMessage,
       tenant:  null,
@@ -342,6 +363,18 @@ export async function selfServeRegister(req: Request, res: Response) {
 
   if (slugExists) invalidateTenant(slugExists.id); // adres değişti; önbellekteki kopya eskidi
 
+  return respondWithAdminSession(res, successMessage, { tenant, user });
+}
+
+/** Kurum başvurusunun ortak sonu: kurucu yönetici için oturum açar ve kayıt yanıtını döner. */
+async function respondWithAdminSession(
+  res: Response,
+  message: string,
+  { tenant, user }: {
+    tenant: Tenant;
+    user: Pick<User, 'id' | 'email' | 'fullName' | 'role'>;
+  },
+) {
   // AJ-31: önce oturum kaydı, sonra id'sini `sid` olarak taşıyan anahtar (bkz. jwtAuth.ts).
   const rawRefresh = generateRefreshToken();
   const session = await prisma.refreshToken.create({
@@ -364,7 +397,7 @@ export async function selfServeRegister(req: Request, res: Response) {
   setRefreshCookie(res, rawRefresh);
 
   return res.status(201).json({
-    message: successMessage,
+    message,
     tenant: {
       id:                 tenant.id,
       name:               tenant.name,
