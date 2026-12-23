@@ -129,7 +129,7 @@ describe('AJ-62: mentör onayı (POST /api/meetings/:meetingId/approve)', () => 
     prismaMock.$transaction.mockImplementation((fn: (t: typeof tx) => unknown) => fn(tx));
     const res = mockRes();
     await approveMeetingByMentor(req({ params: { meetingId: 'mt-1' }, body: {} }), res as never);
-    expectValidationShape(res, 'Online görüşmeyi onaylamak için görüşme bağlantısı girmelisiniz.');
+    expectValidationShape(res, 'Online görüşmeyi onaylamak için görüşme bağlantısı girmelisin.');
     expect(tx.meeting.update).not.toHaveBeenCalled();
   });
 });

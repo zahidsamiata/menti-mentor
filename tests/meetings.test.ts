@@ -279,7 +279,7 @@ describe('bookMeeting — haftalık görüşme limiti (maxMeetingsPerWeek)', () 
       });
     expect(second.status).toBe(409);
     expect((second.body as { error: string }).error).toBe(
-      'Bu hafta için görüşme limitinize ulaştınız.',
+      'Bu hafta için görüşme sınırına ulaştın.',
     );
   });
 
