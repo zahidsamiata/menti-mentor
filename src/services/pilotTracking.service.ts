@@ -3,7 +3,7 @@
  *
  * 5-10 kişilik pilotu yürütebilmek için yönetici, her katılımcının çekirdek akışta nerede
  * olduğunu görür: kişilik testi bitti mi · talep gönderdi mi (menti) / müsaitlik açtı mı (mentör) ·
- * görüşme yaptı mı · değerlendirme verdi mi · en son ne zaman giriş yaptı.
+ * görüşme yaptı mı · değerlendirme verdi mi · yazılı hedefte anlaştı mı · en son ne zaman giriş yaptı.
  *
  * Kapsam/gizlilik: yalnız BU kurumun üyeleri (TenantMembership, CLAUDE.md "Veri Modeli") ve yalnız
  * katılımcı rolleri (MENTOR/MENTI). E-posta, kişilik sonucu, mesaj/değerlendirme İÇERİĞİ dönmez —
@@ -33,6 +33,8 @@ export interface PilotMemberRow {
   requestsSent: number | null;
   meetingsCompleted: number;
   evaluationsGiven: number;
+  /** Karşı tarafla yazılı bir hedefte anlaştı mı (onaylanmış anlaşma). Hedefin metni dönmez. */
+  goalAgreed: boolean;
   lastLoginAt: string | null;
   createdAt: string;
 }
@@ -44,6 +46,7 @@ export interface PilotFunnel {
   requested: number;
   meetingHeld: number;
   evaluated: number;
+  goalAgreed: number;
 }
 
 /** Yönetici ekranının üst satırı — saf fonksiyon (birim test edilir). */
@@ -54,6 +57,7 @@ export function buildPilotFunnel(rows: ReadonlyArray<PilotMemberRow>): PilotFunn
     requested: rows.filter((r) => (r.requestsSent ?? 0) > 0).length,
     meetingHeld: rows.filter((r) => r.meetingsCompleted > 0).length,
     evaluated: rows.filter((r) => r.evaluationsGiven > 0).length,
+    goalAgreed: rows.filter((r) => r.goalAgreed).length,
   };
 }
 
@@ -100,7 +104,7 @@ export async function computePilotTracking(
   if (ids.length === 0) return { members: [], funnel: buildPilotFunnel([]), truncated };
 
   // Sayımların hepsi açıkça bu kuruma (tenantId) bağlanır — başka kurumdaki etkinlik sayılmaz.
-  const [availability, requests, meetingRequests, asMentor, asMenti, checkIns] = await Promise.all([
+  const [availability, requests, meetingRequests, asMentor, asMenti, checkIns, agreements] = await Promise.all([
     prisma.availabilityBlock.groupBy({
       by: ['userId'],
       where: { tenantId, userId: { in: ids }, isActive: true },
@@ -133,6 +137,10 @@ export async function computePilotTracking(
       where: { tenantId, userId: { in: ids } },
       _count: { _all: true },
     }),
+    prisma.mentorshipAgreement.findMany({
+      where: { tenantId, mentorConfirmedAt: { not: null }, mentiConfirmedAt: { not: null } },
+      select: { mentorId: true, mentiId: true },
+    }),
   ]);
 
   const availabilityBy = countMap(availability, 'userId');
@@ -143,6 +151,8 @@ export async function computePilotTracking(
   const mentorMeetings = countMap(asMentor, 'mentorUserId');
   const mentiMeetings = countMap(asMenti, 'mentiUserId');
   const checkInsBy = countMap(checkIns, 'userId');
+  const mentorsWithGoal = new Set(agreements.map((a) => a.mentorId));
+  const mentisWithGoal = new Set(agreements.map((a) => a.mentiId));
 
   const members: PilotMemberRow[] = rows.map(({ role, user }) => {
     const pilotRole = role as PilotRole;
@@ -158,6 +168,7 @@ export async function computePilotTracking(
       meetingsCompleted:
         pilotRole === 'MENTOR' ? (mentorMeetings.get(user.id) ?? 0) : (mentiMeetings.get(user.id) ?? 0),
       evaluationsGiven: checkInsBy.get(user.id) ?? 0,
+      goalAgreed: (pilotRole === 'MENTOR' ? mentorsWithGoal : mentisWithGoal).has(user.id),
       lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
       createdAt: user.createdAt.toISOString(),
     };

@@ -10,7 +10,7 @@ const FEED_SCAN_LIMIT = 200;
 /**
  * GET /api/notifications — çan paneli (türetilmiş akış, bkz. services/notificationFeed.ts).
  * Yalnız isteyen kullanıcının, bu kurumdaki, son NOTIFICATION_WINDOW_DAYS gün içinde değişmiş
- * görüşmeleri ve onayını bekleyen anlaşma taslakları okunur. Açık select: `notes` yalnız
+ * görüşmeleri ve anlaşmaları okunur (hedef metni okunmaz). Açık select: `notes` yalnız
  * sınıflandırma için okunur, yanıta girmez.
  */
 export async function listNotifications(req: RequestWithTenant, res: Response) {
@@ -38,18 +38,28 @@ export async function listNotifications(req: RequestWithTenant, res: Response) {
     },
   });
 
-  const agreementDrafts = await prisma.mentorshipAgreement.findMany({
-    where: { tenantId, mentiId: userId, status: 'DRAFT', mentiConfirmedAt: null, createdAt: { gte: since } },
-    orderBy: { createdAt: 'desc' },
+  const agreements = await prisma.mentorshipAgreement.findMany({
+    where: {
+      tenantId,
+      OR: [{ mentorId: userId }, { mentiId: userId }],
+      status: { in: ['DRAFT', 'ACTIVE', 'RENEWAL_PENDING'] },
+      updatedAt: { gte: since },
+    },
+    orderBy: { updatedAt: 'desc' },
     take:    FEED_SCAN_LIMIT,
-    select:  { id: true, createdAt: true, mentor: { select: { fullName: true } } },
+    select:  {
+      id: true, status: true, createdAt: true, mentiConfirmedAt: true, renewalAskedAt: true,
+      mentorId: true, mentiId: true,
+      mentor: { select: { fullName: true } },
+      menti:  { select: { fullName: true } },
+    },
   });
 
   const items = buildNotificationFeed(
     meetings.map(({ checkIns, ...m }) => ({ ...m, myCheckInDone: checkIns.length > 0 })),
     userId,
     now,
-    agreementDrafts,
+    agreements,
   );
   return res.json({ items });
 }

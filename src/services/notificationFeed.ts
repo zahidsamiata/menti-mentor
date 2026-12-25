@@ -23,7 +23,9 @@ export type NotificationKind =
   | 'cancelled'            // iki taraf: karşı taraf iptal etti / hesap kapandı
   | 'expired'              // menti: talep zamanında yanıtlanmadı
   | 'checkin_due'          // iki taraf: tamamlanan görüşmeyi değerlendir
-  | 'agreement_draft';     // menti: mentörün anlaşma taslağı onay bekliyor (KARAR-109 A)
+  | 'agreement_draft'      // menti: mentörün anlaşma taslağı onay bekliyor (KARAR-109 A)
+  | 'agreement_confirmed'  // mentör: menti taslağı onayladı
+  | 'agreement_renewal';   // iki taraf: anlaşmanın süresi doluyor, karar bekleniyor
 
 export type NotificationItem = {
   id:         string;
@@ -61,6 +63,8 @@ const TITLES: Record<NotificationKind, string> = {
   expired:          'Talebin zamanında yanıtlanmadı',
   checkin_due:      'Görüşmeni değerlendir',
   agreement_draft:  'Mentörün anlaşma taslağı hazırladı',
+  agreement_confirmed: 'Mentin anlaşmayı onayladı',
+  agreement_renewal:   'Anlaşmanızın süresi doluyor',
 };
 
 export function firstName(fullName: string): string {
@@ -99,14 +103,37 @@ function classifyForMentee(m: FeedMeeting): Classified | null {
   return null;
 }
 
-export type FeedAgreementDraft = { id: string; createdAt: Date; mentor: { fullName: string } };
+export type FeedAgreement = {
+  id:               string;
+  status:           string;
+  createdAt:        Date;
+  mentiConfirmedAt: Date | null;
+  renewalAskedAt:   Date | null;
+  mentorId:         string;
+  mentiId:          string;
+  mentor:           { fullName: string };
+  menti:            { fullName: string };
+};
 
-/** Görüşmelerden (ve mentinin onayını bekleyen anlaşma taslaklarından) bildirim listesi: en yeni önce, pencere + üst sınır uygulanmış. */
+function classifyAgreement(a: FeedAgreement, isMentor: boolean): Classified | null {
+  const href = isMentor ? '/mentor/agreement' : `/menti/agreement/${a.id}`;
+  if (a.status === 'RENEWAL_PENDING' && a.renewalAskedAt) {
+    return { kind: 'agreement_renewal', time: a.renewalAskedAt, href };
+  }
+  if (a.status === 'DRAFT') {
+    return !isMentor && !a.mentiConfirmedAt ? { kind: 'agreement_draft', time: a.createdAt, href } : null;
+  }
+  return isMentor && a.status === 'ACTIVE' && a.mentiConfirmedAt
+    ? { kind: 'agreement_confirmed', time: a.mentiConfirmedAt, href }
+    : null;
+}
+
+/** Görüşmelerden ve mentörlük anlaşmalarından bildirim listesi: en yeni önce, pencere + üst sınır uygulanmış. */
 export function buildNotificationFeed(
   meetings: FeedMeeting[],
   userId: string,
   now: Date = new Date(),
-  agreementDrafts: FeedAgreementDraft[] = [],
+  agreements: FeedAgreement[] = [],
 ): NotificationItem[] {
   const since = now.getTime() - NOTIFICATION_WINDOW_DAYS * 24 * 60 * 60 * 1000;
   const items: NotificationItem[] = [];
@@ -137,11 +164,14 @@ export function buildNotificationFeed(
     if (c) push(c);
   }
 
-  for (const a of agreementDrafts) {
-    if (a.createdAt.getTime() < since) continue;
+  for (const a of agreements) {
+    const isMentor = a.mentorId === userId;
+    if (!isMentor && a.mentiId !== userId) continue;
+    const c = classifyAgreement(a, isMentor);
+    if (!c || c.time.getTime() < since) continue;
     items.push({
-      id: `${a.id}:agreement_draft`, meetingId: null, kind: 'agreement_draft', title: TITLES.agreement_draft,
-      otherName: firstName(a.mentor.fullName), time: a.createdAt.toISOString(), href: `/menti/agreement/${a.id}`,
+      id: `${a.id}:${c.kind}`, meetingId: null, kind: c.kind, title: TITLES[c.kind],
+      otherName: firstName(isMentor ? a.menti.fullName : a.mentor.fullName), time: c.time.toISOString(), href: c.href,
     });
   }
 

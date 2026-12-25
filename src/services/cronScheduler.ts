@@ -21,6 +21,8 @@ import { notifyAdminsMentorCertLapsed } from './notificationService.js';
 import { CERT_CONFIG } from './certification.service.js';
 import { logger } from './logger.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
+import { WEEK_MS } from './agreementProgress.service.js';
+import { notifyAgreement } from './agreementNotices.js';
 import { findTenantAdminUsers } from './membership.js';
 import { runMentorResponseReminderCron, runPendingMeetingRequestReminderCron } from './mentorResponseReminder.js';
 import { feedbackReminderRecipients, runUpcomingMeetingReminderCron } from './meetingReminder.js';
@@ -385,29 +387,34 @@ export async function runExpirePendingMeetingsCron(): Promise<{ expired: number 
 
 const RENEWAL_WARN_DAYS = 7; // Bitmeden 7 gün önce bildir
 
+/** Kısa anlaşmada (1 hafta) uyarı süresi anlaşmanın yarısını geçmez; yoksa onaylandığı gün "bitiyor" olurdu. */
+function renewalWarnMs(durationWeeks: number): number {
+  return Math.min(RENEWAL_WARN_DAYS * 24 * 60 * 60 * 1000, (durationWeeks * WEEK_MS) / 2);
+}
+
 export async function runAgreementRenewalCron(): Promise<{ prompted: number }> {
   void logger.info('SYSTEM', 'Cron: Anlaşma yenileme kontrolü başladı');
   try {
-    const warnThreshold = new Date(Date.now() + RENEWAL_WARN_DAYS * 24 * 60 * 60 * 1000);
-
-    const expiring = await prisma.mentorshipAgreement.findMany({
+    const now = Date.now();
+    const candidates = await prisma.mentorshipAgreement.findMany({
       where: {
         status: 'ACTIVE',
         renewalAskedAt: null,
-        expiresAt: { not: null, lte: warnThreshold },
+        expiresAt: { not: null, lte: new Date(now + RENEWAL_WARN_DAYS * 24 * 60 * 60 * 1000) },
       },
-      include: {
-        mentor: { select: USER_CONTACT_SELECT },
-        menti:  { select: USER_CONTACT_SELECT },
-      },
+      select: { id: true, durationWeeks: true, expiresAt: true },
     });
 
     let prompted = 0;
-    for (const agreement of expiring) {
-      await prisma.mentorshipAgreement.update({
-        where: { id: agreement.id },
+    for (const agreement of candidates) {
+      if (!agreement.expiresAt || agreement.expiresAt.getTime() > now + renewalWarnMs(agreement.durationWeeks)) continue;
+      // Koşullu güncelleme: arada biten ya da başka koşuda işaretlenen anlaşma yeniden sorulmaz.
+      const { count } = await prisma.mentorshipAgreement.updateMany({
+        where: { id: agreement.id, status: 'ACTIVE', renewalAskedAt: null },
         data:  { status: 'RENEWAL_PENDING', renewalAskedAt: new Date() },
       });
+      if (count === 0) continue;
+      await notifyAgreement('RENEWAL_DUE', agreement.id, ['MENTOR', 'MENTI']);
       prompted++;
     }
 

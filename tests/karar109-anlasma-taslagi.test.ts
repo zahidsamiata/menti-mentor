@@ -83,7 +83,7 @@ describe('KARAR-109 A: anlaşma taslağı', () => {
     await meetingWith('COMPLETED');
     await meetingWith('SCHEDULED');
     const before = await http.get('/api/agreements').set(as(mentor)).expect(200);
-    expect(before.body).toEqual({ items: [], draftableMentees: [{ id: menti.id, fullName: menti.fullName }] });
+    expect(before.body).toEqual({ items: [], draftableMentees: [{ id: menti.id, fullName: menti.fullName, requestMessage: null }] });
 
     const created = await draft();
     const after = await http.get('/api/agreements').set(as(mentor)).expect(200);
