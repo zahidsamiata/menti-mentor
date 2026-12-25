@@ -32,6 +32,8 @@
 
 import { MeetingStatus, Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
+import { notifyAgreement } from './agreementNotices.js';
+import { LIVE_AGREEMENT_STATUSES } from './agreementProgress.service.js';
 import { logger } from './logger.js';
 import { deleteLocalAvatar } from './avatarStorage.js';
 import { revokeConsent } from './consentService.js';
@@ -133,6 +135,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
 
   // TT-03: kapanışta iptal edilen ileri tarihli görüşmeler — commit SONRASI karşı tarafa e-posta için.
   let cancelledMeetings: CancelledByClosure[] = [];
+  let closedAgreements: { id: string; mentorId: string }[] = [];
 
   await prisma.$transaction(async (tx) => {
     // Kullanıcı PII alanlarını temizle
@@ -285,6 +288,17 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
       where: { mentiId: userId },
       data: { mentiGoal: ANON_AGREEMENT_GOAL },
     });
+    // Açık anlaşma da kapanır; yoksa karşı taraf silinmiş hesapla "sonraki görüşmeyi planla" görür.
+    // Açık `tenantId` koşulu: yukarıdaki görüşme okumasıyla aynı neden (tüm kurumlar).
+    const openAgreements = {
+      OR: [{ mentorId: userId }, { mentiId: userId }],
+      status: { in: [...LIVE_AGREEMENT_STATUSES] },
+    } satisfies Prisma.MentorshipAgreementWhereInput;
+    closedAgreements = await tx.mentorshipAgreement.findMany({
+      where:  { ...openAgreements, status: { in: LIVE_AGREEMENT_STATUSES.filter((s) => s !== 'DRAFT') }, tenantId: { not: '' } },
+      select: { id: true, mentorId: true },
+    });
+    await tx.mentorshipAgreement.updateMany({ where: openAgreements, data: { status: 'ENDED' } });
 
     // ── KVKK açık rızasını geri çek (G1-05). Hesap kapanınca ACIK_RIZA geçerliliğini
     // yitirir; aktif satıra revokedAt=now() yazılır — YENİ SATIR AÇILMAZ, geçmiş SİLİNMEZ
@@ -300,6 +314,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
 
   // TT-03: iptal edilen her görüşmenin karşı tarafına normal iptaldeki e-posta (non-fatal, beklenmez).
   void notifyCounterpartsOfClosure(userId, cancelledMeetings);
+  for (const a of closedAgreements) void notifyAgreement('CLOSED', a.id, [a.mentorId === userId ? 'MENTI' : 'MENTOR']);
 
   const fieldsCleared = [
     'fullName', 'email', 'bioSummary', 'expertiseDetails', 'targetAudience',
@@ -317,6 +332,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     'match.mentorArchetype', 'match.mentiArchetype',
     'meeting.status (ileri tarihli açık görüşmeler iptal)',
     'match.status (aktif eşleşmeler kapatıldı)',
+    'mentorshipAgreement.status (açık anlaşmalar kapatıldı)',
   ];
 
   void logger.info('SYSTEM', 'KVKK: Kullanıcı anonimleştirildi', {

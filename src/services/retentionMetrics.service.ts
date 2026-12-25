@@ -10,7 +10,9 @@
  * count > items.length ise UI "+N daha" gösterir.
  */
 
+import type { MeetingFrequency } from '@prisma/client';
 import { prisma } from '../db.js';
+import { loadPairSignals } from './pairSignalLoader.service.js';
 
 // Drill-down listesi başına azami öğe. Gerçek toplam `count`'ta; liste yalnızca gösterim.
 const DRILLDOWN_CAP = 100;
@@ -18,15 +20,24 @@ const DRILLDOWN_CAP = 100;
 export const DEFAULT_PASSIVE_DAYS = 30;
 export const DEFAULT_STALE_MATCH_DAYS = 14;
 
+/** Yazılı anlaşmadaki görüşme aralığı (gün). Çift kendi sıklığına uyuyorsa hareketsiz sayılmaz. */
+const AGREED_INTERVAL_DAYS: Record<MeetingFrequency, number> = { WEEKLY: 7, BIWEEKLY: 14, MONTHLY: 30 };
+/** Aralık dolduktan sonra yeni saat ayarlamak için tanınan süre. */
+const AGREED_INTERVAL_GRACE_DAYS = 7;
+
 type MemberItem = { id: string; fullName: string; avatarUrl: string | null; role: string; lastLoginAt: Date | null; createdAt: Date };
 /** `mentorId`/`mentiId` kullanıcı kimliğidir. `since`: son görüşmenin tarihi, hiç görüşme yoksa eşleşme tarihi. */
 type DeadMatchItem = { matchId: string; mentorId: string; mentiId: string; mentorName: string; mentiName: string; since: Date; hasMet: boolean };
+
+type RiskyMatchItem = Pick<DeadMatchItem, 'matchId' | 'mentorId' | 'mentiId' | 'mentorName' | 'mentiName'> & { reasons: string[] };
 
 export type HealthMetrics = {
   thresholds: { passiveDays: number; staleMatchDays: number };
   supplyDemand: { mentors: number; mentis: number; ratio: number | null };
   mentorlessMenti: { count: number; items: Array<Pick<MemberItem, 'id' | 'fullName' | 'avatarUrl' | 'createdAt'>> };
   deadMatches: { count: number; items: DeadMatchItem[] };
+  /** Son değerlendirmelere göre kötü giden (RED) aktif eşleşmeler. */
+  riskyMatches: { count: number; items: RiskyMatchItem[] };
   passiveMembers: { count: number; items: Array<Pick<MemberItem, 'id' | 'fullName' | 'role' | 'lastLoginAt' | 'createdAt'>> };
 };
 
@@ -102,6 +113,8 @@ export async function computeHealthMetrics(
     passiveCount,
     passiveItems,
     staleMatches,
+    activeMatches,
+    agreements,
   ] = await Promise.all([
     prisma.tenantMembership.count({ where: mentorlessWhere }),
     prisma.tenantMembership.findMany({
@@ -141,8 +154,25 @@ export async function computeHealthMetrics(
         },
       },
     }),
+    prisma.match.findMany({
+      where: { tenantId, status: 'ACTIVE', mentor: { user: { isActive: true } }, menti: { user: { isActive: true } } },
+      select: {
+        id: true,
+        mentor: { select: { user: { select: { id: true, fullName: true } } } },
+        menti: { select: { user: { select: { id: true, fullName: true } } } },
+      },
+      orderBy: { createdAt: 'desc' },
+    }),
+    prisma.mentorshipAgreement.findMany({
+      where: { tenantId, status: { in: ['ACTIVE', 'RENEWAL_PENDING', 'RENEWED'] } },
+      select: { mentorId: true, mentiId: true, meetingFrequency: true },
+    }),
   ]);
 
+  const agreedIntervals = new Map(agreements.map((a) => [
+    `${a.mentorId}:${a.mentiId}`,
+    AGREED_INTERVAL_DAYS[a.meetingFrequency] + AGREED_INTERVAL_GRACE_DAYS,
+  ]));
   const deadAll: DeadMatchItem[] = staleMatches
     .map((m) => ({
       matchId: m.id,
@@ -153,7 +183,19 @@ export async function computeHealthMetrics(
       since: m.meetings[0]?.startsAt ?? m.createdAt,
       hasMet: m.meetings.length > 0,
     }))
+    .filter((m) => m.since < daysAgo(Math.max(staleMatchDays, agreedIntervals.get(`${m.mentorId}:${m.mentiId}`) ?? 0)))
     .sort((a, b) => a.since.getTime() - b.since.getTime()); // en uzun süredir hareketsiz üstte
+
+  const signals = await loadPairSignals(tenantId, activeMatches.map((m) => m.id));
+  const riskyAll: RiskyMatchItem[] = activeMatches.flatMap((m) => {
+    const signal = signals.get(m.id);
+    return signal?.signal === 'RED'
+      ? [{
+          matchId: m.id, mentorId: m.mentor.user.id, mentiId: m.menti.user.id,
+          mentorName: m.mentor.user.fullName, mentiName: m.menti.user.fullName, reasons: signal.reasons,
+        }]
+      : [];
+  });
 
   return {
     thresholds: { passiveDays, staleMatchDays },
@@ -164,6 +206,7 @@ export async function computeHealthMetrics(
     },
     mentorlessMenti: { count: mentorlessCount, items: mentorlessItems.map((m) => m.user) },
     deadMatches: { count: deadAll.length, items: deadAll.slice(0, DRILLDOWN_CAP) },
+    riskyMatches: { count: riskyAll.length, items: riskyAll.slice(0, DRILLDOWN_CAP) },
     passiveMembers: {
       count: passiveCount,
       items: passiveItems.map(({ role, user }) => ({ ...user, role })),

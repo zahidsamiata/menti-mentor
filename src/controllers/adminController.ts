@@ -20,7 +20,7 @@ import { recordRoleChange, ROLE_HISTORY_LIMIT } from '../services/roleHistory.js
 import { notifyRematchRequested } from '../services/notificationService.js';
 import { sendUserApprovalNotification } from '../services/emailService.js';
 import { generateSuggestions } from '../services/coachingSuggestions.js';
-import { computePairSignalFromCheckIns, PAIR_SIGNAL_CONFIG } from '../services/pairSignal.service.js';
+import { loadPairSignals } from '../services/pairSignalLoader.service.js';
 import { CONFIRMED_HELD_WHERE } from '../services/meetingConfirmation.js';
 import {
   getPendingAdjustment,
@@ -433,30 +433,7 @@ export async function adminListMatches(req: RequestWithTenant, res: Response) {
   // (KARAR: yönetici herkesi tek tek arayamaz → metrikten izler). Çiftin son N tamamlanmış
   // görüşmesindeki check-in'lerden türetilir (pairSignal.service — eşik tek yerde, DRY).
   // Tek batch sorgu (N+1 yok), TENANT-SCOPED. Kişi kendi sinyalini GÖRMEZ (yalnız admin listesi).
-  const matchIds = rows.map((m) => m.id);
-  const signalByMatch = new Map<string, ReturnType<typeof computePairSignalFromCheckIns>>();
-  if (matchIds.length > 0) {
-    const meetings = await prisma.meeting.findMany({
-      where:   { tenantId: req.tenant.tenantId, matchId: { in: matchIds }, status: 'COMPLETED' },
-      orderBy: { startsAt: 'desc' },
-      select:  { matchId: true, checkIns: { select: { overallRating: true, continueIntent: true } } },
-    });
-    // matchId → son N görüşmenin check-in'leri (görüşmeler startsAt desc; her match için ilk N alınır).
-    const checkInsByMatch = new Map<string, { overallRating: number; continueIntent: string }[]>();
-    const meetingSeen = new Map<string, number>();
-    for (const mt of meetings) {
-      if (!mt.matchId) continue;
-      const seen = meetingSeen.get(mt.matchId) ?? 0;
-      if (seen >= PAIR_SIGNAL_CONFIG.recentMeetingsWindow) continue;
-      meetingSeen.set(mt.matchId, seen + 1);
-      const list = checkInsByMatch.get(mt.matchId) ?? [];
-      list.push(...mt.checkIns);
-      checkInsByMatch.set(mt.matchId, list);
-    }
-    for (const [mid, checkIns] of checkInsByMatch) {
-      signalByMatch.set(mid, computePairSignalFromCheckIns(checkIns));
-    }
-  }
+  const signalByMatch = await loadPairSignals(req.tenant.tenantId, rows.map((m) => m.id));
 
   const items = rows.map((m) => {
     const sig = signalByMatch.get(m.id);

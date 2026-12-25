@@ -660,3 +660,65 @@ export async function sendTenantApplicationAlert(args: {
      ${emailButton('/platform/dashboard', 'Kurumları gör')}`,
   );
 }
+
+export type AgreementEmailEvent = 'DRAFT' | 'CONFIRMED' | 'DECLINED' | 'RENEWAL_DUE' | 'RENEWED' | 'ENDED' | 'CLOSED';
+
+const AGREEMENT_EMAIL_TEXT: Record<AgreementEmailEvent, { subject: string; body: (other: string) => string; button: string }> = {
+  DRAFT: {
+    subject: 'Mentörün sana bir anlaşma taslağı hazırladı',
+    body: (other) => `${other} birlikte çalışmanız için hedefi, görüşme sıklığını ve süreyi yazdı. İnceleyip onaylayabilir ya da kabul etmeyebilirsin.`,
+    button: 'Taslağı incele',
+  },
+  CONFIRMED: {
+    subject: 'Mentin anlaşmayı onayladı',
+    body: (other) => `${other} hazırladığın taslağı onayladı, anlaşmanız başladı.`,
+    button: 'Anlaşmayı gör',
+  },
+  DECLINED: {
+    subject: 'Mentin anlaşma taslağını kabul etmedi',
+    body: (other) => `${other} hazırladığın taslağı kabul etmedi. Neyi değiştirmek istediğini konuşup yeni bir taslak hazırlayabilirsin. Görüşmeleriniz etkilenmez.`,
+    button: 'Yeni taslak hazırla',
+  },
+  RENEWAL_DUE: {
+    subject: 'Mentörlük anlaşmanın süresi doluyor',
+    body: (other) => `${other} ile anlaşmanızın süresi dolmak üzere. Aynı koşullarla devam edebilir ya da anlaşmayı bitirebilirsiniz.`,
+    button: 'Karar ver',
+  },
+  RENEWED: {
+    subject: 'Mentörlük anlaşman yenilendi',
+    body: (other) => `${other} anlaşmanızı aynı koşullarla yeniledi.`,
+    button: 'Anlaşmayı gör',
+  },
+  ENDED: {
+    subject: 'Mentörlük anlaşman bitirildi',
+    body: (other) => `${other} anlaşmanızı bitirdi. Görüşme geçmişin silinmez.`,
+    button: 'Panelime git',
+  },
+  // Kapanan hesabın adı anonimleştiği için kimin olduğu yazılmaz.
+  CLOSED: {
+    subject: 'Mentörlük anlaşman sona erdi',
+    body: () => 'Birlikte çalıştığın kişi hesabını kapattı, bu yüzden anlaşmanız sona erdi. Görüşme geçmişin silinmez.',
+    button: 'Panelime git',
+  },
+};
+
+/** Anlaşma olayları (bkz. services/agreementNotices.ts). Hedef metni bilerek konmaz. */
+export async function sendAgreementEmail(args: {
+  event: AgreementEmailEvent;
+  toEmail: string;
+  recipientName: string;
+  otherName: string;
+  recipientSide: 'MENTOR' | 'MENTI';
+  agreementId: string;
+}): Promise<boolean> {
+  const text = AGREEMENT_EMAIL_TEXT[args.event];
+  const isOver = args.event === 'ENDED' || args.event === 'CLOSED';
+  const mentiPath = isOver ? '/menti' : `/menti/agreement/${encodeURIComponent(args.agreementId)}`;
+  return send(
+    args.toEmail,
+    text.subject,
+    `<p>Merhaba ${escapeHtml(args.recipientName)},</p>
+     <p>${text.body(`<strong>${escapeHtml(args.otherName)}</strong>`)}</p>
+     ${emailButton(args.recipientSide === 'MENTOR' ? (args.event === 'CLOSED' ? '/mentor' : '/mentor/agreement') : mentiPath, text.button)}`,
+  );
+}

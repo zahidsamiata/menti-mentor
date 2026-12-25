@@ -21,6 +21,8 @@ import { logger } from '../services/logger.js';
 import { validateRequest } from '../middleware/validate.js';
 import { isPairBlocked } from '../services/blockList.js';
 import { activeMemberRoleWhere } from '../services/membership.js';
+import { LIVE_AGREEMENT_STATUSES, WEEK_MS, withProgress } from '../services/agreementProgress.service.js';
+import { notifyAgreement } from '../services/agreementNotices.js';
 import { communicationChannelSchema, meetingFrequencySchema, mentorshipSideSchema } from '../services/statusFieldSchemas.js';
 
 const CreateAgreementSchema = z.object({
@@ -40,13 +42,11 @@ const CreateAgreementSchema = z.object({
 // KR-18: "yaşayan" anlaşma durumları tek yerde. RENEWED eski kayıtlar için de aktif sayılır —
 // yenileme önceden kaydı RENEWED yapıp süresini uzatıyor, ama bu durum hiçbir listede yoktu
 // (anlaşma kayboluyor, bitirilemiyordu). Yeni yenilemeler kaydı yeniden ACTIVE yapar.
-const LIVE_AGREEMENT_STATUSES = ['DRAFT', 'ACTIVE', 'RENEWAL_PENDING', 'RENEWED'] as const;
 // KARAR-109 A: taslak da kapatılabilir — menti kabul etmez ya da mentör geri çeker; sonra yeni taslak açılabilir.
 const ENDABLE_AGREEMENT_STATUSES: readonly string[] = LIVE_AGREEMENT_STATUSES;
 
 // Taslak yalnız ilişkisi başlamış çift için: mentörün kabul ettiği (ya da yapılmış) en az bir görüşme.
 const RELATIONSHIP_MEETING_STATUSES = ['APPROVED', 'SCHEDULED', 'IN_PROGRESS', 'COMPLETED'] as const;
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 function agreementExpiry(durationWeeks: number, from: Date = new Date()): Date {
   return new Date(from.getTime() + durationWeeks * WEEK_MS);
@@ -131,6 +131,7 @@ export async function createAgreement(req: RequestWithTenant, res: Response) {
   });
 
   void logger.info('SYSTEM', 'Mentörlük anlaşması oluşturuldu', { agreementId: agreement.id, tenantId });
+  void notifyAgreement('DRAFT', agreement.id, ['MENTI']);
   return res.status(201).json(agreement);
 }
 
@@ -171,6 +172,7 @@ export async function confirmAgreement(req: RequestWithTenant, res: Response) {
   });
 
   void logger.info('SYSTEM', 'Anlaşma onaylandı', { agreementId, userId, newStatus: updated.status });
+  if (updated.status === 'ACTIVE') void notifyAgreement('CONFIRMED', agreementId, [isMentor ? 'MENTI' : 'MENTOR']);
   return res.json(updated);
 }
 
@@ -186,7 +188,8 @@ const AGREEMENT_LIST_SELECT = {
 
 /**
  * Oturumdaki kullanıcının yaşayan anlaşmaları. `draftableMentees`: mentör olarak kabul ettiği
- * görüşmesi olan, henüz yaşayan anlaşması bulunmayan mentiler (menti için hep boş).
+ * görüşmesi olan, henüz yaşayan anlaşması bulunmayan mentiler (menti için hep boş); talep mesajı,
+ * mentör hedefi yazarken mentinin kendi sözünü görsün diye eklenir.
  */
 export async function listAgreements(req: RequestWithTenant, res: Response) {
   if (!req.auth) return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI' });
@@ -212,14 +215,16 @@ export async function listAgreements(req: RequestWithTenant, res: Response) {
       },
       distinct: ['mentiUserId'],
       orderBy: { startsAt: 'desc' },
-      select: { menti: { select: { id: true, fullName: true } } },
+      select: { requestMessage: true, menti: { select: { id: true, fullName: true } } },
     }),
   ]);
 
   const mentiIdsWithAgreement = new Set(items.filter((a) => a.mentorId === userId).map((a) => a.mentiId));
-  const draftableMentees = meetings.map((m) => m.menti).filter((m) => !mentiIdsWithAgreement.has(m.id));
+  const draftableMentees = meetings
+    .filter((m) => !mentiIdsWithAgreement.has(m.menti.id))
+    .map((m) => ({ ...m.menti, requestMessage: m.requestMessage?.trim() || null }));
 
-  return res.json({ items, draftableMentees });
+  return res.json({ items: await withProgress(tenantId, userId, items), draftableMentees });
 }
 
 export async function getActiveAgreement(req: RequestWithTenant, res: Response) {
@@ -268,6 +273,7 @@ export async function renewAgreement(req: RequestWithTenant, res: Response) {
   });
 
   void logger.info('SYSTEM', 'Anlaşma yenilendi', { agreementId, userId });
+  void notifyAgreement('RENEWED', agreementId, [agreement.mentorId === userId ? 'MENTI' : 'MENTOR']);
   return res.json(updated);
 }
 
@@ -294,5 +300,12 @@ export async function endAgreement(req: RequestWithTenant, res: Response) {
   });
 
   void logger.info('SYSTEM', 'Anlaşma onurlu bitiş', { agreementId, userId });
+  const endedByMentor = agreement.mentorId === userId;
+  if (agreement.status !== 'DRAFT') {
+    void notifyAgreement('ENDED', agreementId, [endedByMentor ? 'MENTI' : 'MENTOR']);
+  } else if (!endedByMentor) {
+    // Mentörün kendi taslağını geri çekmesi haber gerektirmez.
+    void notifyAgreement('DECLINED', agreementId, ['MENTOR']);
+  }
   return res.json(updated);
 }

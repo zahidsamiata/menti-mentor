@@ -73,6 +73,7 @@ describe('PILOT-C — pilot takibi (yönetici)', () => {
     }
 
     expect(res.body.funnel).toEqual({
+      goalAgreed: 0,
       registered: 2, personalityDone: 1, requested: 1, meetingHeld: 2, evaluated: 1,
     });
   });
