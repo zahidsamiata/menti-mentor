@@ -661,7 +661,7 @@ export async function sendTenantApplicationAlert(args: {
   );
 }
 
-export type AgreementEmailEvent = 'DRAFT' | 'CONFIRMED' | 'DECLINED' | 'RENEWAL_DUE' | 'RENEWED' | 'ENDED';
+export type AgreementEmailEvent = 'DRAFT' | 'CONFIRMED' | 'DECLINED' | 'RENEWAL_DUE' | 'RENEWED' | 'ENDED' | 'CLOSED';
 
 const AGREEMENT_EMAIL_TEXT: Record<AgreementEmailEvent, { subject: string; body: (other: string) => string; button: string }> = {
   DRAFT: {
@@ -694,6 +694,12 @@ const AGREEMENT_EMAIL_TEXT: Record<AgreementEmailEvent, { subject: string; body:
     body: (other) => `${other} anlaşmanızı bitirdi. Görüşme geçmişin silinmez.`,
     button: 'Panelime git',
   },
+  // Kapanan hesabın adı anonimleştiği için kimin olduğu yazılmaz.
+  CLOSED: {
+    subject: 'Mentörlük anlaşman sona erdi',
+    body: () => 'Birlikte çalıştığın kişi hesabını kapattı, bu yüzden anlaşmanız sona erdi. Görüşme geçmişin silinmez.',
+    button: 'Panelime git',
+  },
 };
 
 /** Anlaşma olayları (bkz. services/agreementNotices.ts). Hedef metni bilerek konmaz. */
@@ -706,12 +712,13 @@ export async function sendAgreementEmail(args: {
   agreementId: string;
 }): Promise<boolean> {
   const text = AGREEMENT_EMAIL_TEXT[args.event];
-  const mentiPath = args.event === 'ENDED' ? '/menti' : `/menti/agreement/${encodeURIComponent(args.agreementId)}`;
+  const isOver = args.event === 'ENDED' || args.event === 'CLOSED';
+  const mentiPath = isOver ? '/menti' : `/menti/agreement/${encodeURIComponent(args.agreementId)}`;
   return send(
     args.toEmail,
     text.subject,
     `<p>Merhaba ${escapeHtml(args.recipientName)},</p>
      <p>${text.body(`<strong>${escapeHtml(args.otherName)}</strong>`)}</p>
-     ${emailButton(args.recipientSide === 'MENTOR' ? '/mentor/agreement' : mentiPath, text.button)}`,
+     ${emailButton(args.recipientSide === 'MENTOR' ? (args.event === 'CLOSED' ? '/mentor' : '/mentor/agreement') : mentiPath, text.button)}`,
   );
 }

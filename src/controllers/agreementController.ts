@@ -21,7 +21,7 @@ import { logger } from '../services/logger.js';
 import { validateRequest } from '../middleware/validate.js';
 import { isPairBlocked } from '../services/blockList.js';
 import { activeMemberRoleWhere } from '../services/membership.js';
-import { WEEK_MS, withProgress } from '../services/agreementProgress.service.js';
+import { LIVE_AGREEMENT_STATUSES, WEEK_MS, withProgress } from '../services/agreementProgress.service.js';
 import { notifyAgreement } from '../services/agreementNotices.js';
 import { communicationChannelSchema, meetingFrequencySchema, mentorshipSideSchema } from '../services/statusFieldSchemas.js';
 
@@ -42,7 +42,6 @@ const CreateAgreementSchema = z.object({
 // KR-18: "yaşayan" anlaşma durumları tek yerde. RENEWED eski kayıtlar için de aktif sayılır —
 // yenileme önceden kaydı RENEWED yapıp süresini uzatıyor, ama bu durum hiçbir listede yoktu
 // (anlaşma kayboluyor, bitirilemiyordu). Yeni yenilemeler kaydı yeniden ACTIVE yapar.
-const LIVE_AGREEMENT_STATUSES = ['DRAFT', 'ACTIVE', 'RENEWAL_PENDING', 'RENEWED'] as const;
 // KARAR-109 A: taslak da kapatılabilir — menti kabul etmez ya da mentör geri çeker; sonra yeni taslak açılabilir.
 const ENDABLE_AGREEMENT_STATUSES: readonly string[] = LIVE_AGREEMENT_STATUSES;
 

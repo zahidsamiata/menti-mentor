@@ -4,9 +4,14 @@
  */
 import type { AgreementStatus, MeetingStatus } from '@prisma/client';
 import { prisma } from '../db.js';
+import { isPairBlocked } from './blockList.js';
 import { isConfirmedHeld } from './meetingConfirmation.js';
+import { ACTIVE_MEMBERSHIP_ROLES_SELECT, roleInTenant } from './membership.js';
 
 export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Kapanmamış anlaşma durumları (çift başına en fazla bir tane olur). */
+export const LIVE_AGREEMENT_STATUSES = ['DRAFT', 'ACTIVE', 'RENEWAL_PENDING', 'RENEWED'] as const satisfies readonly AgreementStatus[];
 
 /** Ekranda "3, 4, 4" diye okunacak kadar; eski puanlar gönderilmez. */
 const MAX_RATINGS = 6;
@@ -35,6 +40,8 @@ export interface AgreementProgress {
   myRatings: number[];
   nextMeetingAt: string | null;
   hasPendingRequest: boolean;
+  /** Karşı taraf şu an yeni görüşme yapabilir mi (askıda, ayrılmış ya da engelli değil). Nedeni bilerek dönmez. */
+  canMeet: boolean;
 }
 
 /** Onaylanmamış anlaşmada (taslak) ilerleme yoktur → null. */
@@ -42,6 +49,7 @@ export function buildAgreementProgress(
   agreement: AgreementForProgress,
   meetings: readonly MeetingForProgress[],
   userId: string,
+  canMeet: boolean,
   now: Date = new Date(),
 ): AgreementProgress | null {
   const { mentiConfirmedAt, expiresAt } = agreement;
@@ -66,6 +74,7 @@ export function buildAgreementProgress(
       .slice(-MAX_RATINGS),
     nextMeetingAt: pair.find((m) => isUpcoming(m, 'SCHEDULED'))?.startsAt.toISOString() ?? null,
     hasPendingRequest: pair.some((m) => isUpcoming(m, 'PENDING')),
+    canMeet,
   };
 }
 
@@ -76,7 +85,9 @@ export async function withProgress<T extends AgreementForProgress>(
   agreements: readonly T[],
 ): Promise<(T & { progress: AgreementProgress | null })[]> {
   const confirmed = agreements.filter((a) => a.status !== 'DRAFT' && a.mentiConfirmedAt);
-  const meetings = confirmed.length === 0 ? [] : await prisma.meeting.findMany({
+  if (confirmed.length === 0) return agreements.map((a) => ({ ...a, progress: null }));
+
+  const [meetings, reachable] = await Promise.all([prisma.meeting.findMany({
     where: {
       tenantId,
       status: { in: ['PENDING', 'SCHEDULED', 'COMPLETED'] },
@@ -88,6 +99,33 @@ export async function withProgress<T extends AgreementForProgress>(
       mentorUserId: true, mentiUserId: true, startsAt: true, status: true,
       checkIns: { select: { userId: true, progressRating: true } },
     },
-  });
-  return agreements.map((a) => ({ ...a, progress: buildAgreementProgress(a, meetings, userId) }));
+  }), reachablePartners(tenantId, userId, confirmed)]);
+  return agreements.map((a) => ({
+    ...a, progress: buildAgreementProgress(a, meetings, userId, reachable.has(partnerOf(a, userId))),
+  }));
+}
+
+const partnerOf = (a: AgreementForProgress, userId: string) => (a.mentorId === userId ? a.mentiId : a.mentorId);
+
+/** Bu kurumda hâlâ anlaşmadaki rolünde olan, hesabı açık ve engellenmemiş karşı taraflar. */
+async function reachablePartners(
+  tenantId: string,
+  userId: string,
+  agreements: readonly AgreementForProgress[],
+): Promise<Set<string>> {
+  const [partners, tenant] = await Promise.all([
+    prisma.user.findMany({
+      where: { id: { in: agreements.map((a) => partnerOf(a, userId)) }, isActive: true },
+      select: { id: true, ...ACTIVE_MEMBERSHIP_ROLES_SELECT },
+    }),
+    prisma.tenant.findUnique({ where: { id: tenantId }, select: { blockedPairs: true } }),
+  ]);
+  const roles = new Map(partners.map((p) => [p.id, roleInTenant(p.memberships, tenantId)]));
+  return new Set(agreements
+    .filter((a) => {
+      const partner = partnerOf(a, userId);
+      return roles.get(partner) === (partner === a.mentorId ? 'MENTOR' : 'MENTI')
+        && !isPairBlocked(tenant?.blockedPairs, a.mentorId, a.mentiId);
+    })
+    .map((a) => partnerOf(a, userId)));
 }

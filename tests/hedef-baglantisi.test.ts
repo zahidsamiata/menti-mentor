@@ -16,6 +16,7 @@ vi.mock('../src/services/emailService.js', async (original) => ({
   sendAgreementEmail,
 }));
 const { runAgreementRenewalCron } = await import('../src/services/cronScheduler.js');
+const { anonymizeUser } = await import('../src/services/gdprService.js');
 
 const DAY = 86_400_000;
 const daysFromNow = (d: number) => new Date(Date.now() + d * DAY);
@@ -127,6 +128,26 @@ describe('hedefin zincire bağlanması', () => {
       expect(await progressFor(menti)).toBeNull();
     });
 
+    it('karşı taraf askıda, kurumdan ayrılmış ya da engelliyse yeni görüşme önerilmez', async () => {
+      await agreement();
+      expect((await progressFor(menti)).canMeet).toBe(true);
+
+      await testPrisma.user.update({ where: { id: mentor.id }, data: { isActive: false } });
+      expect((await progressFor(menti)).canMeet).toBe(false);
+      await testPrisma.user.update({ where: { id: mentor.id }, data: { isActive: true } });
+
+      const membership = { userId_tenantId: { userId: mentor.id, tenantId } };
+      await testPrisma.tenantMembership.update({ where: membership, data: { isActive: false } });
+      expect((await progressFor(menti)).canMeet).toBe(false);
+      await testPrisma.tenantMembership.update({ where: membership, data: { isActive: true } });
+
+      await testPrisma.tenant.update({
+        where: { id: tenantId },
+        data: { blockedPairs: [{ fromUserId: menti.id, toUserId: mentor.id, blockedAt: new Date().toISOString(), blockedBy: admin.id }] },
+      });
+      expect((await progressFor(menti)).canMeet).toBe(false);
+    });
+
     it('başka mentörle yapılan görüşme bu hedefe sayılmaz', async () => {
       await agreement();
       const other = await createMentor(tenantId);
@@ -187,6 +208,17 @@ describe('hedefin zincire bağlanması', () => {
       expect(await runAgreementRenewalCron()).toEqual({ prompted: 0 });
       await testPrisma.mentorshipAgreement.update({ where: { id: a.id }, data: { expiresAt: daysFromNow(3) } });
       expect(await runAgreementRenewalCron()).toEqual({ prompted: 1 });
+    });
+
+    it('mentör hesabını kapatınca anlaşma da kapanır, menti haber alır; taslak sessizce kapanır', async () => {
+      await agreement();
+      await agreement({ status: 'DRAFT', confirmedDaysAgo: null });
+      await anonymizeUser(mentor.id, tenantId);
+
+      expect(await testPrisma.mentorshipAgreement.count({ where: { status: { not: 'ENDED' } } })).toBe(0);
+      expect((await http.get('/api/agreements').set(h(menti)).expect(200)).body.items).toEqual([]);
+      await vi.waitFor(() => expect(sendAgreementEmail).toHaveBeenCalledTimes(1));
+      expect(sendAgreementEmail.mock.calls[0]![0]).toMatchObject({ event: 'CLOSED', toEmail: menti.email });
     });
 
     it('hesabı kapalı tarafa e-posta gitmez; hedef metni bildirimde yer almaz', async () => {
