@@ -114,6 +114,30 @@ export function parseChoices(raw: unknown): StageChoice[] {
   return out;
 }
 
+// ─── Sıralama ────────────────────────────────────────────────────────────────
+// Global aşamaların `order` değeri ardışıktır ve kilitlidir; kurum kendi aşamasını iki global aşamanın
+// ARASINA koyabilmelidir. Bu yüzden `order` iki biçimde okunur:
+//   >= 0 → tam sıra (globaller, yeni ve klonlanan aşamalar)
+//   <  0 → ara sıra: "önündeki global aşama + kaçıncı" (yalnız yeniden sıralamada yazılır)
+
+/** İki ardışık tam sıra arasına sığan ara sıra sayısı (ReorderSchema en fazla 100 id kabul eder). */
+const ORDER_SLOTS = 1000;
+
+interface OrderedStage {
+  order: number;
+  createdAt: Date;
+}
+
+/** Aşamanın karşılaştırılabilir konumu; ilk global aşamanın önünde de yer kalır. */
+export function stagePosition(order: number): number {
+  return order < 0 ? -order : (order + 1) * ORDER_SLOTS;
+}
+
+/** Oyuncu ve yönetici listelerinin ortak sırası; eşitlikte önce oluşturulan önce gelir. */
+export function compareStages(a: OrderedStage, b: OrderedStage): number {
+  return stagePosition(a.order) - stagePosition(b.order) || a.createdAt.getTime() - b.createdAt.getTime();
+}
+
 // ─── Aşama listesi (oyuncu) ──────────────────────────────────────────────────
 
 /**
@@ -137,10 +161,10 @@ export async function buildStageList(
       isActive: true,
       OR: [{ tenantId: null }, { tenantId }],
     },
-    orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
     select: {
       id: true,
       order: true,
+      createdAt: true,
       title: true,
       situationText: true,
       learningGoal: true,
@@ -151,6 +175,7 @@ export async function buildStageList(
 
   return stages
     .filter((s) => !hiddenSet.has(s.id))
+    .sort(compareStages)
     .map((s) => ({
       id: s.id,
       order: s.order,
@@ -349,11 +374,13 @@ export async function listStagesForAdmin(
         ...(audience ? { audience } : {}),
         OR: [{ tenantId: null }, { tenantId }],
       },
-      orderBy: [{ audience: 'asc' }, { order: 'asc' }, { createdAt: 'asc' }],
+      orderBy: { audience: 'asc' },
     }),
     prisma.learningStageHide.findMany({ where: { tenantId }, select: { stageId: true } }),
   ]);
   const hiddenSet = new Set(hides.map((h) => h.stageId));
+
+  stages.sort((a, b) => (a.audience === b.audience ? compareStages(a, b) : 0));
 
   return stages.map((s) => ({
     id: s.id,
@@ -374,12 +401,12 @@ export async function listStagesForAdmin(
 
 /** Bir audience için tenant+global en yüksek order + 1 (yeni aşamayı sona ekler). */
 async function nextOrder(tenantId: string, audience: LearningAudience): Promise<number> {
-  const top = await prisma.learningStage.findFirst({
+  const stages = await prisma.learningStage.findMany({
     where: { audience, OR: [{ tenantId: null }, { tenantId }] },
-    orderBy: { order: 'desc' },
     select: { order: true },
   });
-  return (top?.order ?? -1) + 1;
+  const last = Math.max(0, ...stages.map((s) => stagePosition(s.order)));
+  return Math.floor(last / ORDER_SLOTS);
 }
 
 /** Tenant'a ait yeni aşama oluşturur (sıfırdan). */
@@ -543,9 +570,9 @@ export async function unhideGlobalStage(tenantId: string, stageId: string): Prom
 }
 
 /**
- * Tenant'ın kendi aşamalarını yeniden sıralar (order = dizideki konum).
- * Global aşamalar paylaşımlı ve kilitlidir; sırası buradan değiştirilemez —
- * bir global aşamayı yeniden sıralamak için önce "özelleştir" gerekir.
+ * Tenant'ın kendi aşamalarını, ekrandaki sıraya göre yeniden sıralar. Listedeki global aşamalar yalnız
+ * dayanak noktasıdır: paylaşımlı ve kilitli oldukları için değişmezler, kurumun aşamaları onlara göre yerleşir.
+ * Yalnız kendi aşamaları gönderilirse hepsi başa alınır.
  */
 export async function reorderTenantStages(
   tenantId: string,
@@ -553,16 +580,27 @@ export async function reorderTenantStages(
 ): Promise<{ ok: true } | { ok: false; code: 'FORBIDDEN' }> {
   if (orderedIds.length === 0) return { ok: true };
 
-  const owned = await prisma.learningStage.findMany({
-    where: { id: { in: orderedIds }, tenantId },
-    select: { id: true },
+  const stages = await prisma.learningStage.findMany({
+    where: { id: { in: orderedIds }, OR: [{ tenantId: null }, { tenantId }] },
+    select: { id: true, tenantId: true, order: true },
   });
-  if (owned.length !== orderedIds.length) return { ok: false, code: 'FORBIDDEN' };
+  if (stages.length !== orderedIds.length) return { ok: false, code: 'FORBIDDEN' };
+
+  const byId = new Map(stages.map((s) => [s.id, s]));
+  let position = 0;
+  const updates: { id: string; order: number }[] = [];
+  for (const id of orderedIds) {
+    const stage = byId.get(id)!;
+    if (stage.tenantId === null) {
+      position = stagePosition(stage.order);
+    } else {
+      position += 1;
+      updates.push({ id, order: -position });
+    }
+  }
 
   await prisma.$transaction(
-    orderedIds.map((id, idx) =>
-      prisma.learningStage.update({ where: { id }, data: { order: idx } }),
-    ),
+    updates.map(({ id, order }) => prisma.learningStage.update({ where: { id }, data: { order } })),
   );
   return { ok: true };
 }

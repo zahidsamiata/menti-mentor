@@ -283,22 +283,63 @@ describe('Öğrenme Yolculuğu — STK yönetici CRUD', () => {
     expect(hide).toBeNull();
   });
 
-  it('reorder yalnızca tenant aşamalarını kabul eder; global id 403', async () => {
-    const globalStage = await seedStage({ tenantId: null, audience: 'MENTOR', order: 0 });
-    const own = await seedStage({ tenantId: tenant.id, audience: 'MENTOR', order: 1 });
-    const h = tenantHeaders(tenant.id, adminToken);
+  describe('yeniden sıralama', () => {
+    const titles = (res: { body: unknown }) => (res.body as { items: { title: string }[] }).items.map((s) => s.title);
+    let headers: Record<string, string>;
+    let globals: { id: string }[];
 
-    await http
-      .post('/api/admin/learning-journey/stages/reorder')
-      .set(h)
-      .send({ order: [globalStage.id, own.id] })
-      .expect(403);
+    beforeEach(async () => {
+      headers = tenantHeaders(tenant.id, adminToken);
+      globals = [];
+      for (const order of [1, 2, 3]) {
+        globals.push(await seedStage({ tenantId: null, audience: 'MENTOR', order, title: `G${order}` }));
+      }
+    });
 
-    await http
-      .post('/api/admin/learning-journey/stages/reorder')
-      .set(h)
-      .send({ order: [own.id] })
-      .expect(200);
+    const reorder = (order: string[]) =>
+      http.post('/api/admin/learning-journey/stages/reorder').set(headers).send({ order });
+
+    async function expectOrder(expected: string[]) {
+      const admin = await http.get('/api/admin/learning-journey/stages?audience=MENTOR').set(headers).expect(200);
+      expect(titles(admin)).toEqual(expected);
+      const mentor = await createMentor(tenant.id);
+      const token = (await loginAs(http, mentor.email, mentor.rawPassword)).accessToken;
+      const member = await http.get('/api/learning-journey/stages').set(tenantHeaders(tenant.id, token)).expect(200);
+      expect(titles(member)).toEqual(expected);
+    }
+
+    it('kurum aşaması iki global aşamanın arasına yerleşir; globaller değişmez', async () => {
+      const own = await seedStage({ tenantId: tenant.id, audience: 'MENTOR', order: 4, title: 'Bizim' });
+
+      await reorder([globals[0]!.id, globals[1]!.id, own.id, globals[2]!.id]).expect(200);
+      await expectOrder(['G1', 'G2', 'Bizim', 'G3']);
+
+      const stored = await testPrisma.learningStage.findMany({ where: { tenantId: null }, orderBy: { order: 'asc' } });
+      expect(stored.map((s) => s.order)).toEqual([1, 2, 3]);
+    });
+
+    it('en başa alınabilir; sonra eklenen aşama yine sona gelir', async () => {
+      const own = await seedStage({ tenantId: tenant.id, audience: 'MENTOR', order: 4, title: 'Bizim' });
+
+      await reorder([own.id, ...globals.map((g) => g.id)]).expect(200);
+      await http
+        .post('/api/admin/learning-journey/stages')
+        .set(headers)
+        .send({ audience: 'MENTOR', title: 'Yeni', situationText: 'Bir durum.', learningGoal: 'Hedef', choices: choices() })
+        .expect(201);
+      await expectOrder(['Bizim', 'G1', 'G2', 'G3', 'Yeni']);
+    });
+
+    it('başka kurumun aşaması 403 döner ve hiçbir sıra değişmez', async () => {
+      const own = await seedStage({ tenantId: tenant.id, audience: 'MENTOR', order: 4 });
+      const other = await createTenant();
+      const foreign = await seedStage({ tenantId: other.id, audience: 'MENTOR', order: 5 });
+
+      await reorder([foreign.id, own.id]).expect(403);
+
+      const stored = await testPrisma.learningStage.findMany({ where: { id: { in: [own.id, foreign.id] } }, orderBy: { order: 'asc' } });
+      expect(stored.map((s) => s.order)).toEqual([4, 5]);
+    });
   });
 
   it('non-admin (mentör) yönetici endpoint\'ine erişemez (403)', async () => {

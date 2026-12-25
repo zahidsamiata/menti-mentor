@@ -20,6 +20,8 @@
 // Bu dosya DB'siz, saf fonksiyonlardır (birim testi: tests/i08-kayan-24-saat.unit.test.ts).
 // ─────────────────────────────────────────────────────────────────────────────
 
+import type { CertificationStatus, Prisma } from '@prisma/client';
+
 /** Kayan pencerenin uzunluğu (saat). */
 export const CERT_ATTEMPT_WINDOW_HOURS = 24;
 /**
@@ -75,4 +77,25 @@ export function recordAttempt(
   const reopensAt = windowReopensAt(next);
   const cooldownUntil = !passed && reopensAt && reopensAt.getTime() > now.getTime() ? reopensAt : null;
   return { ...next, cooldownUntil };
+}
+
+/**
+ * Ekranda gösterilecek durum. Saklanan durum sınav sonucudur (COOLDOWN hiç yazılmaz); mola bitince
+ * kaydı kimse güncellemeyeceği için "bekliyor" bilgisi okurken `cooldownUntil`den türetilir.
+ */
+export function displayCertificationStatus(
+  m: { certificationStatus: CertificationStatus; cooldownUntil: Date | null },
+  now: Date,
+): CertificationStatus {
+  const waiting = m.cooldownUntil !== null && m.cooldownUntil.getTime() > now.getTime();
+  return m.certificationStatus === 'FAILED' && waiting ? 'COOLDOWN' : m.certificationStatus;
+}
+
+/** `displayCertificationStatus` ile aynı kuralın sorgu hâli (liste filtresi). */
+export function certificationStatusWhere(status: CertificationStatus, now: Date): Prisma.TenantMembershipWhereInput {
+  if (status === 'COOLDOWN') return { certificationStatus: 'FAILED', cooldownUntil: { gt: now } };
+  if (status === 'FAILED') {
+    return { certificationStatus: 'FAILED', OR: [{ cooldownUntil: null }, { cooldownUntil: { lte: now } }] };
+  }
+  return { certificationStatus: status };
 }
