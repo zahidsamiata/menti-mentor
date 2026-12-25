@@ -637,5 +637,5 @@ export async function completedOrientation(req: RequestWithTenant, res: Response
     data:  { needsOrientation: false },
   });
 
-  return res.json({ message: 'Görüşme rehberi tamamlandı, kilid kaldırıldı.', needsOrientation: false });
+  return res.json({ message: 'Görüşme rehberi tamamlandı, kilit kaldırıldı.', needsOrientation: false });
 }

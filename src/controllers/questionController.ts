@@ -230,7 +230,11 @@ export async function updateQuestion(req: RequestWithTenant, res: Response) {
 
 // ─── DELETE /api/questions/:id ───────────────────────────────────────────────
 
-/** Admin: tenant'a ait soruyu siler. Global sorular silinemez. */
+/**
+ * Admin: tenant'a ait soruyu kaldırır. Global sorular silinemez.
+ * Cevaplanmış soru silinmez, pasifleştirilir: üyelerin cevapları ona bağlıdır ve listeler yalnız
+ * aktif soruları gösterdiği için ekrandan yine kalkar.
+ */
 export async function deleteQuestion(req: RequestWithTenant, res: Response) {
   const { prisma } = await import('../db.js');
   const questionId = req.params['questionId'] as string;
@@ -251,7 +255,12 @@ export async function deleteQuestion(req: RequestWithTenant, res: Response) {
     return res.status(403).json({ error: 'YETKI_YETERSIZ' });
   }
 
-  await prisma.question.delete({ where: { id: questionId } });
+  const answerCount = await prisma.userResponse.count({ where: { questionId } });
+  if (answerCount > 0) {
+    await prisma.question.update({ where: { id: questionId }, data: { isActive: false } });
+  } else {
+    await prisma.question.delete({ where: { id: questionId } });
+  }
   invalidateDimensionalCountCache();
   return res.status(204).send();
 }

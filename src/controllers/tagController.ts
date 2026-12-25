@@ -118,6 +118,14 @@ export async function listPendingTags(req: RequestWithTenant, res: Response) {
 
 // ─── POST /api/admin/tags/:id/approve ────────────────────────────────────────
 
+/** Onaylanan ya da birleştirilen etiketi önerenin profiline ekler; zaten varsa ikinci kez eklemez. */
+async function addTagToSubmitter(userId: string, tag: string): Promise<void> {
+  await prisma.user.updateMany({
+    where: { id: userId, NOT: { sectorTags: { has: tag } } },
+    data: { sectorTags: { push: tag } },
+  });
+}
+
 /**
  * Admin: etiketi onaylar.
  * Kullanıcının sectorTags'ine eklenir (submittedBy); diğer kullanıcılar etkilenmez.
@@ -137,23 +145,8 @@ export async function approveTag(req: RequestWithTenant, res: Response) {
     return res.status(409).json({ error: 'GECERSIZ_DURUM', message: 'Bu etiket zaten işlendi.' });
   }
 
-  await prisma.$transaction([
-    prisma.pendingTag.update({ where: { id: tagId }, data: { status: 'APPROVED' } }),
-    // Kullanıcının sectorTags listesine ekle (tekrar engelleyen Prisma set operasyonu yoktur;
-    // uygulama katmanında kontrol et)
-    prisma.user.updateMany({
-      where: { id: tag.submittedBy, sectorTags: { has: tag.value } },
-      data: {},  // zaten varsa değiştirme
-    }),
-  ]);
-
-  // Henüz sectorTags'inde yoksa ekle
-  await prisma.user.update({
-    where: { id: tag.submittedBy },
-    data: { sectorTags: { push: tag.value } },
-  }).catch(() => {
-    // push hatası = zaten eklenmiş, yok say
-  });
+  await prisma.pendingTag.update({ where: { id: tagId }, data: { status: 'APPROVED' } });
+  await addTagToSubmitter(tag.submittedBy, tag.value);
 
   void logger.info('SYSTEM', 'Admin: Etiket onaylandı', { tagId, value: tag.value, tenantId: req.tenant.tenantId });
   return res.json({ message: 'Etiket onaylandı.', tagId, value: tag.value });
@@ -196,6 +189,8 @@ export async function mergeTag(req: RequestWithTenant, res: Response) {
     where: { id: tagId },
     data: { status: 'MERGED', mergedInto: targetTag },
   });
+  // Bekleyen etiket henüz kimsenin profilinde değildir: yukarıdaki değiştirme öneren kişiyi kapsamaz.
+  await addTagToSubmitter(tag.submittedBy, targetTag);
 
   void logger.info('SYSTEM', 'Admin: Etiket birleştirildi', {
     tagId, from: tag.value, into: targetTag, tenantId: req.tenant.tenantId,

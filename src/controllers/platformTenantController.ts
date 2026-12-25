@@ -27,6 +27,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { config } from '../config.js';
 import { isCellSuppressed, maskDefaultProfileRate } from '../services/mask.js';
+import { displayCertificationStatus } from '../services/certAttemptWindow.js';
 import { maskEmail } from '../services/mask.js';
 import { getMatchingFallbackRate } from '../services/matchingFallbackStats.js';
 import { auditPlatformAction } from '../services/platformAudit.js';
@@ -183,6 +184,7 @@ export async function getTenantMembers(req: Request, res: Response) {
         isActive: true,
         createdAt: true,
         certificationStatus: true,
+        cooldownUntil: true,
         isCertified: true,
         learningJourneyCompletedAt: true,
         // Yalnızca kimlik + KVKK rıza durumu. Kişilik tipi/profil alanları SEÇİLMEZ (KARAR-86 A).
@@ -199,6 +201,7 @@ export async function getTenantMembers(req: Request, res: Response) {
     }),
   ]);
 
+  const now = new Date();
   const members = memberships.map((m) => ({
     id: m.user.id,
     fullName: m.user.fullName,
@@ -206,7 +209,7 @@ export async function getTenantMembers(req: Request, res: Response) {
     isActive: m.isActive,
     joinedAt: m.createdAt,
     emailMasked: maskEmail(m.user.email), // KVKK: ham e-posta response'a girmez
-    certificationStatus: m.certificationStatus,
+    certificationStatus: displayCertificationStatus(m, now),
     isCertified: m.isCertified,
     learningJourneyCompletedAt: m.learningJourneyCompletedAt,
     hasKvkkConsent: hasActiveKvkkConsent(m.user.consents),
@@ -235,6 +238,7 @@ export async function getTenantUserDetail(req: Request, res: Response) {
       isActive: true,
       createdAt: true,
       certificationStatus: true,
+      cooldownUntil: true,
       isCertified: true,
       learningJourneyCompletedAt: true,
       // Yalnızca kimlik + KVKK rıza durumu. Kişilik tipi/profil alanları SEÇİLMEZ (KARAR-86 A).
@@ -263,7 +267,7 @@ export async function getTenantUserDetail(req: Request, res: Response) {
     isActive: membership.isActive,
     joinedAt: membership.createdAt,
     emailMasked: maskEmail(membership.user.email), // KVKK: ham e-posta response'a girmez
-    certificationStatus: membership.certificationStatus,
+    certificationStatus: displayCertificationStatus(membership, new Date()),
     isCertified: membership.isCertified,
     learningJourneyCompletedAt: membership.learningJourneyCompletedAt,
     hasKvkkConsent: hasActiveKvkkConsent(membership.user.consents),

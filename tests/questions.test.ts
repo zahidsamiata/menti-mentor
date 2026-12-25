@@ -103,6 +103,21 @@ describe('Questions: DISC Kilitleme', () => {
     expect(deleted).toBeNull();
   });
 
+  it('cevaplanmış soru kaldırılınca listelerden kalkar, üyenin cevabı korunur (204)', async () => {
+    const q = await testPrisma.question.create({
+      data: { text: 'Cevaplanmış kuruma özel soru.', category: 'STK_CUSTOM', tenantId: tenant.id },
+    });
+    const menti = await createUser({ tenantId: tenant.id, role: 'MENTI' });
+    await testPrisma.userResponse.create({ data: { userId: menti.id, questionId: q.id, value: 4 } });
+    const headers = tenantHeaders(tenant.id, adminToken);
+
+    await http.delete(`/api/questions/${q.id}`).set(headers).expect(204);
+
+    const list = await http.get('/api/questions').set(headers).expect(200);
+    expect((list.body as { stkQuestions: unknown[] }).stkQuestions).toHaveLength(0);
+    expect(await testPrisma.userResponse.count({ where: { questionId: q.id } })).toBe(1);
+  });
+
   it('geçersiz soru girdisi → yanıtta anlamlı message döner (madde 69)', async () => {
     // text çok kısa (min 10) → Zod validation hatası tetiklenir
     const res = await http

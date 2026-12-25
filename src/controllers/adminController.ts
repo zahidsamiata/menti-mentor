@@ -37,6 +37,7 @@ import { findTenantMember } from '../services/tenantMember.js';
 import { discLettersFromVector } from '../services/discLetters.js';
 import { config } from '../config.js';
 import { parseBigFiveProfile } from '../services/bigFiveProfileService.js';
+import { certificationStatusWhere, displayCertificationStatus } from '../services/certAttemptWindow.js';
 import { wasRecentlyNudged, sendNudge, NUDGE_COOLDOWN_HOURS } from '../services/nudgeService.js';
 import { validateRequest } from '../middleware/validate.js';
 import { USER_APPROVAL_SELECT } from '../utils/userSelect.js';
@@ -477,12 +478,13 @@ export async function adminListCertResults(req: RequestWithTenant, res: Response
   if (!parsed.success) return parsed.response;
   const { status, page, pageSize } = parsed.data;
   const skip = (page - 1) * pageSize;
+  const now = new Date();
 
   const where = {
     tenantId: req.tenant.tenantId, // KATMAN 3 — tenant izolasyonu
     role: 'MENTOR' as const,
     isActive: true,
-    ...(status !== undefined && { certificationStatus: status }),
+    ...(status !== undefined && certificationStatusWhere(status, now)),
   };
 
   const [rows, total] = await Promise.all([
@@ -505,7 +507,7 @@ export async function adminListCertResults(req: RequestWithTenant, res: Response
     userId: m.userId,
     fullName: m.user.fullName,
     isCertified: m.isCertified,
-    certificationStatus: m.certificationStatus,
+    certificationStatus: displayCertificationStatus(m, now),
     certScore: m.certScore,
     certAttempts: m.certAttempts,
     certifiedAt: m.certifiedAt,

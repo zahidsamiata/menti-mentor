@@ -448,6 +448,30 @@ describe('Admin: Tag Management', () => {
     expect(dbTag?.mergedInto).toBe('yapay-zeka');
   });
 
+  it('birleştirilen etiket önerenin profiline bir kez yazılır', async () => {
+    await testPrisma.user.update({ where: { id: userId }, data: { sectorTags: ['teknoloji'] } });
+    for (const value of ['ai', 'yapay-zekalar']) {
+      const tag = await createPendingTag(tenant.id, userId, value);
+      await http
+        .post(`/api/admin/tags/${tag.id}/merge`)
+        .set(tenantHeaders(tenant.id, adminToken))
+        .send({ targetTag: 'yapay-zeka' })
+        .expect(200);
+    }
+
+    const user = await testPrisma.user.findUniqueOrThrow({ where: { id: userId } });
+    expect(user.sectorTags).toEqual(['teknoloji', 'yapay-zeka']);
+  });
+
+  it('zaten profilde olan etiketi onaylamak tekrar eklemez', async () => {
+    await testPrisma.user.update({ where: { id: userId }, data: { sectorTags: ['teknoloji'] } });
+    const tag = await createPendingTag(tenant.id, userId, 'teknoloji');
+    await http.post(`/api/admin/tags/${tag.id}/approve`).set(tenantHeaders(tenant.id, adminToken)).expect(200);
+
+    const user = await testPrisma.user.findUniqueOrThrow({ where: { id: userId } });
+    expect(user.sectorTags).toEqual(['teknoloji']);
+  });
+
   it('işlenmiş etiketi tekrar işlemeye 409 döner', async () => {
     const tag = await createPendingTag(tenant.id, userId, 'cift-islem');
     await http.post(`/api/admin/tags/${tag.id}/approve`).set(tenantHeaders(tenant.id, adminToken));

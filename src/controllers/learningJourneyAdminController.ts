@@ -159,7 +159,7 @@ export async function adminReorderStages(req: RequestWithTenant, res: Response) 
   if (!result.ok) {
     return res.status(403).json({
       error: 'SADECE_KENDI_ASAMALARI',
-      message: 'Yalnızca kendi aşamalarınızı sıralayabilirsiniz. Global aşamalar için önce özelleştirin.',
+      message: 'Listedeki aşamalardan biri kurumunuza ait değil. Sayfayı yenileyip tekrar deneyin.',
     });
   }
   return res.json({ reordered: true });
