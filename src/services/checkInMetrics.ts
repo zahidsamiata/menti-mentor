@@ -11,7 +11,7 @@
  *   Mentör ve menti değerlendirmeleri birlikte sayılır (ikisi de görüşmenin değerini puanlar).
  * - "Menti değerlendirmesi" (mentör paneli) = mentörün görüşmelerinde MENTİ rolüyle verilen
  *   check-in'lerin overallRating ortalaması (1-5, tek ondalık). Mentörün kendi değerlendirmesi girmez.
- * - NPS (0-10 tavsiye puanı) check-in'de yok; tek NPS alanı KARAR-89'a bağlı (PN-10) — NPS kartı ayrı kalır.
+ * - NPS (0-10 tavsiye puanı) da check-in'dedir ama ayrı göstergedir (PN-10, recommendationScore.service).
  *
  * k-anonimlik (KARAR-77 A, `mask.ts` K_ANONYMITY_THRESHOLD = 3): eşiğin altındaki değerlendirme
  * sayısına dayanan oran/ortalama dönmez (null) ve sayı 0'a indirgenir — mentör tek tek mentilerin

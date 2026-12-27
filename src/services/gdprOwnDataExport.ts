@@ -227,6 +227,7 @@ export const EXPORT_MEETING_CHECK_IN_SELECT = {
   meetingId: true, tenantId: true, role: true,
   overallRating: true, progressRating: true, continueIntent: true, menteePreparedness: true,
   wantedMore: true, nextTopicNote: true, concernTag: true, continuationView: true, openNote: true,
+  npsScore: true,
   submittedAt: true,
 } as const satisfies Prisma.MeetingCheckInSelect;
 

@@ -8,7 +8,7 @@
  *   - 3. ay ortalama NPS yüksekse (≥7) mevcut ağırlıklar korunur
  *   - 3. ay ortalama NPS düşükse (<5) DISC ağırlığı +5 (max 60) → DISC'e daha fazla güven
  *   - 1. ay yüksek (≥7) ama 3. ay <6 ise uzun vadeli uyum zayıf → DISC +5
- *   (Eşikler NPS_THRESHOLDS'ta; "NPS" burada FeedbackLog.npsScore'un 0-10 ORTALAMASIDIR,
+ *   (Eşikler NPS_THRESHOLDS'ta; "NPS" burada 0-10 puanın ORTALAMASIDIR (3. ay: MeetingCheckIn.npsScore),
  *   promoter%−detractor% ile hesaplanan klasik NPS değildir.)
  *   - Değişim her zaman ±5 adımlarda olur (ani kaymayı önlemek için)
  *
@@ -20,6 +20,7 @@
 import { prisma } from '../db.js';
 import { logger } from './logger.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
+import { getRawRecommendationStats } from './recommendationScore.service.js';
 import { maskNpsSample, type MaskedNpsSample, type NpsSample } from './mask.js';
 import { findTenantAdminUsers } from './membership.js';
 
@@ -42,7 +43,7 @@ const MAX_SECTOR_WEIGHT = 0.70;
 const STEP = 0.05;
 
 /**
- * Ortalama NPS eşikleri — 0-10 ölçeğinde (FeedbackLog.npsScore, feedbackLogController şeması
+ * Ortalama NPS eşikleri — 0-10 ölçeğinde (MeetingCheckIn.npsScore, meetingCheckInController şeması
  * `z.number().int().min(0).max(10)`).
  *
  * Neden 7/5/6: ilk sürüm eşikleri 70/50/60 olarak 0-100 ölçeğinde yazılmıştı; oysa puan 0-10'dur,
@@ -172,11 +173,18 @@ type NpsStats = {
   sampleSize: number;
 };
 
-async function getNpsStats(tenantId: string, phase: number): Promise<NpsStats> {
+/** 3. ay: görüşme değerlendirmesindeki tavsiye sorusu (PN-10, MeetingCheckIn.npsScore). */
+async function getPhase3NpsStats(tenantId: string): Promise<NpsStats> {
+  const { average, sampleSize } = await getRawRecommendationStats(tenantId);
+  return { avgNps: average === null ? null : roundToTenth(average), sampleSize };
+}
+
+/** 1. ay: yalnız eski FeedbackLog kayıtları — 1. ayda artık tavsiye sorusu sorulmuyor. */
+async function getPhase1NpsStats(tenantId: string): Promise<NpsStats> {
   const logs = await prisma.feedbackLog.findMany({
     where: {
       tenantId,
-      phase,
+      phase: 1,
       npsScore: { not: null },
     },
     select: { npsScore: true },
@@ -186,11 +194,17 @@ async function getNpsStats(tenantId: string, phase: number): Promise<NpsStats> {
 
   const total = logs.reduce((sum, l) => sum + (l.npsScore ?? 0), 0);
   return {
-    // 0-10 ölçeğinde tam sayıya yuvarlamak eşik kararını bozar (6.5 → 7 "yüksek" sayılırdı;
-    // 0-100 ölçeğindeki eşdeğeri 65 < 70). Tek ondalık hassasiyet korunur.
-    avgNps: Math.round((total / logs.length) * 10) / 10,
+    avgNps: roundToTenth(total / logs.length),
     sampleSize: logs.length,
   };
+}
+
+/**
+ * 0-10 ölçeğinde tam sayıya yuvarlamak eşik kararını bozar (6.5 → 7 "yüksek" sayılırdı;
+ * 0-100 ölçeğindeki eşdeğeri 65 < 70). Tek ondalık hassasiyet korunur.
+ */
+function roundToTenth(value: number): number {
+  return Math.round(value * 10) / 10;
 }
 
 // ─── Ağırlık okuma/yazma ──────────────────────────────────────────────────────
@@ -377,8 +391,8 @@ export type TuningResult = {
 
 export async function tuneScoringWeights(tenantId: string): Promise<TuningResult> {
   const [phase1Nps, phase3Nps, current] = await Promise.all([
-    getNpsStats(tenantId, 1),
-    getNpsStats(tenantId, 3),
+    getPhase1NpsStats(tenantId),
+    getPhase3NpsStats(tenantId),
     getAlgorithmWeights(tenantId),
   ]);
 

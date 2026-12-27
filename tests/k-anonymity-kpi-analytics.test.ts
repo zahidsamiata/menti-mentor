@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { agent, tenantHeaders, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
-import { createTenant, createMentor, createMenti, createAdminUser } from './helpers/factories.js';
+import { createTenant, createMentor, createMenti, createAdminUser, createRecommendation } from './helpers/factories.js';
 import { signToken, PLATFORM_AUDIENCE } from '../src/middleware/jwtAuth.js';
 import { Prisma, type User } from '@prisma/client';
 import { config } from '../src/config.js';
@@ -143,25 +143,18 @@ describe('V-05: yönetici KPI — dönem NPS ortalaması', () => {
     mentor = await createMentor(tenantId);
   });
 
-  async function addPhase3Log(npsScore: number) {
-    const menti = await createMenti(tenantId);
-    await testPrisma.feedbackLog.create({
-      data: { tenantId, mentorId: mentor.id, mentiId: menti.id, phase: 3, starRating: 4, npsScore, goalAchieved: 'EVET' },
-    });
-  }
-
   it('negatif: 3 yanıttan az dönem için ortalama ve örnek sayısı gösterilmez', async () => {
-    await addPhase3Log(9);
-    await addPhase3Log(2);
+    await createRecommendation(tenantId, mentor.id, 9);
+    await createRecommendation(tenantId, mentor.id, 2);
     const res = await http.get('/api/admin/kpi').set(tenantHeaders(tenantId, tokenFor(admin))).expect(200);
     expect(res.body.stats.feedback.avgNpsByPhase.phase3).toEqual({ avgNps: null, sampleSize: 0 });
     expect(res.body.stats.feedback.successRate).toBeNull();
   });
 
   it('3 ve üzeri yanıtta ortalama görünür', async () => {
-    await addPhase3Log(9);
-    await addPhase3Log(6);
-    await addPhase3Log(3);
+    await createRecommendation(tenantId, mentor.id, 9);
+    await createRecommendation(tenantId, mentor.id, 6);
+    await createRecommendation(tenantId, mentor.id, 3);
     const res = await http.get('/api/admin/kpi').set(tenantHeaders(tenantId, tokenFor(admin))).expect(200);
     expect(res.body.stats.feedback.avgNpsByPhase.phase3).toEqual({ avgNps: 6, sampleSize: 3 });
   });
