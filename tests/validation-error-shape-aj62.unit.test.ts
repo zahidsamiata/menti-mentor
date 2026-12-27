@@ -119,9 +119,11 @@ describe('AJ-62: randevu talebi (POST /api/meetings/book)', () => {
 describe('AJ-62: mentör onayı (POST /api/meetings/:meetingId/approve)', () => {
   it('ONLINE görüşme linksiz onaylanırsa ortak biçim, güncelleme yok', async () => {
     const tx = {
-      meeting: {
+      tenant: { findMany: vi.fn().mockResolvedValue([]) },
+    meeting: {
         findFirst: vi.fn().mockResolvedValue({
           id: 'mt-1', mentiUserId: 'u-menti', startsAt: new Date(), endsAt: new Date(), format: 'ONLINE',
+          menti: { isActive: true, tenantId: 't1' }, mentor: { tenantId: 't1' },
         }),
         update: vi.fn(),
       },

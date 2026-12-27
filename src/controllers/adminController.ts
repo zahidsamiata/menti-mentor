@@ -14,6 +14,7 @@ import { prisma } from '../db.js';
 import { computeKpiStats, buildKpiReportRows, kpiReportFileName } from '../services/kpiReport.service.js';
 import { computeMentiNeedsDistribution } from '../services/mentiNeedsDistribution.service.js';
 import { toCsv } from '../services/csv.js';
+import { closeMeetingsOfInactiveMember } from '../services/adminMeetingClosure.js';
 import { logger } from '../services/logger.js';
 import { ensureMembershipSafe, getActiveMembershipRole } from '../services/membership.js';
 import { recordRoleChange, ROLE_HISTORY_LIMIT } from '../services/roleHistory.js';
@@ -793,6 +794,8 @@ export async function rejectUser(req: RequestWithTenant, res: Response) {
     }),
     prisma.refreshToken.deleteMany({ where: { userId } }),
   ]);
+  // Önceden onaylanmış bir üye de reddedilebilir: açık görüşmeleri askıdaki gibi kapanır.
+  await closeMeetingsOfInactiveMember(userId, req.tenant.tenantId);
 
   void logger.info('SYSTEM', 'Admin: Kullanıcı reddedildi', { userId, tenantId: req.tenant.tenantId });
   // Kibar, tekrar-başvuruyu davet eden e-posta (best-effort; gönderilemezse red yine kayıtlı).

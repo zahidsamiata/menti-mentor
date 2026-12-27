@@ -22,6 +22,7 @@ import { applyKAnonymity, summarizeSectorsKAnonymous } from '../services/mask.js
 import { validateRequest, sendValidationError } from '../middleware/validate.js';
 import { TemperamentResultWriteSchema } from '../services/jsonFieldSchemas.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
+import { closeMeetingsOfInactiveMember } from '../services/adminMeetingClosure.js';
 import { checkSuspensionAllowed } from '../services/memberSuspension.js';
 import { rejectIfTenantUnverified } from '../services/tenantVerificationGate.js';
 
@@ -363,6 +364,7 @@ export async function updateUser(req: RequestWithTenant, res: Response) {
   // requireTenant bir sonraki istekte reddeder (User.isActive=false → 401).
   if (parsed.data.isActive === false) {
     await prisma.refreshToken.deleteMany({ where: { userId: existing.id } });
+    await closeMeetingsOfInactiveMember(existing.id, req.tenant.tenantId);
   }
 
   const { discVector: _dv, temperamentJson: _tj, selfProfile: _sp, ...safe } = updated;

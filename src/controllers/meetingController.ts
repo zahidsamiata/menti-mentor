@@ -968,6 +968,7 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
   // Kontrol + güncelleme tek Serializable işlemde: eşzamanlı iki onaydan yalnız biri geçer.
   type ApproveOutcome =
     | { kind: 'not_found' }
+    | { kind: 'counterpart_unavailable' }
     | { kind: 'missing_link' }
     | { kind: 'expired' }
     | { kind: 'conflict' }
@@ -983,9 +984,21 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
     outcome = await prisma.$transaction(async (tx) => {
       const meeting = await tx.meeting.findFirst({
         where: { id: meetingId, tenantId, mentorUserId: userId, status: MeetingStatus.PENDING },
-        select: { id: true, mentiUserId: true, startsAt: true, endsAt: true, format: true },
+        select: {
+          id: true, mentiUserId: true, startsAt: true, endsAt: true, format: true,
+          menti:  { select: { isActive: true, tenantId: true } },
+          mentor: { select: { tenantId: true } },
+        },
       });
       if (!meeting) return { kind: 'not_found' as const };
+
+      // Talep açıldıktan sonra menti askıya alınmış ya da çift engellenmiş olabilir. Randevu alma
+      // (bookMeeting) bunları kontrol ediyordu, onay etmiyordu.
+      if (!meeting.menti.isActive || await isPairBlockedInTenants(
+        [tenantId, meeting.menti.tenantId, meeting.mentor.tenantId], userId, meeting.mentiUserId,
+      )) {
+        return { kind: 'counterpart_unavailable' as const };
+      }
 
       // KARAR-7 (A): ONLINE görüşme linksiz onaylanamaz — mentör bu adımda girmek zorunda.
       if (meeting.format === MeetingFormat.ONLINE && !locationUrl) {
@@ -1073,6 +1086,12 @@ export async function approveMeetingByMentor(req: RequestWithTenant, res: Respon
 
   if (outcome.kind === 'not_found') {
     return res.status(404).json({ error: 'Bekleyen görüşme bulunamadı veya yetkin yok.' });
+  }
+  if (outcome.kind === 'counterpart_unavailable') {
+    return res.status(409).json({
+      error:   'ISLEM_YAPILAMIYOR',
+      message: 'Bu talep şu anda onaylanamıyor. Ayrıntı için kurum yöneticinize danışabilirsiniz.',
+    });
   }
   if (outcome.kind === 'missing_link') {
     return sendValidationError(res, 'Online görüşmeyi onaylamak için görüşme bağlantısı girmelisin.');
