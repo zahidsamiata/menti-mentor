@@ -12,7 +12,7 @@ import {
 //   1=zayıf, 0=zararlı).
 // İlk-deneme geçme kuralı (konu bazında, mentörün o konudaki İLK seçimi):
 //   - Normal konu:  ilk seçim 3 veya 2 → geçer.
-//   - Red-line konu: ilk seçim SADECE 3 → geçer.
+//   - Red-line konu: aynı eşik; ama açık red-line konuların HEPSİ geçilmeli (mutlak kapı).
 // Sertifika eşiği: aktif konuların en az %80'inde ilk-denemede geçmek.
 //
 // İki farklı "tekrar" seviyesi (karıştırma):
@@ -80,9 +80,8 @@ export class CertTopicError extends Error {
 // === 3 → >= 2. Kritik 4 konuda 3 VE 2 geçer, 1 ve 0 eler.
 // Red-line'ın diğer iki işlevi KORUNUR: garantili gelme
 // (madde 149) + RED_LINE_FAILED ayrı eleme işareti.
-// ⚠️ Yazılı sertifika içeriğinin 88 şıkkı (docs/raporlar/icerik/sertifika-oturum1-3,
-// KARAR-46 bekliyor) bu eşiğe göre yazıldı (1↔2 çizgisi = prensip uygulandı mı);
-// bugünkü seed'de (prisma/seed-certification.ts) 80 şık var (20 senaryo × 4). Detay: madde 164/72.
+// ⚠️ Bankadaki 88 şık (prisma/certification-bank.ts) bu eşiğe göre puanlandı (1↔2 çizgisi =
+// prensip uygulandı mı); eşik değişirse içerik de yeniden puanlanmalı. Detay: madde 164/72.
 /**
  * Bir seçeneğin ilk-denemede "geçer" olup olmadığı.
  * `_isRedLine` bugün eşiği ETKİLEMEZ (2026-09-04 kararı kritik ve normal konuda eşiği
