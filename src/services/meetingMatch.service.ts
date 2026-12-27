@@ -263,6 +263,21 @@ export function dissolveMatchesForProfileTx(
   });
 }
 
+/** Engellenen çiftin (yön bağımsız) bu kurumdaki AKTİF eşleşmesini kapatır; yeni onaylı görüşme yeniden açar. */
+export function dissolveMatchForPair(tenantId: string, userIdA: string, userIdB: string): Promise<{ count: number }> {
+  return prisma.match.updateMany({
+    where: {
+      tenantId,
+      status: 'ACTIVE',
+      OR: [
+        { mentor: { userId: userIdA }, menti: { userId: userIdB } },
+        { mentor: { userId: userIdB }, menti: { userId: userIdA } },
+      ],
+    },
+    data: { status: AUTO_CLOSED_MATCH_STATUS },
+  });
+}
+
 /**
  * Çift için bu kurumda eşleşme kaydını garanti eder (idempotent) ve çiftin onaylı görüşmelerini
  * ona bağlar. Çağıran, çiftin bu kurumdaki bir görüşmeden geldiğini doğrulamış olmalıdır.

@@ -81,7 +81,7 @@ function classifyForMentor(m: FeedMeeting, now: Date): Classified | null {
   if (m.status === 'CANCELLED') {
     const c = classifyCancellation(m);
     if (c === 'cancelled_by_menti') return { kind: 'mentee_cancelled', time: m.updatedAt, href: '/meetings' };
-    if (c === 'account_closed')     return { kind: 'cancelled', time: m.updatedAt, href: '/meetings' };
+    if (c === 'account_closed' || c === 'cancelled_by_admin') return { kind: 'cancelled', time: m.updatedAt, href: '/meetings' };
   }
   return null;
 }
@@ -95,6 +95,7 @@ function classifyForMentee(m: FeedMeeting): Classified | null {
       case 'declined':            return { kind: 'declined', time: m.updatedAt, href: '/meetings' };
       case 'auto_declined':       return { kind: 'auto_declined', time: m.updatedAt, href: '/meetings' };
       case 'cancelled_by_mentor':
+      case 'cancelled_by_admin':
       case 'account_closed':      return { kind: 'cancelled', time: m.updatedAt, href: '/meetings' };
       case 'expired':             return { kind: 'expired', time: m.updatedAt, href: '/meetings' };
       default:                    return null; // kendi iptali / "yapılmadı" bildirilmez

@@ -221,11 +221,14 @@ describe('hedefin zincire bağlanması', () => {
       expect(sendAgreementEmail.mock.calls[0]![0]).toMatchObject({ event: 'CLOSED', toEmail: menti.email });
     });
 
-    it('hesabı kapalı tarafa e-posta gitmez; hedef metni bildirimde yer almaz', async () => {
+    it('taraflardan biri askıdaysa yenileme sorulmaz; hedef metni bildirimde yer almaz', async () => {
       await agreement({ weeks: 4, confirmedDaysAgo: 24 });
       await testPrisma.user.update({ where: { id: menti.id }, data: { isActive: false } });
       await runAgreementRenewalCron();
-      expect(sent()).toEqual([`RENEWAL_DUE:${mentor.email}`]);
+      expect(sent()).toEqual([]);
+      await testPrisma.user.update({ where: { id: menti.id }, data: { isActive: true } });
+      await runAgreementRenewalCron();
+      expect(sent()).toHaveLength(2);
       const feed = await http.get('/api/notifications').set(h(mentor)).expect(200);
       expect(JSON.stringify(feed.body) + JSON.stringify(sendAgreementEmail.mock.calls)).not.toContain('GIZLI-HEDEF');
     });

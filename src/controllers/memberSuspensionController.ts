@@ -2,6 +2,7 @@ import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { logger } from '../services/logger.js';
+import { closeMeetingsOfInactiveMember } from '../services/adminMeetingClosure.js';
 import { checkSuspensionAllowed } from '../services/memberSuspension.js';
 
 /**
@@ -16,7 +17,9 @@ import { checkSuspensionAllowed } from '../services/memberSuspension.js';
  * - Askıda oturum yenileme yolu kapanır (refresh token'lar silinir — `rejectUser` / `updateUser`
  *   ile aynı desen); elindeki erişim anahtarını `requireTenant` bir sonraki istekte reddeder.
  * - Denetim izi: SystemLog AUDIT (yalnız kim/kimi/hangi kurum — PII yok).
- * - Eşleşme/görüşme/mesaj verisi SİLİNMEZ: askı geri alınabilir bir erişim kapatmadır.
+ * - İleri tarihli açık görüşmeleri iptal edilir, karşı tarafa haber gider (`services/adminMeetingClosure.ts`);
+ *   yeniden etkinleştirme bunları geri getirmez.
+ * - Geçmiş görüşme/mesaj/anlaşma verisi SİLİNMEZ: askı geri alınabilir bir erişim kapatmadır.
  */
 async function setMemberActive(req: RequestWithTenant, res: Response, active: boolean) {
   const tenantId = req.tenant.tenantId;
@@ -50,6 +53,7 @@ async function setMemberActive(req: RequestWithTenant, res: Response, active: bo
       prisma.user.update({ where: { id: target.id }, data: { isActive: false }, select: { id: true } }),
       prisma.refreshToken.deleteMany({ where: { userId: target.id } }),
     ]);
+    await closeMeetingsOfInactiveMember(target.id, tenantId);
   } else {
     await prisma.user.update({ where: { id: target.id }, data: { isActive: true }, select: { id: true } });
   }

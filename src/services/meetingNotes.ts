@@ -32,6 +32,9 @@ export const ACCOUNT_CLOSED_NOTE = 'İptal edildi: taraflardan biri hesabını k
  */
 export const NOT_HELD_NOTE = 'Görüşme yapılmadı (katılımcı bildirdi).';
 
+/** adminMeetingClosure: yönetici tarafı askıya aldı/reddetti ya da çifti engelledi. Neden yazılmaz. */
+export const ADMIN_CANCELLED_NOTE = 'İptal edildi (kurum yöneticisi).';
+
 export type CancelRole = 'mentör' | 'menti';
 
 /** cancelMeeting'in `notes`'a yazdığı metin. */
@@ -69,7 +72,7 @@ export function classifyMenteeUpdate(m: MeetingForClassification): MenteeUpdateK
   if (m.status !== 'CANCELLED') return null;
   const notes = m.notes ?? '';
   if (notes === EXPIRED_PENDING_NOTE) return 'expired';
-  if (notes === ACCOUNT_CLOSED_NOTE) return 'cancelled';
+  if (notes === ACCOUNT_CLOSED_NOTE || notes === ADMIN_CANCELLED_NOTE) return 'cancelled';
   if (notes === MENTI_BOOKED_ELSEWHERE_NOTE) return null;
   const by = cancelledBy(notes);
   if (by === 'mentör') return 'cancelled';
@@ -83,11 +86,12 @@ export function classifyMenteeUpdate(m: MeetingForClassification): MenteeUpdateK
  * - declined: mentör talebi reddetti · auto_declined: mentör aynı saat için başka talebi onayladı
  * - cancelled_by_mentor / cancelled_by_menti: onaylı ya da bekleyen görüşme iptal edildi
  * - expired: görüşme saatine kadar yanıtlanmadı · account_closed: taraflardan biri hesabını kapattı
+ * - cancelled_by_admin: kurum yöneticisi kapattı (üye askıda/reddedildi ya da çift engellendi)
  * - not_happened: tamamlanmış görüşme sonradan "gerçekleşmedi" işaretlendi
  */
 export type CancellationKind =
   | 'declined' | 'auto_declined' | 'cancelled_by_mentor' | 'cancelled_by_menti'
-  | 'expired' | 'account_closed' | 'not_happened';
+  | 'expired' | 'account_closed' | 'cancelled_by_admin' | 'not_happened';
 
 export function classifyCancellation(m: MeetingForClassification): CancellationKind | null {
   if (m.status !== 'CANCELLED') return null;
@@ -95,6 +99,7 @@ export function classifyCancellation(m: MeetingForClassification): CancellationK
   if (notes === EXPIRED_PENDING_NOTE) return 'expired';
   if (notes === AUTO_DECLINED_NOTE) return 'auto_declined';
   if (notes === ACCOUNT_CLOSED_NOTE) return 'account_closed';
+  if (notes === ADMIN_CANCELLED_NOTE) return 'cancelled_by_admin';
   if (notes === MENTI_BOOKED_ELSEWHERE_NOTE) return 'cancelled_by_menti';
   if (notes === NOT_HELD_NOTE) return 'not_happened';
   const by = cancelledBy(notes);

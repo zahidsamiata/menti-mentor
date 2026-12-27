@@ -245,8 +245,8 @@ export async function sendPendingFeedbackReminders(req: RequestWithTenant, res: 
   const candidateMeetings = await prisma.meeting.findMany({
     where: { tenantId: req.tenant.tenantId, status: 'COMPLETED', hasFeedback: false },
     include: {
-      mentor: { select: USER_CONTACT_SELECT },
-      menti: { select: USER_CONTACT_SELECT },
+      mentor: { select: { ...USER_CONTACT_SELECT, isActive: true } },
+      menti: { select: { ...USER_CONTACT_SELECT, isActive: true } },
       // AJ-38: check-in yapmış taraf "değerlendir" e-postası almaz (check-in hasFeedback'i değiştirmez).
       checkIns: { select: { userId: true } },
     },

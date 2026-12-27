@@ -5,7 +5,7 @@
  *  - ~24 saat ve ~1 saat pencereleri doğru sorgulanır (yalnız SCHEDULED, işaretsiz).
  *  - Önce işaret atomik alınır; başka koşu aldıysa (count 0) e-posta gitmez (çift gönderim yok).
  *  - Hiçbir tarafa e-posta gitmezse işaret geri alınır (SMTP yoksa hatırlatma yakılmaz).
- *  - Bir taraf giderse işaret kalır; pasif kullanıcıya e-posta gitmez.
+ *  - Bir taraf giderse işaret kalır; taraflardan biri pasifse, kurum dondurulmuşsa ya da çift engelliyse gitmez.
  *  - E-posta içeriği: Türkiye saati, karşı tarafın adı, biçim, güvenli bağlantı; telefon yok.
  *
  * Tek başına koşum: npx vitest run tests/meeting-upcoming-reminder.unit.test.ts
@@ -38,8 +38,11 @@ function upcoming(id: string, overrides: Record<string, unknown> = {}) {
     format: 'ONLINE',
     locationUrl: 'https://meet.example.com/abc',
     locationText: null,
-    mentor: { email: `${id}-mentor@example.com`, fullName: 'Örnek Mentör', isActive: true },
-    menti: { email: `${id}-menti@example.com`, fullName: 'Örnek Menti', isActive: true },
+    mentorUserId: `${id}-mentor`,
+    mentiUserId: `${id}-menti`,
+    tenant: { blockedPairs: null },
+    mentor: { email: `${id}-mentor@example.com`, fullName: 'Örnek Mentör' },
+    menti: { email: `${id}-menti@example.com`, fullName: 'Örnek Menti' },
     ...overrides,
   };
 }
@@ -66,6 +69,9 @@ describe('runUpcomingMeetingReminderCron', () => {
         lte: new Date(NOW.getTime() + MEETING_REMINDER_WINDOWS.DAY.maxLeadMs),
       },
       reminder24hSentAt: null,
+      tenant: { isActive: true },
+      mentor: { isActive: true },
+      menti: { isActive: true },
     });
     const hourQuery = prismaMock.meeting.findMany.mock.calls[1]?.[0] as { where: Record<string, unknown> };
     expect(hourQuery.where).toMatchObject({ status: 'SCHEDULED', reminder1hSentAt: null });
@@ -114,16 +120,21 @@ describe('runUpcomingMeetingReminderCron', () => {
     });
   });
 
-  it('pasif kullanıcıya gitmez; diğer tarafa gidince işaret kalır', async () => {
-    prismaMock.meeting.findMany
-      .mockResolvedValueOnce([upcoming('m5', { menti: { email: 'm5-menti@example.com', fullName: 'Pasif', isActive: false } })])
-      .mockResolvedValueOnce([]);
-    reminderMock.mockResolvedValue(true);
+  it('yalnız bir tarafa gidebildiyse işaret kalır', async () => {
+    prismaMock.meeting.findMany.mockResolvedValueOnce([upcoming('m5')]).mockResolvedValueOnce([]);
+    reminderMock.mockImplementation(async (a: { toEmail: string }) => a.toEmail === 'm5-mentor@example.com');
 
     await expect(runUpcomingMeetingReminderCron(NOW)).resolves.toEqual({ day: 1, hour: 0 });
-    expect(reminderMock).toHaveBeenCalledTimes(1);
-    expect(reminderMock).toHaveBeenCalledWith(expect.objectContaining({ toEmail: 'm5-mentor@example.com' }));
     expect(prismaMock.meeting.updateMany).toHaveBeenCalledTimes(1); // geri alma yok
+  });
+
+  it('negatif: engellenmiş çifte gitmez, işaret alınmaz', async () => {
+    prismaMock.meeting.findMany
+      .mockResolvedValueOnce([upcoming('m6', { tenant: { blockedPairs: [{ fromUserId: 'm6-menti', toUserId: 'm6-mentor' }] } })])
+      .mockResolvedValueOnce([]);
+    await expect(runUpcomingMeetingReminderCron(NOW)).resolves.toEqual({ day: 0, hour: 0 });
+    expect(reminderMock).not.toHaveBeenCalled();
+    expect(prismaMock.meeting.updateMany).not.toHaveBeenCalled();
   });
 
   it('DB hatası cron\'u düşürmez', async () => {

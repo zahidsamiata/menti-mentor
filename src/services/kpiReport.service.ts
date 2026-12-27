@@ -129,7 +129,8 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     // Aktif eşleşmeler — S-08: kaynak `Match` (ilk onaylanan görüşmede açılır, meetingMatch.service).
     // Eskiden APPROVED opt-in sayılıyordu; canlı akış (takvimden randevu) opt-in yazmadığı için hep 0'dı.
     prisma.match.count({
-      where: { tenantId, status: 'ACTIVE' },
+      // Taraflardan biri askıdaysa eşleşme fiilen sürmüyor (retentionMetrics ile aynı kural).
+      where: { tenantId, status: 'ACTIVE', mentor: { user: { isActive: true } }, menti: { user: { isActive: true } } },
     }),
 
     // Bekleyen talep kuyruğu

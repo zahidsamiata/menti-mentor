@@ -19,6 +19,7 @@ import { purgeExpiredData, type PurgeResult } from './gdprService.js';
 import { sendDraftTenantReminderEmail, sendFeedbackReminderEmail } from './emailService.js';
 import { notifyAdminsMentorCertLapsed } from './notificationService.js';
 import { CERT_CONFIG } from './certification.service.js';
+import { isPairBlocked } from './blockList.js';
 import { logger } from './logger.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
 import { WEEK_MS } from './agreementProgress.service.js';
@@ -265,10 +266,11 @@ export async function runFeedbackReminderCron(): Promise<{ sent: number }> {
         hasFeedback: false,
         feedbackPrompted: false,
         endsAt: { lt: minAgo, gt: maxAgo },
+        tenant: { isActive: true }, // dondurulmuş kurumun üyesi giriş yapıp değerlendiremez
       },
       include: {
-        mentor: { select: USER_CONTACT_SELECT },
-        menti:  { select: USER_CONTACT_SELECT },
+        mentor: { select: { ...USER_CONTACT_SELECT, isActive: true } },
+        menti:  { select: { ...USER_CONTACT_SELECT, isActive: true } },
         // AJ-38: değerlendirme check-in'e yazılır, hasFeedback'i değiştirmez → kişi bazında süz.
         checkIns: { select: { userId: true } },
       },
@@ -278,7 +280,7 @@ export async function runFeedbackReminderCron(): Promise<{ sent: number }> {
     for (const m of pendingMeetings) {
       const recipients = feedbackReminderRecipients(m);
       if (recipients.length === 0) {
-        // İki taraf da değerlendirdi: hatırlatılacak kimse yok — sorgudan düşsün diye işaretlenir (sayılmaz).
+        // Taraflar değerlendirdi ya da askıda: hatırlatılacak kimse yok — sorgudan düşsün diye işaretlenir (sayılmaz).
         await prisma.meeting.update({ where: { id: m.id }, data: { feedbackPrompted: true } });
         continue;
       }
@@ -401,12 +403,20 @@ export async function runAgreementRenewalCron(): Promise<{ prompted: number }> {
         status: 'ACTIVE',
         renewalAskedAt: null,
         expiresAt: { not: null, lte: new Date(now + RENEWAL_WARN_DAYS * 24 * 60 * 60 * 1000) },
+        // Çift görüşemiyorken "yenileyelim mi" sorulmaz; engel kalkarsa sonraki koşuda sorulur.
+        tenant: { isActive: true },
+        mentor: { isActive: true },
+        menti:  { isActive: true },
       },
-      select: { id: true, durationWeeks: true, expiresAt: true },
+      select: {
+        id: true, durationWeeks: true, expiresAt: true, mentorId: true, mentiId: true,
+        tenant: { select: { blockedPairs: true } },
+      },
     });
 
     let prompted = 0;
     for (const agreement of candidates) {
+      if (isPairBlocked(agreement.tenant.blockedPairs, agreement.mentorId, agreement.mentiId)) continue;
       if (!agreement.expiresAt || agreement.expiresAt.getTime() > now + renewalWarnMs(agreement.durationWeeks)) continue;
       // Koşullu güncelleme: arada biten ya da başka koşuda işaretlenen anlaşma yeniden sorulmaz.
       const { count } = await prisma.mentorshipAgreement.updateMany({
