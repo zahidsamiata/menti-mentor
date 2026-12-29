@@ -97,4 +97,50 @@ describe('ortak sektör listesi', () => {
     expect((await suggest('YAZILIM').expect(200)).body).toMatchObject({ status: 'PENDING' });
     expect(await testPrisma.pendingTag.count({ where: { tenantId: tenant.id } })).toBe(1);
   });
+
+  describe('yöneticinin doğrudan eklemesi', () => {
+    const add = (value: string, as = adminToken) =>
+      http.post('/api/admin/tags').set(tenantHeaders(tenant.id, as)).send({ value });
+
+    it('eklenen alan listeye girer, üye seçebilir; başka kurumun listesi değişmez', async () => {
+      await add('Denizcilik & Liman').expect(201);
+      expect((await getList()).slice(-2)).toEqual(['denizcilik & liman', 'diğer']);
+      await saveSectors(['denizcilik & liman']).expect(200);
+
+      const other = await createTenant();
+      const outsider = await createAdminUser(other.id);
+      const outsiderToken = (await loginAs(http, outsider.email, outsider.rawPassword)).accessToken;
+      const list = await http.get('/api/tags/sectors').set(tenantHeaders(other.id, outsiderToken)).expect(200);
+      expect((list.body as { sectors: string[] }).sectors).not.toContain('denizcilik & liman');
+    });
+
+    it('üye doğrudan ekleyemez', async () => {
+      await add('denizcilik', token).expect(403);
+    });
+
+    it('listede olan alan ikinci kez eklenmez', async () => {
+      await add('SAGLIK').expect(409);
+    });
+
+    it('bekleyen öneriyi onaylar ve önerene de yazar', async () => {
+      await suggest('denizcilik').expect(201);
+      await add('Denizcilik').expect(201);
+      const user = await testPrisma.user.findUnique({ where: { id: userId } });
+      expect(user?.sectorTags).toContain('denizcilik');
+      expect(await testPrisma.pendingTag.count({ where: { tenantId: tenant.id } })).toBe(1);
+    });
+
+    it('çıkarılan alan listeden düşer, seçen üyede kalır ve yeniden eklenebilir', async () => {
+      await add('denizcilik').expect(201);
+      await saveSectors(['denizcilik']).expect(200);
+      const tag = await testPrisma.pendingTag.findFirstOrThrow({ where: { tenantId: tenant.id } });
+      const remove = () => http.post(`/api/admin/tags/${tag.id}/remove`).set(tenantHeaders(tenant.id, adminToken));
+      await remove().expect(200);
+      await remove().expect(404);
+      expect(await getList()).not.toContain('denizcilik');
+      await saveSectors(['denizcilik', 'finans']).expect(200);
+      await add('denizcilik').expect(201);
+      expect(await getList()).toContain('denizcilik');
+    });
+  });
 });
