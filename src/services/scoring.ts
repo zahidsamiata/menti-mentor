@@ -1,4 +1,5 @@
 import type { DiscType } from '@prisma/client';
+import { sectorTagKey } from './sectorCatalog.js';
 import type { OceanKey, OceanVector } from './scoring.config.js';
 
 export type ScoreBreakdown = {
@@ -61,10 +62,10 @@ function isFiniteNumber(value: unknown): value is number {
 // skoru (D→S 30) sıralamada yine geride tutar. Arşiv: çatı repo docs/arsiv/silinenler-2026-12-20.md.
 
 /**
- * Kayıt formundaki "Diğer" sektörü (kayıtlı biçimi). İki kişinin de "Diğer" seçmesi ortak alan
+ * Kayıt formundaki "Diğer" sektörü (karşılaştırma anahtarı). İki kişinin de "Diğer" seçmesi ortak alan
  * demek DEĞİLDİR (biri tarım, öbürü spor olabilir) → sektör uyumuna ve ortak sektörlere girmez.
  */
-export const CATCH_ALL_SECTOR_TAG = 'diğer';
+export const CATCH_ALL_SECTOR_KEY = sectorTagKey('diğer');
 
 /**
  * En az bir ortak alan varsa verilen taban puan; kalan pay (100 − taban) ortaklık oranına göre eklenir.
@@ -76,10 +77,10 @@ const MAX_SECTOR_SCORE = 100;
 
 /** Alan uyumu (0-100): ortak alan yoksa 0, varsa 80 + 20 × (ortak alan / mentinin alan sayısı). */
 export function computeSectorScore(mentiTags: string[], mentorTags: string[]): number {
-  const mentiSet = new Set(mentiTags.map((t) => t.toLowerCase()).filter((t) => t !== CATCH_ALL_SECTOR_TAG));
+  const mentiSet = new Set(mentiTags.map(sectorTagKey).filter((t) => t !== CATCH_ALL_SECTOR_KEY));
   // Menti etiketi yoksa uyum ölçülemez → 0 döndür (fallback katmanı bunu yakalar)
   if (mentiSet.size === 0) return 0;
-  const mentorSet = new Set(mentorTags.map((t) => t.toLowerCase()));
+  const mentorSet = new Set(mentorTags.map(sectorTagKey));
   let matches = 0;
   for (const t of mentiSet) {
     if (mentorSet.has(t)) matches += 1;

@@ -94,7 +94,7 @@ All data in this system is classified into two categories. Code must never mix t
 4. **LLM calls** — there is currently **no active LLM call path** (`iceBreaker.ts`/`matchReason.ts` were deleted). If LLM integration is reintroduced, calls must never receive raw email addresses, full names beyond what the prompt needs, or any field not explicitly listed in the service's argument type.
 5. **Logs** (`logger.ts`, `requestLogger.ts`) must not contain PII. Log `userId` and `tenantId` only — never `email`, `fullName`, or `discVector`.
 6. **Rate limiting**: the `llmRateLimiter` middleware was **removed** with the LLM path (no longer in the codebase — `grep -r llmRateLimiter src` is empty). If LLM integration returns, add rate limiting before wiring any OpenAI route. (General/auth rate limiters live in `src/middleware/rateLimiter.ts`.)
-7. **sectorTags** input must always be sanitized: trim, lowercase, **max 50 chars per tag** (`SECTOR_TAG_SCHEMA` in `userController.ts`), alphanumeric + limited special chars only. `UserProfile` tag fields (`skillTags`, `goalTags`, `schools`, `companies`, `communities`) are sanitized via `sanitizeTags()` in `onboardingController.ts` (trim, lowercase, whitelist regex, **max 80 chars**, dedupe) before persistence.
+7. **sectorTags** input must always be sanitized: trim, lowercase, **max 50 chars per tag** (`sectorTagSchema` in `services/sectorCatalog.ts`), alphanumeric + limited special chars only. `UserProfile` tag fields (`skillTags`, `goalTags`, `schools`, `companies`, `communities`) are sanitized via `sanitizeTags()` in `onboardingController.ts` (trim, lowercase, whitelist regex, **max 80 chars**, dedupe) before persistence.
 
 ### Data Retention Policy (KVKK Art.7)
 
@@ -115,4 +115,4 @@ All data in this system is classified into two categories. Code must never mix t
 - **Self-match**: No user may opt-in to themselves. Enforced at controller level (not just DB).
 - **Cross-tenant**: Only allowed when both tenants have `isSharedPoolActive = true`. Checked via `canCrossTenantMatch()`.
 - **JWT**: Tokens are scoped to a single tenant. Cross-tenant tokens are logged as WARN and rejected.
-- **sectorTags poison prevention**: Tags validated by `SECTOR_TAG_SCHEMA` in `userController.ts` before persistence.
+- **sectorTags poison prevention**: Tags validated by `sectorTagSchema` in `services/sectorCatalog.ts` before persistence.
