@@ -21,7 +21,7 @@ import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { logger } from '../services/logger.js';
 import { validateRequest } from '../middleware/validate.js';
-import { canonicalSectorTag, sectorTagKey } from '../services/sectorCatalog.js';
+import { canonicalSectorTag, sectorTagKey, sectorTagSchema } from '../services/sectorCatalog.js';
 import { getTenantSectorList } from '../services/tenantSectorList.service.js';
 
 // ─── Validasyon şemaları ──────────────────────────────────────────────────────
@@ -33,6 +33,13 @@ const SuggestTagSchema = z.object({
     .max(50, 'Etiket en fazla 50 karakter olabilir')
     .regex(/^[a-zçğışöüA-ZÇĞİŞÖÜ0-9\s\-]+$/, 'Etiket geçersiz karakter içeriyor')
     .transform(canonicalSectorTag),
+});
+
+const AddTagSchema = z.object({
+  value: z
+    .string()
+    .min(2, 'Alan adı en az 2 karakter olmalı')
+    .pipe(sectorTagSchema),
 });
 
 const MergeTagSchema = z.object({
@@ -144,6 +151,61 @@ async function addTagToSubmitter(userId: string, tag: string): Promise<void> {
     where: { id: userId, NOT: { sectorTags: { has: tag } } },
     data: { sectorTags: { push: tag } },
   });
+}
+
+/**
+ * Admin: kurumunun ortak listesine doğrudan alan ekler (PO 2026-12-29). Platform onayı beklemez.
+ * Kayıt, öneri onayıyla aynı yerde (PendingTag, APPROVED) durur; yöneticinin kendi profili değişmez.
+ * Aynı alan daha önce önerildiyse o kayıt onaylanır; bekliyorduysa önerenin profiline de yazılır.
+ */
+export async function addTag(req: RequestWithTenant, res: Response) {
+  if (!req.auth) return res.status(401).json({ error: 'KIMLIK_DOGRULANMADI' });
+
+  const parsed = validateRequest(AddTagSchema, req.body, res);
+  if (!parsed.success) return parsed.response;
+
+  const { value } = parsed.data;
+  const tenantId = req.tenant.tenantId;
+  const key = sectorTagKey(value);
+
+  if ((await getTenantSectorList(tenantId)).some((sector) => sectorTagKey(sector) === key)) {
+    return res.status(409).json({ error: 'ZATEN_LISTEDE', message: 'Bu alan zaten listede.' });
+  }
+
+  const suggested = await prisma.pendingTag.findMany({
+    where: { tenantId },
+    select: { id: true, value: true, status: true, submittedBy: true },
+  });
+  const existing = suggested.find((tag) => sectorTagKey(tag.value) === key);
+
+  if (existing) {
+    await prisma.pendingTag.update({
+      where: { id: existing.id },
+      data: { value, status: 'APPROVED', mergedInto: null },
+    });
+    if (existing.status === 'PENDING') await addTagToSubmitter(existing.submittedBy, value);
+  } else {
+    await prisma.pendingTag.create({
+      data: { tenantId, value, submittedBy: req.auth.userId, status: 'APPROVED' },
+    });
+  }
+
+  void logger.info('SYSTEM', 'Admin: Listeye alan eklendi', { value, tenantId });
+  return res.status(201).json({ message: 'Alan listeye eklendi.', value });
+}
+
+/** Admin: onayladığı ya da eklediği alanı listeden çıkarır. Alanı seçmiş üyelerin profili değişmez. */
+export async function removeTag(req: RequestWithTenant, res: Response) {
+  const tagId = req.params['id'] as string;
+  const removed = await prisma.pendingTag.updateMany({
+    where: { id: tagId, tenantId: req.tenant.tenantId, status: 'APPROVED' },
+    data: { status: 'REJECTED' },
+  });
+  if (removed.count === 0) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Listede böyle bir alan bulunamadı.' });
+  }
+  void logger.info('SYSTEM', 'Admin: Alan listeden çıkarıldı', { tagId, tenantId: req.tenant.tenantId });
+  return res.json({ message: 'Alan listeden çıkarıldı.', tagId });
 }
 
 /**

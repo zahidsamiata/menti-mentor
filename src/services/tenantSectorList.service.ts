@@ -14,7 +14,9 @@ export async function getTenantSectorList(tenantId: string): Promise<string[]> {
   const extras = accepted
     .flatMap((tag) => (tag.status === 'MERGED' ? (tag.mergedInto ?? []) : tag.value))
     .sort((a, b) => a.localeCompare(b, 'tr'));
-  return canonicalSectorTags([...SECTOR_CATALOG.map((s) => s.label), ...extras]);
+  const labels = SECTOR_CATALOG.map((s) => s.label);
+  // "Diğer" her zaman sonda: kurumun ekledikleri ondan önce gelir.
+  return canonicalSectorTags([...labels.slice(0, -1), ...extras, ...labels.slice(-1)]);
 }
 
 /** Ne ortak listede ne de kişinin mevcut etiketlerinde olan ilk değer; hepsi geçerliyse undefined. */
