@@ -12,7 +12,7 @@
  * ⚠️ KAPSAM SINIRI — bu test "veri değişmez/zararsız" DEMEZ, yalnız "silme deseni yok" der:
  * `updateMany` / içerik ezen `upsert.update` kolu BİLEREK yakalanmıyor. Örn.
  * `seed-certification.ts` yalnız upsert kullanıyor OLSA da: upsert'in `update` kolu soru/şık
- * metnini, puanı ve aktifliği EZER; ayrıca `:307`'deki `certificationQuestion.updateMany(...)`
+ * metnini, puanı ve aktifliği EZER; ayrıca sondaki `certificationQuestion.updateMany(...)`
  * bankada olmayan tüm aktif soruları PASİFLEŞTİRİR — bu SİLME değil ama canlı sertifika
  * havuzunun anlamını değiştiren toplu bir yazımdır (bkz. PR #177 bağımsız inceleme). Böyle bir
  * betiği "seed:*" olarak eklemek CANLI=LOKAL AYNI DB kuralı gereği yine KARAR+yedek şartına

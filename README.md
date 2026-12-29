@@ -54,7 +54,7 @@ npm run prisma:migrate:status   # Salt-okuma: uygulanmış/bekleyen migration li
 #   npm run seed:certification      # Sertifikasyon soru bankası (KANONİK İÇERİK, mock değil).
 #                                    # upsert update kolu soru/şık metnini, puanı, aktifliği EZER;
 #                                    # ayrıca bankada olmayan aktif soruları PASİFLEŞTİRİR
-#                                    # (prisma/seed-certification.ts:307) → canlı sertifika
+#                                    # (prisma/seed-certification.ts) → canlı sertifika
 #                                    # havuzunun anlamını değiştirir.
 #   npm run seed:learning-journey   # Global öğrenme aşamaları (KANONİK İÇERİK, mock değil).
 #                                    # upsert update kolu global aşama içeriğini kanonik hâle
