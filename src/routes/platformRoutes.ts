@@ -33,6 +33,7 @@ import {
 } from '../controllers/platformTenantController.js';
 import { listPlatformFeedbackForAdmin } from '../controllers/platformFeedbackController.js';
 import { platformRunTuning, platformRunPurge } from '../controllers/platformMaintenanceController.js';
+import { listPlatformSectors, shareSector, unshareSector } from '../controllers/platformSectorController.js';
 
 const router = Router();
 
@@ -89,5 +90,10 @@ router.get('/feedback', listPlatformFeedbackForAdmin);
 // Gövde: { tenantId? } — verilirse yalnız o kurum, verilmezse tüm kurumlar (haftalık cron gibi).
 router.post('/cron/run-tuning', platformRunTuning);
 router.post('/cron/run-purge', platformRunPurge);
+
+// ─── Kurumların eklediği sektörleri bütün kurumlara açma (PO 2026-12-29) ──────
+router.get('/sectors', listPlatformSectors);
+router.post('/sectors/:id/share', shareSector); // :id = kurumun eklediği alan
+router.post('/sectors/:id/unshare', unshareSector); // :id = açık alanın kendi kaydı
 
 export default router;

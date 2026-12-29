@@ -22,6 +22,7 @@ import { prisma } from '../db.js';
 import { logger } from '../services/logger.js';
 import { validateRequest } from '../middleware/validate.js';
 import { canonicalSectorTag, sectorTagKey, sectorTagSchema } from '../services/sectorCatalog.js';
+import { isSharedSector } from '../services/sharedSector.service.js';
 import { getTenantSectorList } from '../services/tenantSectorList.service.js';
 
 // ─── Validasyon şemaları ──────────────────────────────────────────────────────
@@ -197,6 +198,17 @@ export async function addTag(req: RequestWithTenant, res: Response) {
 /** Admin: onayladığı ya da eklediği alanı listeden çıkarır. Alanı seçmiş üyelerin profili değişmez. */
 export async function removeTag(req: RequestWithTenant, res: Response) {
   const tagId = req.params['id'] as string;
+  const tag = await prisma.pendingTag.findFirst({
+    where: { id: tagId, tenantId: req.tenant.tenantId, status: 'APPROVED' },
+    select: { value: true },
+  });
+  // Herkese açık alan kurumun kaydı silinse de listede kalırdı; "çıkarıldı" demek yanıltıcı olurdu.
+  if (tag && (await isSharedSector(tag.value))) {
+    return res.status(409).json({
+      error: 'HERKESE_ACIK',
+      message: 'Bu alan bütün kurumlara açık; yalnız platform yöneticisi kaldırabilir.',
+    });
+  }
   const removed = await prisma.pendingTag.updateMany({
     where: { id: tagId, tenantId: req.tenant.tenantId, status: 'APPROVED' },
     data: { status: 'REJECTED' },
