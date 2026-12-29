@@ -256,7 +256,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     // Görüşme check-in notları — yazarı userId (sahiplik net).
     await tx.meetingCheckIn.updateMany({
       where: { userId },
-      data: { openNote: null, nextTopicNote: null },
+      data: { openNote: null, nextTopicNote: null, nextStep: null },
     });
     // Geri bildirim serbest metinleri (skor/NPS gibi analitik alanlar KORUNUR).
     await tx.feedback.updateMany({
@@ -325,7 +325,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
     'userProfile.schools', 'userProfile.companies', 'userProfile.communities',
     'userProfile.disc', 'userProfile.ocean', 'userProfile.archetype',
     'message.content', 'message.proposedStartAt', 'meeting.notes', 'meeting.requestMessage', 'meeting.phoneNumber',
-    'meeting.locationText', 'meeting.locationUrl', 'meetingCheckIn.openNote', 'meetingCheckIn.nextTopicNote',
+    'meeting.locationText', 'meeting.locationUrl', 'meetingCheckIn.openNote', 'meetingCheckIn.nextTopicNote', 'meetingCheckIn.nextStep',
     'feedback.keyLearnings', 'feedback.specificComments', 'feedback.periodicCareerGrowth',
     'matchRequest.requestMessage', 'visibilityOptIn.iceBreaker', 'visibilityOptIn.requestMessage',
     'userReport.description', 'userReport.reviewNote', 'mentorshipAgreement.mentiGoal',

@@ -8,7 +8,7 @@
  * değerlendiren KİŞİ sayısına uygulanır — aynı kişinin üç değerlendirmesi üç kişi sayılmaz.
  * Kişi/görüşme düzeyinde satır, ad ya da kimlik bu servisten hiç dönmez.
  */
-import type { CheckInConcernTag, CheckInContinueIntent, CheckInWantedMore } from '@prisma/client';
+import type { CheckInConcernTag, CheckInContinueIntent, CheckInStepResult, CheckInWantedMore } from '@prisma/client';
 import { prisma } from '../db.js';
 import { K_ANONYMITY_THRESHOLD, isCellSuppressed } from './mask.js';
 
@@ -54,11 +54,14 @@ export interface EvaluationSummary {
   meetings: { completed: number; evaluatedByMenti: number; evaluatedByMentor: number };
   byRole: Record<EvaluatorRole, {
     overall: AverageCell;
+    /** Artık sorulmayan "hedefe yaklaşma" puanı; önceki ekran sürümü okuduğu için döner. */
     progress: AverageCell;
     continueIntent: Distribution;
   }>;
   /** Yalnız mentör cevaplar: menti hazırlıklı geldi mi (1-5). */
   menteePreparedness: AverageCell;
+  /** Yalnız menti cevaplar: önceki görüşmede yazdığı adım ne oldu. Adımın metni okunmaz. */
+  stepResults: Distribution;
   /** Yalnız menti cevaplar. */
   wantedMore: Distribution;
   /** Yalnız mentör cevaplar. */
@@ -66,6 +69,7 @@ export interface EvaluationSummary {
 }
 
 const INTENT_ORDER: readonly CheckInContinueIntent[] = ['EVET', 'BELIRSIZ', 'HAYIR'];
+const STEP_ORDER: readonly CheckInStepResult[] = ['YAPTIM', 'BASLADIM', 'YAPAMADIM'];
 const WANTED_ORDER: readonly CheckInWantedMore[] = ['YONLENDIRME', 'KAYNAK', 'BAGLANIT', 'GERI_BILDIRIM', 'HAYIR'];
 const CONCERN_ORDER: readonly CheckInConcernTag[] = ['MOT_DUSUK', 'HEDEF_BELIRSIZ', 'ZAMAN_YOK', 'ILETISIM', 'HAYIR'];
 
@@ -116,7 +120,7 @@ export function buildDistribution(rows: readonly AnswerCount[], order: readonly 
 
 export async function computeEvaluationSummary(tenantId: string): Promise<EvaluationSummary> {
   const completed = { tenantId, status: 'COMPLETED' as const };
-  const [completedCount, evaluatedByMenti, evaluatedByMentor, ratings, intents, wanted, concerns] = await Promise.all([
+  const [completedCount, evaluatedByMenti, evaluatedByMentor, ratings, intents, steps, wanted, concerns] = await Promise.all([
     prisma.meeting.count({ where: completed }),
     prisma.meeting.count({ where: { ...completed, checkIns: { some: { role: 'MENTI' } } } }),
     prisma.meeting.count({ where: { ...completed, checkIns: { some: { role: 'MENTOR' } } } }),
@@ -127,6 +131,11 @@ export async function computeEvaluationSummary(tenantId: string): Promise<Evalua
       _count: { overallRating: true, progressRating: true, menteePreparedness: true },
     }),
     prisma.meetingCheckIn.groupBy({ by: ['role', 'userId', 'continueIntent'], where: { tenantId }, _count: { _all: true } }),
+    prisma.meetingCheckIn.groupBy({
+      by: ['userId', 'stepResult'],
+      where: { tenantId, role: 'MENTI', stepResult: { not: null } },
+      _count: { _all: true },
+    }),
     prisma.meetingCheckIn.groupBy({
       by: ['userId', 'wantedMore'],
       where: { tenantId, role: 'MENTI', wantedMore: { not: null } },
@@ -161,6 +170,10 @@ export async function computeEvaluationSummary(tenantId: string): Promise<Evalua
     meetings: { completed: completedCount, evaluatedByMenti, evaluatedByMentor },
     byRole: { MENTI: roleSummary('MENTI'), MENTOR: roleSummary('MENTOR') },
     menteePreparedness: averageOf('MENTOR', 'menteePreparedness'),
+    stepResults: buildDistribution(
+      steps.map((r) => ({ userId: r.userId, value: r.stepResult as string, count: r._count._all })),
+      STEP_ORDER,
+    ),
     wantedMore: buildDistribution(
       wanted.map((r) => ({ userId: r.userId, value: r.wantedMore as string, count: r._count._all })),
       WANTED_ORDER,

@@ -49,10 +49,10 @@ describe('GV-04: check-in kayıtlarını kim görür', () => {
     meetingId = meeting.id;
 
     await http.post(`/api/meetings/${meetingId}/check-in`).set(tenantHeaders(tenantId, tokenFor(mentor)))
-      .send({ overallRating: 4, progressRating: 3, continueIntent: 'EVET', menteePreparedness: 2, openNote: 'mentör notu' })
+      .send({ overallRating: 4, continueIntent: 'EVET', menteePreparedness: 2, openNote: 'mentör notu', nextStep: 'mentör adımı', stepResult: 'YAPTIM' })
       .expect(201);
     await http.post(`/api/meetings/${meetingId}/check-in`).set(tenantHeaders(tenantId, tokenFor(menti)))
-      .send({ overallRating: 5, progressRating: 4, continueIntent: 'EVET', openNote: 'menti notu' })
+      .send({ overallRating: 5, continueIntent: 'EVET', openNote: 'menti notu', nextStep: '  menti adımı ', stepResult: 'BASLADIM' })
       .expect(201);
   });
 
@@ -61,6 +61,9 @@ describe('GV-04: check-in kayıtlarını kim görür', () => {
     expect(res.body.total).toBe(1);
     expect(res.body.items[0].userId).toBe(mentor.id);
     expect(JSON.stringify(res.body)).not.toContain('menti notu');
+    // Adım yalnız mentinindir: mentör ne mentininkini görür ne de kendi kaydına adım yazabilir.
+    expect(JSON.stringify(res.body)).not.toContain('adımı');
+    expect(res.body.items[0]).toMatchObject({ nextStep: null, stepResult: null });
   });
 
   it('menti yalnız kendi kaydını görür; mentörün hazırlık puanı ve notu dönmez', async () => {
@@ -69,6 +72,7 @@ describe('GV-04: check-in kayıtlarını kim görür', () => {
     expect(res.body.items[0].userId).toBe(menti.id);
     expect(JSON.stringify(res.body)).not.toContain('mentör notu');
     expect(res.body.items[0].menteePreparedness ?? null).toBeNull();
+    expect(res.body.items[0]).toMatchObject({ nextStep: 'menti adımı', stepResult: 'BASLADIM' });
   });
 
   it('kurum yöneticisi görüşmenin tüm kayıtlarını görür — serbest not HARİÇ (KARAR-67 A)', async () => {
@@ -81,8 +85,11 @@ describe('GV-04: check-in kayıtlarını kim görür', () => {
     for (const item of res.body.items) {
       expect(item).not.toHaveProperty('openNote');
       expect(item).not.toHaveProperty('nextTopicNote');
+      expect(item).not.toHaveProperty('nextStep');
+      expect(item).not.toHaveProperty('stepResult');
     }
     expect(JSON.stringify(res.body)).not.toContain('notu');
+    expect(JSON.stringify(res.body)).not.toContain('adımı');
   });
 
   it('negatif: görüşmenin tarafı olmayan kurum üyesi 403 alır ve hiçbir kayıt görmez', async () => {
@@ -99,5 +106,14 @@ describe('GV-04: check-in kayıtlarını kim görür', () => {
 
   it('negatif: kimliksiz istek 401', async () => {
     await http.get(`/api/meetings/${meetingId}/check-ins`).set(tenantHeaders(tenantId)).expect(401);
+  });
+
+  it('"net bir adım çıkmadı" boş adım olarak kaydedilir; uzun ya da geçersiz cevap reddedilir', async () => {
+    const send = (body: object) => http.post(`/api/meetings/${meetingId}/check-in`)
+      .set(tenantHeaders(tenantId, tokenFor(menti))).send({ overallRating: 4, continueIntent: 'EVET', ...body });
+    expect((await send({ nextStep: null }).expect(201)).body.nextStep).toBeNull();
+    expect((await send({ nextStep: '   ' }).expect(201)).body.nextStep).toBeNull();
+    await send({ nextStep: 'a'.repeat(201) }).expect(400);
+    await send({ stepResult: 'BELKI' }).expect(400);
   });
 });

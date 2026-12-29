@@ -1,8 +1,8 @@
 /**
- * Anlaşma ilerlemesi: hedef görüşme sayısına karşı yapılan görüşme ve kişinin KENDİ ilerleme puanları.
- * Karşı tarafın puanı hiçbir zaman dönmez (getCheckIns ile aynı kural).
+ * Anlaşma ilerlemesi: hedef görüşme sayısına karşı yapılan görüşme ve kişinin KENDİ adımları.
+ * Karşı tarafın puanı ya da adımı hiçbir zaman dönmez (getCheckIns ile aynı kural).
  */
-import type { AgreementStatus, MeetingStatus } from '@prisma/client';
+import type { AgreementStatus, CheckInStepResult, MeetingStatus } from '@prisma/client';
 import { prisma } from '../db.js';
 import { isPairBlocked } from './blockList.js';
 import { isConfirmedHeld } from './meetingConfirmation.js';
@@ -30,18 +30,36 @@ export interface MeetingForProgress {
   mentiUserId: string;
   startsAt: Date;
   status: MeetingStatus;
-  checkIns: { userId: string; progressRating: number }[];
+  checkIns: { userId: string; progressRating: number | null; nextStep: string | null; stepResult: CheckInStepResult | null }[];
+}
+
+export interface OwnSteps {
+  /** Son değerlendirmede yazılan adım; net adım çıkmadıysa null. */
+  current: string | null;
+  /** Sonucu sorulmuş adım sayısı. */
+  reviewed: number;
+  done: number;
 }
 
 export interface AgreementProgress {
   /** Bu dönemde yapıldığı teyitli görüşme sayısı. */
   held: number;
-  /** İsteyenin kendi "hedefe yaklaşma" puanları, eskiden yeniye (yenilemeler dahil). */
+  /** Eski "hedefe yaklaşma" puanları. Yeni ekran göstermez; bu alanı okuyan önceki ekran sürümü için döner. */
   myRatings: number[];
+  /** İsteyenin kendi yazdığı adımlar; hiç adımı yoksa (mentörde her zaman) null. */
+  mySteps: OwnSteps | null;
   nextMeetingAt: string | null;
   hasPendingRequest: boolean;
   /** Karşı taraf şu an yeni görüşme yapabilir mi (askıda, ayrılmış ya da engelli değil). Nedeni bilerek dönmez. */
   canMeet: boolean;
+}
+
+/** Kişinin kendi değerlendirmelerinden (eskiden yeniye) adım özeti. Saf. */
+export function buildOwnSteps(own: readonly { nextStep: string | null; stepResult: CheckInStepResult | null }[]): OwnSteps | null {
+  const current = own.at(-1)?.nextStep ?? null;
+  const results = own.flatMap((c) => (c.stepResult ? [c.stepResult] : []));
+  if (!current && results.length === 0) return null;
+  return { current, reviewed: results.length, done: results.filter((r) => r === 'YAPTIM').length };
 }
 
 /** Onaylanmamış anlaşmada (taslak) ilerleme yoktur → null. */
@@ -63,15 +81,16 @@ export function buildAgreementProgress(
   const pair = meetings
     .filter((m) => m.mentorUserId === agreement.mentorId && m.mentiUserId === agreement.mentiId)
     .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
+  const own = pair
+    .filter((m) => m.startsAt >= mentiConfirmedAt)
+    .flatMap((m) => m.checkIns.filter((c) => c.userId === userId));
   const isUpcoming = (m: MeetingForProgress, status: MeetingStatus) => m.status === status && m.startsAt > now;
 
   return {
     held: pair.filter((m) =>
       m.startsAt.getTime() >= periodStart && isConfirmedHeld({ status: m.status, checkInCount: m.checkIns.length })).length,
-    myRatings: pair
-      .filter((m) => m.startsAt >= mentiConfirmedAt)
-      .flatMap((m) => m.checkIns.filter((c) => c.userId === userId).map((c) => c.progressRating))
-      .slice(-MAX_RATINGS),
+    myRatings: own.flatMap((c) => (c.progressRating === null ? [] : [c.progressRating])).slice(-MAX_RATINGS),
+    mySteps: buildOwnSteps(own),
     nextMeetingAt: pair.find((m) => isUpcoming(m, 'SCHEDULED'))?.startsAt.toISOString() ?? null,
     hasPendingRequest: pair.some((m) => isUpcoming(m, 'PENDING')),
     canMeet,
@@ -97,7 +116,7 @@ export async function withProgress<T extends AgreementForProgress>(
     },
     select: {
       mentorUserId: true, mentiUserId: true, startsAt: true, status: true,
-      checkIns: { select: { userId: true, progressRating: true } },
+      checkIns: { select: { userId: true, progressRating: true, nextStep: true, stepResult: true } },
     },
   }), reachablePartners(tenantId, userId, confirmed)]);
   return agreements.map((a) => ({
