@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
-import { CATCH_ALL_SECTOR_TAG } from '../services/scoring.js';
 import { prisma } from '../db.js';
 import { socialUrlSchema } from '../services/socialUrl.js';
 import { fullNameSchema } from '../services/fullName.js';
+import { canonicalSectorTags, industryCodeOf, isCatalogSector, sectorTagKey, sectorTagSchema } from '../services/sectorCatalog.js';
+import { findUnlistedSector, UNLISTED_SECTOR_ERROR } from '../services/tenantSectorList.service.js';
 import { sanitizeTags, SKILL_TAG_MAX_LENGTH } from '../services/profileTags.js';
 import { validateRequest } from '../middleware/validate.js';
 import {
@@ -13,48 +14,15 @@ import {
   toValidatedJson,
 } from '../services/jsonFieldSchemas.js';
 
-// ─── Sektor Tag Sanitizasyonu (userController.ts ile aynı kural seti) ─────────
-const SECTOR_TAG_SCHEMA = z
-  .string()
-  .min(1)
-  .max(50)
-  .regex(
-    /^[a-zA-Z0-9ğüşıöçĞÜŞİÖÇ\s\-&\/\.]+$/,
-    'Etiket yalnızca harf, rakam, boşluk ve - & / . karakterlerini içerebilir.',
-  )
-  .transform((t) => t.trim().toLowerCase());
-
-// Frontend SECTORS etiketleri → IndustryNode.code (taksonomi ağacı; seed.ts INDUSTRY_TREE).
-// Anahtarlar aynı JS .toLowerCase() ile üretilir → gelen (lowercase) sector ile birebir eşleşir.
-// 'diğer' ve eşlenmeyen değerler → null (taksonomi bileşeni nötr kalır).
-const SECTOR_TO_INDUSTRY_CODE = new Map<string, string>(
-  ([
-    ['Teknoloji', 'TEK'],
-    ['Finans', 'FIN'],
-    ['Sağlık', 'SAG'],
-    ['Eğitim', 'EGT'],
-    ['Pazarlama', 'FIN.MRK'],
-    ['Hukuk', 'HUK'],
-    ['Danışmanlık', 'INS'],
-    ['Girişimcilik', 'FIN.GRS'],
-    ['Mühendislik', 'TEK'],
-    ['Tasarım & UX', 'TEK.URN'],
-    ['İnsan Kaynakları', 'INS.IK'],
-    ['Akademi', 'EGT.AKD'],
-  ] as Array<[string, string]>).map(([label, code]) => [label.toLowerCase(), code]),
-);
-
-/** Kayıt formunun sektör listesindeki değer mi (kayıtlı, küçük harfli biçimiyle)? */
-const isFormSector = (tag: string) => SECTOR_TO_INDUSTRY_CODE.has(tag) || tag === CATCH_ALL_SECTOR_TAG;
-
 /**
  * Formda tek sektör seçilir. Kişi adımı yeniden kaydedip sektörünü DÜZELTİRSE eski seçimin yerine
  * yenisi geçer — ikisi birden kalırsa sektör puanı yarıya iner. Formun dolu açıldığı değer, listedeki
  * son form sektörüdür (ön yüz `pickSavedSector`); yalnız o değişir, diğer etiketler korunur.
  */
 export function replaceSelectedSector(currentTags: string[], sector: string): string[] {
-  const previous = currentTags.filter(isFormSector).at(-1);
-  return [...new Set([...currentTags.filter((tag) => tag !== previous), sector])];
+  const previous = currentTags.filter(isCatalogSector).at(-1);
+  const previousKey = previous === undefined ? null : sectorTagKey(previous);
+  return canonicalSectorTags([...currentTags.filter((tag) => sectorTagKey(tag) !== previousKey), sector]);
 }
 
 // ─── Türkçe Mizaç Arketip Kartları ───────────────────────────────────────────
@@ -283,7 +251,7 @@ const EXPECTATION_CATEGORIES = [
 ] as const;
 
 const CompleteProfileSchema = z.object({
-  sector:                SECTOR_TAG_SCHEMA,
+  sector:                sectorTagSchema,
   // SADE (sade kayıt): onboarding artık yalnız ad + sektör (+ mentörde beceri) sorar. Diğer alanlar
   // opsiyoneldir ve YALNIZ gönderilirse yazılır — gönderilmeyen alan mevcut veriyi SİLMEZ (null'lamaz).
   skills:                z.array(z.string().min(1).max(100)).max(30).optional(),
@@ -325,6 +293,10 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
     return res.status(404).json({ error: 'KULLANICI_BULUNAMADI', message: 'Kullanıcı bulunamadı.' });
   }
 
+  if (await findUnlistedSector(req.tenant.tenantId, [sector], user.sectorTags)) {
+    return res.status(400).json(UNLISTED_SECTOR_ERROR);
+  }
+
   const nextTags = replaceSelectedSector(user.sectorTags, sector);
 
   // experienceYears → selfProfile JSON bloğuna yaz (User modelinde ayrı alan yok) — yalnız gönderildiyse.
@@ -359,7 +331,7 @@ export async function completeProfile(req: RequestWithTenant, res: Response) {
   // Sektör her istekte zorunlu → industryCode her zaman yazılır ('diğer' → null, nötr).
   // Diğer alanlar yalnız gönderildiyse yazılır (SADE: mevcut veri korunur).
   const profileSectorData = {
-    industryCode: SECTOR_TO_INDUSTRY_CODE.get(sector) ?? null,
+    industryCode: industryCodeOf([sector]),
     ...(skills          !== undefined && { skillTags:   sanitizeTags(skills, SKILL_TAG_MAX_LENGTH) }),
     ...(goals           !== undefined && { goalTags:    sanitizeTags(goals, 60) }),
     ...(experienceYears !== undefined && { yearsExp:    experienceYears }),

@@ -284,10 +284,10 @@ export async function sendMessage(req: RequestWithTenant, res: Response) {
   // yukarıda doğrulandığı için 403 varlık ifşa etmez; jenerik metin, blok bilgisi sızmaz.
   // Okuma (getMessages/listConversations) bilinçli olarak açık bırakıldı — ürün kararı.
   const [mentorUser, mentiUser] = await Promise.all([
-    // eslint-disable-next-line no-restricted-syntax -- taraflığı doğrulanmış konuşmanın mentörünün ana kurumu (başka kurumda olabilir); yalnız tenantId seçilir, idari blok kontrolü için
-    prisma.user.findUnique({ where: { id: convo.mentorUserId }, select: { tenantId: true } }),
-    // eslint-disable-next-line no-restricted-syntax -- taraflığı doğrulanmış konuşmanın mentisinin ana kurumu (başka kurumda olabilir); yalnız tenantId seçilir, idari blok kontrolü için
-    prisma.user.findUnique({ where: { id: convo.mentiUserId }, select: { tenantId: true } }),
+    // eslint-disable-next-line no-restricted-syntax -- taraflığı doğrulanmış konuşmanın mentörünün ana kurumu (başka kurumda olabilir); yalnız tenantId + isActive seçilir
+    prisma.user.findUnique({ where: { id: convo.mentorUserId }, select: { tenantId: true, isActive: true } }),
+    // eslint-disable-next-line no-restricted-syntax -- taraflığı doğrulanmış konuşmanın mentisinin ana kurumu (başka kurumda olabilir); yalnız tenantId + isActive seçilir
+    prisma.user.findUnique({ where: { id: convo.mentiUserId }, select: { tenantId: true, isActive: true } }),
   ]);
   const blocked = await isPairBlockedInTenants(
     [convo.tenantId, mentorUser?.tenantId, mentiUser?.tenantId],
@@ -298,6 +298,16 @@ export async function sendMessage(req: RequestWithTenant, res: Response) {
     return res.status(403).json({
       error: 'ISLEM_YAPILAMIYOR',
       message: 'Bu işlem şu anda gerçekleştirilemiyor.',
+    });
+  }
+
+  // Askıdaki ya da hesabını kapatmış kişi mesajı hiç göremez; "gönderildi" demek yanıltıcı olur
+  // (startConversation da aktif olmayan mentörü reddeder). Neden belirtilmez.
+  const recipient = side === 'mentor' ? mentiUser : mentorUser;
+  if (!recipient?.isActive) {
+    return res.status(409).json({
+      error: 'ALICI_PASIF',
+      message: 'Bu kişi şu anda mesaj alamıyor.',
     });
   }
 

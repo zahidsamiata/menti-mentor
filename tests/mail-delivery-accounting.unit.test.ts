@@ -66,8 +66,8 @@ function meeting(id: string) {
     startsAt: new Date('2026-09-01T10:00:00Z'),
     mentorUserId: `${id}-mentor`,
     mentiUserId: `${id}-menti`,
-    mentor: { id: `${id}-mentor`, fullName: 'Test Mentor', email: `${id}-mentor@example.com` },
-    menti: { id: `${id}-menti`, fullName: 'Test Menti', email: `${id}-menti@example.com` },
+    mentor: { id: `${id}-mentor`, fullName: 'Test Mentor', email: `${id}-mentor@example.com`, isActive: true },
+    menti: { id: `${id}-menti`, fullName: 'Test Menti', email: `${id}-menti@example.com`, isActive: true },
     checkIns: [] as { userId: string }[],
   };
 }

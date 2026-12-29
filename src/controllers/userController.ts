@@ -22,27 +22,20 @@ import { applyKAnonymity, summarizeSectorsKAnonymous } from '../services/mask.js
 import { validateRequest, sendValidationError } from '../middleware/validate.js';
 import { TemperamentResultWriteSchema } from '../services/jsonFieldSchemas.js';
 import { USER_CONTACT_SELECT } from '../utils/userSelect.js';
+import { closeMeetingsOfInactiveMember } from '../services/adminMeetingClosure.js';
 import { checkSuspensionAllowed } from '../services/memberSuspension.js';
+import { canonicalSectorTags, industryCodeOf, sectorTagSchema } from '../services/sectorCatalog.js';
+import { findUnlistedSector, UNLISTED_SECTOR_ERROR } from '../services/tenantSectorList.service.js';
 import { rejectIfTenantUnverified } from '../services/tenantVerificationGate.js';
 
 // ─── Security: Tag Poisoning Prevention ───────────────────────────────────────
-// Etiketlerdeki XSS, injection ve kimlik gizleme girişimlerini önler.
-// CLAUDE.md'de belgelenen "sectorTags poison prevention" invariantını uygular.
-const SECTOR_TAG_SCHEMA = z
-  .string()
-  .min(1)
-  .max(50)
-  .regex(
-    /^[a-zA-Z0-9ğüşıöçĞÜŞİÖÇ\s\-&\/\.]+$/,
-    'Etiket yalnızca harf, rakam, boşluk ve - & / . karakterlerini içerebilir.',
-  )
-  .transform((t) => t.trim().toLowerCase());
+// Etiketlerdeki XSS, injection ve kimlik gizleme girişimlerini `sectorTagSchema` önler (sectorCatalog.ts).
 
 const SECTOR_TAGS_SCHEMA = z
-  .array(SECTOR_TAG_SCHEMA)
+  .array(sectorTagSchema)
   .max(20, 'Maksimum 20 sektör etiketi seçilebilir.')
   .optional()
-  .transform((tags) => (tags ? [...new Set(tags)] : undefined)); // deduplicate
+  .transform((tags) => (tags ? canonicalSectorTags(tags) : undefined)); // tek yazım + tekrar eleme
 
 const ListUsersQuerySchema = z.object({
   role: z.enum(['ADMIN', 'MENTOR', 'MENTI']).optional(),
@@ -363,6 +356,7 @@ export async function updateUser(req: RequestWithTenant, res: Response) {
   // requireTenant bir sonraki istekte reddeder (User.isActive=false → 401).
   if (parsed.data.isActive === false) {
     await prisma.refreshToken.deleteMany({ where: { userId: existing.id } });
+    await closeMeetingsOfInactiveMember(existing.id, req.tenant.tenantId);
   }
 
   const { discVector: _dv, temperamentJson: _tj, selfProfile: _sp, ...safe } = updated;
@@ -431,9 +425,14 @@ const UpdateMyProfileSchema = z.object({
   mentorVisibilityEnabled: z.boolean().optional(),
 }).strict();
 
-function skillTagsUpsert(skills: string[]) {
-  const skillTags = sanitizeTags(skills, SKILL_TAG_MAX_LENGTH);
-  return { upsert: { create: { skillTags }, update: { skillTags } } };
+/** Beceri ya da sektör değiştiyse UserProfile'daki karşılıkları aynı yazımda güncellenir. */
+function userProfileUpsert(skills: string[] | undefined, sectorTags: string[] | undefined) {
+  if (skills === undefined && sectorTags === undefined) return {};
+  const data = {
+    ...(skills     !== undefined && { skillTags:    sanitizeTags(skills, SKILL_TAG_MAX_LENGTH) }),
+    ...(sectorTags !== undefined && { industryCode: industryCodeOf(sectorTags) }),
+  };
+  return { userProfile: { upsert: { create: data, update: data } } };
 }
 
 export async function updateMyProfile(req: RequestWithTenant, res: Response) {
@@ -444,9 +443,13 @@ export async function updateMyProfile(req: RequestWithTenant, res: Response) {
 
   const user = await prisma.user.findFirst({
     where: { id: req.auth.userId, tenantId: req.tenant.tenantId },
-    select: { id: true },
+    select: { id: true, sectorTags: true },
   });
   if (!user) return res.status(404).json({ error: 'NOT_FOUND', message: 'Kullanıcı bulunamadı.' });
+
+  if (parsed.data.sectorTags && await findUnlistedSector(req.tenant.tenantId, parsed.data.sectorTags, user.sectorTags)) {
+    return res.status(400).json(UNLISTED_SECTOR_ERROR);
+  }
 
   const { education, pastProjects, volunteerHistory, mentorVisibilityEnabled, ...rest } = parsed.data;
 
@@ -473,7 +476,7 @@ export async function updateMyProfile(req: RequestWithTenant, res: Response) {
       ...(mentorVisibilityEnabled !== undefined && { mentorVisibilityEnabled }),
       // "Sınırlı" etiketi UserProfile.skillTags'e bakar. Yalnız User.skills yazılırsa kayıttan sonra
       // profilinden beceri ekleyen mentörün etiketi hiç kalkmaz; iki alan aynı yazımda güncellenir.
-      ...(rest.skills !== undefined && { userProfile: skillTagsUpsert(rest.skills) }),
+      ...userProfileUpsert(rest.skills, rest.sectorTags),
     },
     select: {
       id:               true,

@@ -5,6 +5,7 @@ import { prisma } from '../db.js';
 import { authenticateTenantAdminForParam } from '../middleware/tenantAdminAuth.js';
 import { reportingFrequencySchema } from '../services/statusFieldSchemas.js';
 import { invalidateTenant } from '../services/tenantCache.js';
+import { closeMeetingsOfBlockedPair } from '../services/adminMeetingClosure.js';
 import { logger } from '../services/logger.js';
 import { validateRequest } from '../middleware/validate.js';
 import { maskEmail, maskName } from '../services/mask.js';
@@ -225,6 +226,9 @@ export async function blockPair(req: Request, res: Response) {
     tenantId,
     pairId: pairKey(fromUserId, toUserId),
   });
+
+  // Engelden önce ayarlanmış görüşmeler de kapanır; yoksa engelli çift "yarın görüşmeniz var" alıyordu.
+  await closeMeetingsOfBlockedPair(tenantId, fromUserId, toUserId);
 
   const fromUser = users.find((u) => u.id === fromUserId);
   const toUser   = users.find((u) => u.id === toUserId);

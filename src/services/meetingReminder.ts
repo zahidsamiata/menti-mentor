@@ -17,6 +17,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { sendUpcomingMeetingReminderEmail, type UpcomingMeetingReminderKind } from './emailService.js';
+import { isPairBlocked } from './blockList.js';
 import { logger } from './logger.js';
 
 const MINUTE_MS = 60 * 1000;
@@ -44,7 +45,7 @@ function notSentWhere(kind: UpcomingMeetingReminderKind): Prisma.MeetingWhereInp
   return kind === 'DAY' ? { reminder24hSentAt: null } : { reminder1hSentAt: null };
 }
 
-const REMINDER_USER_SELECT = { email: true, fullName: true, isActive: true } as const;
+const REMINDER_USER_SELECT = { email: true, fullName: true } as const;
 
 async function claimReminder(meetingId: string, kind: UpcomingMeetingReminderKind, at: Date): Promise<boolean> {
   const { count } = await prisma.meeting.updateMany({
@@ -71,9 +72,16 @@ async function sendRemindersOfKind(kind: UpcomingMeetingReminderKind, now: Date)
         lte: new Date(now.getTime() + window.maxLeadMs),
       },
       ...notSentWhere(kind),
+      // Taraflardan biri giriş yapamıyorsa ya da kurum dondurulmuşsa görüşme yapılamaz.
+      tenant: { isActive: true },
+      mentor: { isActive: true },
+      menti: { isActive: true },
     },
     select: {
       id: true,
+      mentorUserId: true,
+      mentiUserId: true,
+      tenant: { select: { blockedPairs: true } },
       startsAt: true,
       format: true,
       locationUrl: true,
@@ -85,6 +93,7 @@ async function sendRemindersOfKind(kind: UpcomingMeetingReminderKind, now: Date)
 
   let sent = 0;
   for (const m of meetings) {
+    if (isPairBlocked(m.tenant.blockedPairs, m.mentorUserId, m.mentiUserId)) continue;
     if (!(await claimReminder(m.id, kind, now))) continue; // başka koşu aldı ya da durum değişti
 
     const common = {
@@ -95,22 +104,18 @@ async function sendRemindersOfKind(kind: UpcomingMeetingReminderKind, now: Date)
       kind,
     };
     const results = await Promise.all([
-      m.mentor.isActive
-        ? sendUpcomingMeetingReminderEmail({
-            ...common,
-            toEmail: m.mentor.email,
-            recipientName: m.mentor.fullName,
-            otherPartyName: m.menti.fullName,
-          }).catch(() => false)
-        : Promise.resolve(false),
-      m.menti.isActive
-        ? sendUpcomingMeetingReminderEmail({
-            ...common,
-            toEmail: m.menti.email,
-            recipientName: m.menti.fullName,
-            otherPartyName: m.mentor.fullName,
-          }).catch(() => false)
-        : Promise.resolve(false),
+      sendUpcomingMeetingReminderEmail({
+        ...common,
+        toEmail: m.mentor.email,
+        recipientName: m.mentor.fullName,
+        otherPartyName: m.menti.fullName,
+      }).catch(() => false),
+      sendUpcomingMeetingReminderEmail({
+        ...common,
+        toEmail: m.menti.email,
+        recipientName: m.menti.fullName,
+        otherPartyName: m.mentor.fullName,
+      }).catch(() => false),
     ]);
 
     if (!results.some(Boolean)) {
@@ -143,19 +148,19 @@ export async function runUpcomingMeetingReminderCron(now: Date = new Date()): Pr
 export interface FeedbackReminderMeeting {
   mentorUserId: string;
   mentiUserId: string;
-  mentor: { email: string; fullName: string };
-  menti: { email: string; fullName: string };
+  mentor: { email: string; fullName: string; isActive: boolean };
+  menti: { email: string; fullName: string; isActive: boolean };
   checkIns: ReadonlyArray<{ userId: string }>;
 }
 
 /**
- * Değerlendirme hatırlatması gidecek taraflar: görüşme için check-in yapmamış olanlar (saf).
- * Boş dizi → iki taraf da değerlendirmiş, hatırlatılacak kimse yok.
+ * Değerlendirme hatırlatması gidecek taraflar: check-in yapmamış ve giriş yapabilen olanlar (saf).
+ * Boş dizi → hatırlatılacak kimse yok.
  */
 export function feedbackReminderRecipients(m: FeedbackReminderMeeting): { email: string; fullName: string }[] {
   const evaluated = new Set(m.checkIns.map((c) => c.userId));
   const recipients: { email: string; fullName: string }[] = [];
-  if (!evaluated.has(m.mentorUserId)) recipients.push(m.mentor);
-  if (!evaluated.has(m.mentiUserId)) recipients.push(m.menti);
+  if (m.mentor.isActive && !evaluated.has(m.mentorUserId)) recipients.push(m.mentor);
+  if (m.menti.isActive && !evaluated.has(m.mentiUserId)) recipients.push(m.menti);
   return recipients;
 }

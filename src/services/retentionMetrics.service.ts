@@ -75,6 +75,7 @@ export async function computeHealthMetrics(
   // "Veri Modeli") — User.role/home tenant değil. Sorgu üyelik tablosundan başlar: prisma RLS
   // eklentisi (db.ts) üst-düzey `user` okumalarına User.tenantId (home tenant) enjekte eder.
   // Opt-in de BU kuruma scoped: başka kurumdaki mentörü, bu kurumda mentörü olduğu anlamına gelmez.
+  // Mentörü askıya alınmış menti de mentörsüzdür; aksi hâlde hiçbir listede görünmüyordu.
   const mentorlessWhere = {
     tenantId,
     role: 'MENTI' as const,
@@ -82,10 +83,10 @@ export async function computeHealthMetrics(
     user: {
       isActive: true,
       approvalStatus: 'APPROVED' as const,
-      mentiOptIns: { none: { tenantId, status: 'APPROVED' as const } },
+      mentiOptIns: { none: { tenantId, status: 'APPROVED' as const, mentor: { isActive: true } } },
       OR: [
         { userProfile: { is: null } },
-        { userProfile: { is: { mentiMatches: { none: { tenantId, status: 'ACTIVE' as const } } } } },
+        { userProfile: { is: { mentiMatches: { none: { tenantId, status: 'ACTIVE' as const, mentor: { user: { isActive: true } } } } } } },
       ],
     },
   };
