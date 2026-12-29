@@ -1,4 +1,5 @@
 import { prisma } from '../db.js';
+import { closeMeetingsOfInactiveMember } from './adminMeetingClosure.js';
 
 /**
  * B-07 — kurum yöneticisinin üyeyi askıya alma (pasifleştirme) kuralları — TEK kaynak.
@@ -50,4 +51,20 @@ export async function checkSuspensionAllowed(
     }
   }
   return { ok: true };
+}
+
+/**
+ * Askıyı yazar ya da kaldırır — kurum yöneticisi ve platform yöneticisi AYNI yolu kullanır, biri
+ * oturumu kapatıp diğeri kapatmasın diye. Yetki ve `checkSuspensionAllowed` çağıranın işidir.
+ */
+export async function setUserActive(userId: string, homeTenantId: string, active: boolean): Promise<void> {
+  if (active) {
+    await prisma.user.update({ where: { id: userId }, data: { isActive: true }, select: { id: true } });
+    return;
+  }
+  await prisma.$transaction([
+    prisma.user.update({ where: { id: userId }, data: { isActive: false }, select: { id: true } }),
+    prisma.refreshToken.deleteMany({ where: { userId } }),
+  ]);
+  await closeMeetingsOfInactiveMember(userId, homeTenantId);
 }

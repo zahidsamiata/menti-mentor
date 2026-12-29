@@ -15,7 +15,7 @@ import { logger } from './logger.js';
  * NON-FATAL: `logger` DB yazım hatasını kendi içinde yutar; denetim kaydı ana akışı bozmaz.
  */
 
-const PLATFORM_ACTOR = 'platform-admin';
+export const PLATFORM_ACTOR = 'platform-admin';
 
 export async function auditPlatformAction(
   action: string,

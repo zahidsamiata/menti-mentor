@@ -93,7 +93,7 @@ export function computeMentorReminderStage(state: MentorReminderState, now: Date
  *     Ürünün asıl akışı görüşme talebidir; mesaj yazmadan görüşmeyi onaylayan mentör "yanıtsız"
  *     sayılırsa ona hatırlatma, kurum yöneticisine de yersiz uyarı gidiyordu.
  */
-async function findRepliedConversationIds(
+export async function findRepliedConversationIds(
   convs: ReadonlyArray<{ id: string; mentorUserId: string; mentiUserId: string }>,
 ): Promise<Set<string>> {
   if (convs.length === 0) return new Set();

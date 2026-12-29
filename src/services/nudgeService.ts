@@ -63,12 +63,25 @@ export async function sendNudge(args: {
     message: args.message,
   });
 
-  // Denetim izi + spam-limit kaynağı. KVKK: e-posta/isim loglanmaz, yalnızca ID'ler.
-  await logger.info('AUDIT', delivered ? NUDGE_LOG_MESSAGE : NUDGE_FAILED_LOG_MESSAGE, {
+  await recordNudge({ ...args, delivered });
+  return delivered;
+}
+
+/**
+ * Denetim izi + spam-limit kaynağı. KVKK: e-posta/isim loglanmaz, yalnızca ID'ler (alanlar tek tek
+ * yazılır; çağıranın fazladan verdiği alan kayda geçmez).
+ */
+export async function recordNudge(args: {
+  tenantId: string;
+  targetUserId: string;
+  byUserId: string;
+  kind: string;
+  delivered: boolean;
+}): Promise<void> {
+  await logger.info('AUDIT', args.delivered ? NUDGE_LOG_MESSAGE : NUDGE_FAILED_LOG_MESSAGE, {
     tenantId: args.tenantId,
     targetUserId: args.targetUserId,
     byUserId: args.byUserId,
     kind: args.kind,
   });
-  return delivered;
 }
