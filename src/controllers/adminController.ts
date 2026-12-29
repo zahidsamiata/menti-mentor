@@ -13,6 +13,7 @@ import { mentorsWithEnoughRatings, NEUTRAL_QUALITY_MULTIPLIER } from '../service
 import { prisma } from '../db.js';
 import { computeKpiStats, buildKpiReportRows, kpiReportFileName } from '../services/kpiReport.service.js';
 import { computeMentiNeedsDistribution } from '../services/mentiNeedsDistribution.service.js';
+import { countOwnPool } from '../services/matching.js';
 import { toCsv } from '../services/csv.js';
 import { closeMeetingsOfInactiveMember } from '../services/adminMeetingClosure.js';
 import { logger } from '../services/logger.js';
@@ -213,6 +214,13 @@ export async function nudgeUser(req: RequestWithTenant, res: Response) {
   }
 
   return res.json({ ok: true, delivered: true, targetUserId: target.id, sentAt: new Date().toISOString() });
+}
+
+// ─── Havuz sayıları ───────────────────────────────────────────────────────────
+
+/** GET /api/admin/pool-counts — kurumun eşleşme havuzundaki mentör ve menti sayısı (yalnız sayı, PII yok). */
+export async function getPoolCounts(req: RequestWithTenant, res: Response) {
+  return res.json(await countOwnPool(req.tenant.tenantId));
 }
 
 // ─── Kullanıcı Listesi (Admin) ────────────────────────────────────────────────

@@ -64,7 +64,6 @@ function mentor(id: string, discType: 'D' | 'I' | 'S' | 'C', sectorTags: string[
 
 const dusuk  = mentor('dusuk', 'D', ['t1']);  // totalScore 78
 const yuksek = mentor('yuksek', 'C', ['t1']); // totalScore 88
-// PILOT-D: baraj yalnız en az MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD (5) mentör geçerse uygulanır.
 const yuksekler = Array.from({ length: 4 }, (_, i) => mentor(`yuksek${i + 2}`, 'C', ['t1'])); // hepsi 88
 const yuksekIds = ['yuksek', ...yuksekler.map((m) => m.id)];
 
@@ -78,7 +77,7 @@ describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
     blockFindFirst.mockResolvedValue({ id: 'blk-1' });
   });
 
-  it('eşik altındaki mentör listede yok (5+ mentör geçiyorsa; eşik 80 → 78 dışlanır, 88 kalır)', async () => {
+  it('eşik altındaki mentör listede yok (eşik 80 → 78 dışlanır, 88 kalır)', async () => {
     tenantFindUnique.mockResolvedValue({ blockedPairs: [], minMatchScoreThreshold: 80 });
     userFindMany.mockResolvedValueOnce([dusuk, yuksek, ...yuksekler]);
 
@@ -100,14 +99,14 @@ describe('PS-A4 · rankMentorsForMenti — alt uyum eşiği (birim)', () => {
     expect(loose.items.map((m) => m.mentorId)).toContain('dusuk');
   });
 
-  it('PILOT-D: 5ten az mentör barajı geçerse baraj altındakiler de görünür — geçenlerin ARKASINDA', async () => {
+  it('sınır yalnız yüzdedir: tek mentör geçse bile altındakiler gizlenir, havuz sayısı ikisini de sayar', async () => {
     tenantFindUnique.mockResolvedValueOnce({ blockedPairs: [], minMatchScoreThreshold: 80 });
     userFindMany.mockResolvedValueOnce([dusuk, yuksek]);
 
-    const { items, total } = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
+    const page = await rankMentorsForMenti({ mentiId: 'menti-1', mentiTenantId: 't1' });
 
-    expect(items.map((m) => m.mentorId)).toEqual(['yuksek', 'dusuk']);
-    expect(total).toBe(2);
+    expect(page.items.map((m) => m.mentorId)).toEqual(['yuksek']);
+    expect(page).toMatchObject({ total: 1, poolTotal: 2, minScore: 80, thresholdOutcome: 'APPLIED' });
   });
 
   it('fallback: hiç aday eşiği geçmiyorsa (küçük kurum) eşik atlanır — liste boş dönmez', async () => {

@@ -23,6 +23,8 @@ const DISC_VALUES = ['D', 'I', 'S', 'C'] as const;
 
 const RankQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional(),
+  // Sayfalama — kaçıncı mentiden başlanacağı (menti yönüyle aynı tavan).
+  offset: z.coerce.number().int().min(0).max(MAX_MATCH_CANDIDATES).optional(),
   // Mentor özel filtresi: minimum uyum puanı (0-100)
   minMatchScore: z.coerce.number().min(0).max(100).optional(),
   // Mentor özel filtresi: dışlanacak DISC tipleri, virgülle ayrılmış (örn: "D,S")
@@ -64,6 +66,7 @@ export async function getRankedMentisForMentor(req: RequestWithTenant, res: Resp
     mentorId,
     mentorTenantId: req.tenant.tenantId,
     limit: parsed.data.limit,
+    offset: parsed.data.offset,
     minMatchScore: parsed.data.minMatchScore,
     excludeDiscTypes: parsed.data.excludeDiscTypes,
   });
@@ -71,12 +74,15 @@ export async function getRankedMentisForMentor(req: RequestWithTenant, res: Resp
   // AJ-111: kurum + gün + kademe sayacı (kişi kaydı yok). Boş sonuç sayılmaz — mentör bulunamadı,
   // havuz boş ya da açık eşik herkesi eledi: bu "gevşetme" değil aday yokluğudur.
   // Yangın-ve-unut: yanıtı bekletmez, yazım hatası yanıtı değiştirmez.
-  if (result.items.length > 0) trackMatchingFallback(req.tenant.tenantId, result.fallbackLevel);
+  // Yalnız ilk sayfa sayılır; "daha fazla göster" aynı listenin devamıdır.
+  if (result.items.length > 0 && !parsed.data.offset) trackMatchingFallback(req.tenant.tenantId, result.fallbackLevel);
 
   const abouts = await readMentiAbouts(result.items, req.tenant.tenantId);
   return res.json({
     items: result.items.map((m) => ({ ...buildPublicItem(m), about: abouts.get(m.mentiId) ?? null })),
     fallbackLevel: result.fallbackLevel,
+    total: result.total,
+    poolTotal: result.poolTotal,
   });
 }
 
@@ -143,6 +149,9 @@ export async function getRankedMentorsForMenti(req: RequestWithTenant, res: Resp
   return res.json({
     items:  result.items.map(buildMentiFacingMentorItem),
     total:  result.total,
+    poolTotal: result.poolTotal,
+    minScore: result.minScore,
+    thresholdOutcome: result.thresholdOutcome,
     limit:  result.limit,
     offset: result.offset,
     sector: result.sector,
