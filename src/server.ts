@@ -19,7 +19,7 @@ import systemLogRoutes from './routes/systemLogRoutes.js';
 import questionRoutes from './routes/questionRoutes.js';
 import analyticsRoutes from './routes/analyticsRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
-import { suggestTag } from './controllers/tagController.js';
+import { listSectors, suggestTag } from './controllers/tagController.js';
 import { requireTenant } from './middleware/tenant.js';
 import { requireAuth } from './middleware/authorize.js';
 import { notFoundHandler, globalErrorHandler } from './middleware/errorHandler.js';
@@ -158,6 +158,13 @@ app.use('/api/platform-feedback', platformFeedbackRoutes);
 // Kullanıcı etiket önerisi (authenticated, tenant-scoped)
 // V-13: controller req.tenant + req.auth bekliyor ama mount'ta requireTenant/requireAuth yoktu
 // → uç fail-closed 401 dönüyordu (ölü uç). Diğer tenant-scoped uçlarla tutarlı hale getirildi.
+app.get(
+  '/api/tags/sectors',
+  requireTenant as unknown as RequestHandler,
+  requireAuth(),
+  generalRateLimiter,
+  listSectors as unknown as RequestHandler,
+);
 app.post(
   '/api/tags/suggest',
   requireTenant as unknown as RequestHandler,

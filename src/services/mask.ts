@@ -5,6 +5,8 @@
  * Maskeleme BACKEND'de yapılır; ham veri response'a hiç girmez (frontend'e sızmasın).
  */
 
+import { canonicalSectorTag, canonicalSectorTags, sectorTagKey } from './sectorCatalog.js';
+
 /**
  * E-postayı `f***@domain.com` biçiminde maskeler.
  * Yerel kısmın yalnızca ilk karakteri gösterilir; domain aynen kalır (yönlendirme/iletişim için gerekli).
@@ -88,12 +90,11 @@ export function isCellSuppressed(rawCell: number, rawTotal: number): boolean {
 export const MENTOR_PREVIEW_MAX_SECTORS = 5;
 
 /**
- * Sektör etiketinin karşılaştırma biçimi (boşluk kırpılır, küçük harf). Alan özeti
- * (summarizeSectorsKAnonymous) ve menti mentör listesinin sektör filtresi (rankMentorsForMenti)
- * AYNI biçimi kullanır — özetteki sektör adı filtreye birebir verilebilsin.
+ * Sektör etiketinin gösterim biçimi (listedeki yazım ya da küçük harf). Eşitlik bununla değil
+ * `sectorTagKey` ile sınanır; alan özeti ve mentör listesinin sektör filtresi aynı anahtarı kullanır.
  */
 export function normalizeSectorTag(tag: string): string {
-  return tag.trim().toLowerCase();
+  return canonicalSectorTag(tag);
 }
 
 export interface SectorCount {
@@ -112,17 +113,19 @@ export function summarizeSectorsKAnonymous(
   totalSuppressed: boolean,
 ): SectorCount[] {
   if (totalSuppressed) return [];
-  const counts = new Map<string, number>();
+  const byKey = new Map<string, SectorCount>();
   for (const tags of sectorTagsPerMentor) {
-    for (const tag of new Set(tags.map(normalizeSectorTag).filter(Boolean))) {
-      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    for (const sector of canonicalSectorTags(tags)) {
+      const key = sectorTagKey(sector);
+      const entry = byKey.get(key);
+      if (entry) entry.count += 1;
+      else byKey.set(key, { sector, count: 1 });
     }
   }
-  return [...counts.entries()]
-    .filter(([, count]) => count >= K_ANONYMITY_THRESHOLD)
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'tr'))
-    .slice(0, MENTOR_PREVIEW_MAX_SECTORS)
-    .map(([sector, count]) => ({ sector, count }));
+  return [...byKey.values()]
+    .filter(({ count }) => count >= K_ANONYMITY_THRESHOLD)
+    .sort((a, b) => b.count - a.count || a.sector.localeCompare(b.sector, 'tr'))
+    .slice(0, MENTOR_PREVIEW_MAX_SECTORS);
 }
 
 /** Bir NPS örneği: ortalama + yanıt sayısı. `suppressed` yalnız zaten maskelenmiş kayıtta bulunur. */

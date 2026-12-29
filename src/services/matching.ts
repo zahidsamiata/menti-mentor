@@ -8,6 +8,7 @@ import { getAlgorithmWeights } from './algorithmTuner.js';
 import { computeProfileCompleteness } from './profile-completeness.service.js';
 import { buildListBlockedSet } from './blockList.js';
 import { normalizeSectorTag } from './mask.js';
+import { sectorTagKey } from './sectorCatalog.js';
 import { isTenantSuspended, type TenantStatusFields } from '../middleware/tenantSuspension.js';
 
 /** Paylaşımlı havuz kurumu — aday kurum listesi için gereken alanlar (askı durumu dahil). */
@@ -541,7 +542,7 @@ export function summarizeAvailableSectors(
   for (const tags of sectorTagsPerMentor) {
     const seen = new Set<string>();
     for (const raw of tags) {
-      const key = normalizeSectorTag(raw);
+      const key = sectorTagKey(raw);
       if (!key || seen.has(key)) continue;
       seen.add(key);
       const entry = byKey.get(key);
@@ -559,9 +560,9 @@ export function summarizeAvailableSectors(
  * true. sector boş/undefined/null → filtre yok (true).
  */
 export function matchesSector(sectorTags: ReadonlyArray<string>, sector: string | undefined | null): boolean {
-  const wanted = sector ? normalizeSectorTag(sector) : '';
+  const wanted = sector ? sectorTagKey(sector) : '';
   if (!wanted) return true;
-  return sectorTags.some((t) => normalizeSectorTag(t) === wanted);
+  return sectorTags.some((t) => sectorTagKey(t) === wanted);
 }
 
 /**

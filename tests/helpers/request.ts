@@ -31,7 +31,9 @@ import notificationRoutes         from '../../src/routes/notificationRoutes.js';
 import platformFeedbackRoutes     from '../../src/routes/platformFeedbackRoutes.js';
 import { notFoundHandler, globalErrorHandler } from '../../src/middleware/errorHandler.js';
 import { generalRateLimiter } from '../../src/middleware/rateLimiter.js';
-import { suggestTag } from '../../src/controllers/tagController.js';
+import { requireAuth } from '../../src/middleware/authorize.js';
+import { requireTenant } from '../../src/middleware/tenant.js';
+import { listSectors, suggestTag } from '../../src/controllers/tagController.js';
 import type { RequestHandler, Express } from 'express';
 
 /**
@@ -69,6 +71,7 @@ export function createTestApp(): Express {
   app.use('/api/meetings',     meetingRoutes);
   app.use('/api/scoring',      sjtScoringRoutes);
   app.use('/api/platform-feedback', platformFeedbackRoutes);
+  app.get('/api/tags/sectors', requireTenant as unknown as RequestHandler, requireAuth(), listSectors as unknown as RequestHandler);
   app.post('/api/tags/suggest', suggestTag as unknown as RequestHandler);
   app.use(notFoundHandler);
   app.use(globalErrorHandler);

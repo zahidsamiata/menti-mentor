@@ -11,9 +11,9 @@
  */
 import type { MentiNeed, MentorStrength, PriorityValue, SupportApproach } from '@prisma/client';
 import { prisma } from '../db.js';
-import { normalizeSectorTag } from './mask.js';
+import { sectorTagKey } from './sectorCatalog.js';
 import { archetypeCodeFor, rankMentorsForMenti, type RankedMentor } from './matching.js';
-import { CATCH_ALL_SECTOR_TAG } from './scoring.js';
+import { CATCH_ALL_SECTOR_KEY } from './scoring.js';
 
 /** Mentinin ihtiyacına (S1) karşılık gelen mentör desteği. İki liste aynı sırayla tasarlandı. */
 const NEED_TO_STRENGTH: Record<MentiNeed, MentorStrength> = {
@@ -43,13 +43,13 @@ export interface MatchCommonGround {
   sharedPriority: PriorityValue | null;
 }
 
-/** Mentörün etiketlerinden mentide de olanlar — harf duyarsız; boş, tekrar eden ve "diğer" atılır (saf). */
+/** Mentörün etiketlerinden mentide de olanlar — yazım farkına duyarsız; boş, tekrar eden ve "diğer" atılır (saf). */
 function sharedSectorTags(mentiTags: readonly string[], mentorTags: readonly string[]): string[] {
-  const mentiKeys = new Set(mentiTags.map(normalizeSectorTag));
+  const mentiKeys = new Set(mentiTags.map(sectorTagKey));
   const shared = new Map<string, string>();
   for (const tag of mentorTags) {
-    const key = normalizeSectorTag(tag);
-    if (key && key !== CATCH_ALL_SECTOR_TAG && mentiKeys.has(key) && !shared.has(key)) shared.set(key, tag.trim());
+    const key = sectorTagKey(tag);
+    if (key && key !== CATCH_ALL_SECTOR_KEY && mentiKeys.has(key) && !shared.has(key)) shared.set(key, tag.trim());
   }
   return [...shared.values()];
 }
