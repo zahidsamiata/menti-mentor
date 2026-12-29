@@ -2,7 +2,7 @@
  * Hedefin (mentörlük anlaşması) zincire bağlanması: görüşme, değerlendirme, bildirim ve yönetici ekranı.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgreementStatus, MeetingFrequency, MeetingStatus, User } from '@prisma/client';
+import type { AgreementStatus, CheckInStepResult, MeetingFrequency, MeetingStatus, User } from '@prisma/client';
 import { agent, tenantHeaders, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createAdminUser, createMenti, createMentor, createTenant } from './helpers/factories.js';
@@ -116,6 +116,25 @@ describe('hedefin zincire bağlanması', () => {
       await meeting(-15, 'COMPLETED', { menti: 3 });
       await meeting(-1, 'COMPLETED', { menti: 4 });
       expect(await progressFor(menti)).toMatchObject({ held: 1, myRatings: [3, 4], nextMeetingAt: null });
+    });
+
+    it('menti kendi adımlarını görür, mentör görmez; anlaşmadan önceki adım sayılmaz', async () => {
+      await agreement();
+      const step = async (offset: number, nextStep: string | null, stepResult?: CheckInStepResult) => {
+        const m = await meeting(offset, 'COMPLETED');
+        await testPrisma.meetingCheckIn.create({
+          data: { tenantId, meetingId: m.id, userId: menti.id, role: 'MENTI', overallRating: 4, continueIntent: 'EVET', nextStep, stepResult },
+        });
+      };
+      await step(-30, 'GIZLI eski', 'YAPTIM');
+      await step(-15, 'GIZLI bir');
+      await step(-8, 'GIZLI iki', 'YAPTIM');
+      await step(-3, 'GIZLI üç', 'YAPAMADIM');
+
+      expect(await progressFor(menti)).toMatchObject({ myRatings: [], mySteps: { current: 'GIZLI üç', reviewed: 2, done: 1 } });
+      const mentorView = await http.get('/api/agreements').set(h(mentor)).expect(200);
+      expect(mentorView.body.items[0].progress.mySteps).toBeNull();
+      expect(JSON.stringify(mentorView.body)).not.toContain('GIZLI üç');
     });
 
     it('taslakta ilerleme yok; mentör taslak hazırlarken mentinin talep mesajını görür, menti görmez', async () => {

@@ -13,6 +13,7 @@ import {
   CheckInConcernTag,
   CheckInContinuationView,
   CheckInContinueIntent,
+  CheckInStepResult,
   CheckInWantedMore,
   InvitationFormat,
   MeetingFormat,
@@ -32,6 +33,7 @@ export const reportingFrequencySchema = z.enum(ReportingFrequency);
 
 // MeetingCheckIn
 export const continueIntentSchema   = z.enum(CheckInContinueIntent);
+export const stepResultSchema       = z.enum(CheckInStepResult);
 export const wantedMoreSchema       = z.enum(CheckInWantedMore);
 export const concernTagSchema       = z.enum(CheckInConcernTag);
 export const continuationViewSchema = z.enum(CheckInContinuationView);

@@ -226,6 +226,7 @@ export const FEEDBACK_EXPORT_EXCLUDED: Readonly<Record<string, string>> = {
 export const EXPORT_MEETING_CHECK_IN_SELECT = {
   meetingId: true, tenantId: true, role: true,
   overallRating: true, progressRating: true, continueIntent: true, menteePreparedness: true,
+  nextStep: true, stepResult: true,
   wantedMore: true, nextTopicNote: true, concernTag: true, continuationView: true, openNote: true,
   submittedAt: true,
 } as const satisfies Prisma.MeetingCheckInSelect;

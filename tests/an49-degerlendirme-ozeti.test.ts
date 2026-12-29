@@ -59,7 +59,7 @@ describe('GET /api/admin/evaluation-summary', () => {
     await testPrisma.meetingCheckIn.create({
       data: {
         meetingId: meeting.id, tenantId, userId: menti.id, role: 'MENTI', overallRating: rating, progressRating: 3,
-        continueIntent: intent, openNote: 'GIZLI-NOT', nextTopicNote: 'GIZLI-KONU',
+        continueIntent: intent, stepResult: 'YAPTIM', nextStep: 'GIZLI-ADIM', openNote: 'GIZLI-NOT', nextTopicNote: 'GIZLI-KONU',
       },
     });
     return { menti, meeting };
@@ -95,6 +95,8 @@ describe('GET /api/admin/evaluation-summary', () => {
     expect(res.body.byRole.MENTOR.overall).toEqual({ average: null, suppressed: true });
     expect(res.body.menteePreparedness.suppressed).toBe(true);
     expect(res.body.concerns).toEqual({ suppressed: true, empty: false, options: [] });
+    expect(res.body.stepResults).toMatchObject({ suppressed: false, empty: false });
+    expect(res.body.stepResults.options.map((o: { value: string }) => o.value)).toEqual(['YAPTIM', 'BASLADIM', 'YAPAMADIM']);
     expect(res.body.wantedMore.empty).toBe(true);
 
     const raw = JSON.stringify(res.body);

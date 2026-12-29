@@ -220,7 +220,7 @@ describe('anonymizeUser → bağlı serbest-metin PII temizlenir (madde 93)', ()
       data: {
         meetingId, tenantId, userId: userA, role: 'MENTOR',
         overallRating: 5, progressRating: 4, continueIntent: 'EVET',
-        openNote: `serbest not ${SECRET}`, nextTopicNote: `sonraki ${SECRET}`,
+        openNote: `serbest not ${SECRET}`, nextTopicNote: `sonraki ${SECRET}`, nextStep: `adım ${SECRET}`,
       },
     });
     await testPrisma.feedback.create({
