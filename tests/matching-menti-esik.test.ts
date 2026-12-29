@@ -39,8 +39,6 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
     const menti = await createMenti(tenant.id, { discType: 'D', sectorTags: ['t1', 't2'] });
     const dusuk  = await createMentor(tenant.id, { discType: 'D', sectorTags: ['t1'] }); // totalScore 78
     const yuksek = await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] }); // totalScore 88
-    // PILOT-D: baraj yalnız en az MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD (5) mentör geçerse uygulanır —
-    // dışlama senaryosu için 4 ek "yüksek" aday (toplam 5 geçen).
     for (let i = 0; i < 4; i++) await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] });
     // KARAR-104 A: baraj ancak geçenlerden en az biri randevuya açıksa uygulanır — "yuksek"e müsaitlik.
     await testPrisma.availabilityBlock.create({
@@ -109,14 +107,25 @@ describe('PS-A4 · menti → mentör alt uyum eşiği (KARAR-6 ek(1))', () => {
     expect(ids).toContain(yuksek.id);
   });
 
-  it('PILOT-D: 5ten az mentör barajı geçerse baraj altındakiler de görünür, geçenlerin arkasında', async () => {
+  it('sınır yalnız yüzdedir: tek mentör geçse bile altındaki gizlenir; yanıt havuz sayısını taşır', async () => {
     await setThreshold(tenant, 80);
     const menti = await createMenti(tenant.id, { discType: 'D', sectorTags: ['t1', 't2'] });
     const dusuk  = await createMentor(tenant.id, { discType: 'D', sectorTags: ['t1'] }); // 78
     const yuksek = await createMentor(tenant.id, { discType: 'C', sectorTags: ['t1'] }); // 88
 
-    const ids = (await mentorMatchesOf(menti)).map((i) => i.mentorId);
-    expect(ids).toEqual([yuksek.id, dusuk.id]);
+    await testPrisma.availabilityBlock.create({
+      data: { tenantId: tenant.id, userId: yuksek.id, isActive: true, timezone: 'UTC', weekday: 'MON', startTime: '08:00', endTime: '12:00' },
+    });
+
+    const { accessToken } = await loginAs(http, menti.email, menti.rawPassword);
+    const res = await http
+      .get(`/api/mentis/${menti.id}/mentor-matches`)
+      .set(tenantHeaders(tenant.id, accessToken))
+      .expect(200);
+    const body = res.body as { items: MentorMatchItem[] };
+    expect(body.items.map((i) => i.mentorId)).toEqual([yuksek.id]);
+    expect(body.items.map((i) => i.mentorId)).not.toContain(dusuk.id);
+    expect(res.body).toMatchObject({ total: 1, poolTotal: 2, minScore: 80, thresholdOutcome: 'APPLIED' });
   });
 
   it('negatif: başka kurumun mentörü hiçbir durumda (fallback dahil) listede yok', async () => {

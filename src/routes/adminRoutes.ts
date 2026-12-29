@@ -5,6 +5,7 @@ import {
   getKpiDashboard,
   exportKpiReport,
   adminListUsers,
+  getPoolCounts,
   adminListMatches,
   adminListCertResults,
   triggerRematch,
@@ -62,6 +63,7 @@ router.get('/evaluation-summary', getEvaluationSummary as unknown as RequestHand
 router.get('/setup-checklist', getSetupChecklist as unknown as RequestHandler);
 
 // ─── Kullanıcı Yönetimi ───────────────────────────────────────────────────────
+router.get('/pool-counts', getPoolCounts as unknown as RequestHandler);
 router.get('/users', adminListUsers as unknown as RequestHandler);
 
 // ─── Eşleşme + Sertifika panelleri (A1, A4) ───────────────────────────────────

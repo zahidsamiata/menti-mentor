@@ -45,6 +45,7 @@ function statsWith(completion: KpiCompletion): KpiStats {
     feedback: { totalFeedbackLogs: 0, npsByPhase: [], successRate: null, successRateDetail: buildCheckInSuccessRate(0, 0) },
     activeJobListings: 0,
     completion,
+    continuity: { continuedPairs: 0, eligiblePairs: 0, percent: null, minDaysSinceFirstMeeting: 37 },
   };
 }
 
