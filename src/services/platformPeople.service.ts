@@ -8,6 +8,7 @@
  */
 import type { MeetingStatus, UserRole } from '@prisma/client';
 import { prisma } from '../db.js';
+import { ANON_EMAIL_PREFIX, ANON_EMAIL_SUFFIX } from './gdprService.js';
 import { displayCertificationStatus } from './certAttemptWindow.js';
 import { ACTIVE_KVKK_CONSENT_SELECT, hasActiveKvkkConsent } from './consentIndicator.js';
 import { maskEmail } from './mask.js';
@@ -15,6 +16,8 @@ import { isConfirmationPending, isConfirmedHeld } from './meetingConfirmation.js
 import { MENTOR_REMINDER_CONFIG, daysWaiting, findRepliedConversationIds } from './mentorResponseReminder.js';
 
 export const PEOPLE_PAGE_SIZE = 50;
+/** Kapanmış (anonimleştirilmiş) hesap artık bir kişi değildir: listelenmez, açılmaz, etkinleştirilmez. */
+export const NOT_CLOSED_ACCOUNT = { NOT: { email: { startsWith: ANON_EMAIL_PREFIX, endsWith: ANON_EMAIL_SUFFIX } } };
 /** Arama bellekte yapılır (Türkçe İ/ı ayrımı veritabanı ILIKE'ında güvenilir değil); tarama sınırsız olmasın. */
 const MAX_SCANNED_PEOPLE = 5000;
 
@@ -44,6 +47,8 @@ export interface PersonFacts {
   unconfirmedMeetingAt: Date | null;
   /** Yanıt bekleyen en eski talep: menti için gönderdiği, mentör için aldığı. */
   oldestWaitingAt: Date | null;
+  /** Bekleyenlerden biri görüşme talebi mi? */
+  hasPendingMeeting: boolean;
   /** Mentörün yanıtladığı yazışmanın son mesajı. */
   repliedConversationAt: Date | null;
 }
@@ -66,6 +71,8 @@ export function computePersonStep(f: PersonFacts): { step: PersonStep; since: Da
       ? { step: 'WAITING_REQUEST', since: null }
       : { step: 'NO_AVAILABILITY', since: f.createdAt };
   }
+  // Görüşme talebi, yanıtlanmış yazışmadan önce gelir: menti adımını atmış, sıra mentördedir.
+  if (f.hasPendingMeeting && f.oldestWaitingAt) return { step: 'WAITING_REPLY', since: f.oldestWaitingAt };
   if (f.repliedConversationAt) return { step: 'NO_MEETING_YET', since: f.repliedConversationAt };
   if (f.oldestWaitingAt) return { step: 'WAITING_REPLY', since: f.oldestWaitingAt };
   return { step: 'NO_REQUEST', since: f.createdAt };
@@ -105,7 +112,7 @@ const PERSON_SELECT = {
 };
 
 function fetchPeople(ids: string[]) {
-  return prisma.user.findMany({ where: { id: { in: ids } }, select: PERSON_SELECT });
+  return prisma.user.findMany({ where: { id: { in: ids }, ...NOT_CLOSED_ACCOUNT }, select: PERSON_SELECT });
 }
 type PersonRecord = Awaited<ReturnType<typeof fetchPeople>>[number];
 
@@ -205,6 +212,7 @@ async function buildSnapshots(people: PersonRecord[], now: Date) {
       plannedMeetingAt: planned[0]?.startsAt ?? null,
       unconfirmedMeetingAt: unconfirmed[0]?.startsAt ?? null,
       oldestWaitingAt: waiting[0]?.createdAt ?? null,
+      hasPendingMeeting: waiting.some((w) => w.kind === 'MEETING'),
       repliedConversationAt: repliedAt,
     });
     const waitingDays = since ? daysWaiting(since, now) : null;
@@ -253,6 +261,7 @@ export async function searchPeople(search: PeopleSearch, now: Date = new Date())
   };
   const candidates = await prisma.user.findMany({
     where: {
+      ...NOT_CLOSED_ACCOUNT,
       ...(search.tenantId || search.role ? { memberships: { some: membership } } : {}),
       ...(search.status === 'SUSPENDED' ? { isActive: false, approvalStatus: { not: 'REJECTED' } } : {}),
       ...(search.status === 'WAITING_APPROVAL' ? { isActive: true, approvalStatus: 'PENDING' } : {}),
@@ -284,14 +293,14 @@ async function loadSnapshot(userId: string, now: Date): Promise<PersonSnapshot |
   return snapshot ?? null;
 }
 
-/** Hatırlatma kime gider: yanıt bekleyen mentinin mentörüne, başka adımda takılanın kendisine. */
+/** Hatırlatma kime gider: yanıt bekleyen taleplerde yanıtı borçlu mentöre, başka adımda takılanın kendisine. */
 export type ReminderTarget =
   | { kind: 'MENTOR'; request: WaitingRequest }
   | { kind: 'SELF'; tenantId: string; tenantName: string };
 
 function reminderTargetOf(s: PersonSnapshot): ReminderTarget | null {
   if (!STUCK_STEPS.has(s.step) || s.step === 'WAITING_APPROVAL') return null; // onay kurum yöneticisinin işi
-  if (s.step === 'WAITING_REPLY') return s.waiting[0] ? { kind: 'MENTOR', request: s.waiting[0] } : null;
+  if (s.step === 'WAITING_REPLY' || s.step === 'REPLY_OWED') return s.waiting[0] ? { kind: 'MENTOR', request: s.waiting[0] } : null;
   const home = s.person.memberships.find((m) => m.role === s.role);
   return home ? { kind: 'SELF', tenantId: home.tenantId, tenantName: home.tenant.displayName ?? home.tenant.name } : null;
 }
@@ -352,7 +361,7 @@ export async function getPersonDetail(userId: string, now: Date = new Date()) {
     })),
     reportsAgainst,
     reminder: target && {
-      to: target.kind,
+      to: target.kind === 'MENTOR' && target.request.mentorUserId !== s.person.id ? 'MENTOR' as const : 'SELF' as const,
       name: target.kind === 'MENTOR' ? target.request.mentorName : s.person.fullName,
     },
   };

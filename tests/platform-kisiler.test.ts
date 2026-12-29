@@ -9,6 +9,8 @@ import type { Tenant, User } from '@prisma/client';
 import { agent, tenantHeaders, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
 import { createTenant, createAdminUser, createMentor, createMenti } from './helpers/factories.js';
+import { prisma } from '../src/db.js';
+import { anonymizeUser } from '../src/services/gdprService.js';
 import { signToken, PLATFORM_AUDIENCE } from '../src/middleware/jwtAuth.js';
 
 const mail = vi.hoisted(() => ({
@@ -207,6 +209,21 @@ describe('platform kişiler', () => {
     });
   });
 
+  it('kapanmış hesap listede çıkmaz, açılmaz ve etkinleştirilemez', async () => {
+    await anonymizeUser(menti.id, tenant.id);
+    expect((await post('/people/search').expect(200)).body.items.map((i: { id: string }) => i.id)).not.toContain(menti.id);
+    await get(`/people/${menti.id}`).expect(404);
+    await post(`/people/${menti.id}/reactivate`).expect(404);
+  });
+
+  it('iz kaydı yazılamazsa e-posta açılmaz', async () => {
+    const create = vi.spyOn(prisma.systemLog, 'create').mockRejectedValue(new Error('kayıt yazılamadı'));
+    const res = await post(`/people/${menti.id}/reveal-email`);
+    create.mockRestore();
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(res.body)).not.toContain(menti.email);
+  });
+
   describe('hatırlatma', () => {
     it('yanıt bekleyen mentide e-posta MENTÖRE gider; aynı gün ikincisi 429', async () => {
       const conversation = await openConversation();
@@ -215,6 +232,8 @@ describe('platform kişiler', () => {
         toEmail: mentor.email, reminderNo: 1, conversationId: conversation.id,
       }));
       expect(mail.nudge).not.toHaveBeenCalled();
+      // Günlük otomatik hatırlatma aynı aşamayı yeniden göndermesin.
+      expect((await testPrisma.conversation.findUniqueOrThrow({ where: { id: conversation.id } })).mentorReminder1SentAt).not.toBeNull();
       await post(`/people/${menti.id}/remind`).expect(429);
       expect(mail.mentorReply).toHaveBeenCalledTimes(1);
     });
@@ -226,6 +245,14 @@ describe('platform kişiler', () => {
       });
       await post(`/people/${menti.id}/remind`).expect(200);
       expect(mail.pendingMeeting).toHaveBeenCalledWith(expect.objectContaining({ toEmail: mentor.email, reminderNo: 2 }));
+    });
+
+    it('yanıt borcu olan mentörün kendisine de yanıt hatırlatması gider, genel davet değil', async () => {
+      await openConversation();
+      await post(`/people/${mentor.id}/remind`).expect(200);
+      expect(mail.mentorReply).toHaveBeenCalledTimes(1);
+      expect(mail.nudge).not.toHaveBeenCalled();
+      expect((await get(`/people/${mentor.id}`)).body.reminder).toEqual({ to: 'SELF', name: mentor.fullName });
     });
 
     it('talep göndermeyen mentinin kendisine gider', async () => {

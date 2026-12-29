@@ -14,9 +14,11 @@ import { checkSuspensionAllowed, setUserActive } from '../services/memberSuspens
 import { MENTOR_REMINDER_CONFIG, daysWaiting } from '../services/mentorResponseReminder.js';
 import { recordNudge, sendNudge, wasRecentlyNudged } from '../services/nudgeService.js';
 import { getRecentActivity } from '../services/platformActivity.service.js';
-import { PLATFORM_ACTOR, auditPlatformAction } from '../services/platformAudit.js';
+import { PLATFORM_ACTOR, auditPlatformAction, recordPlatformReveal } from '../services/platformAudit.js';
 import { getTenantComparison } from '../services/platformComparison.service.js';
-import { findReminderTarget, getPersonDetail, searchPeople, type ReminderTarget } from '../services/platformPeople.service.js';
+import {
+  NOT_CLOSED_ACCOUNT, findReminderTarget, getPersonDetail, searchPeople, type ReminderTarget,
+} from '../services/platformPeople.service.js';
 
 const PERSON_NOT_FOUND = { error: 'NOT_FOUND', message: 'Kişi bulunamadı.' } as const;
 
@@ -50,13 +52,12 @@ export async function getPlatformPerson(req: Request, res: Response) {
 
 // POST /api/platform/people/:userId/reveal-email
 export async function revealPersonEmail(req: Request, res: Response) {
-  // eslint-disable-next-line no-restricted-syntax -- platform yöneticisi kurumlar üstüdür; yetki requirePlatformAdmin
-  const user = await prisma.user.findUnique({
-    where: { id: req.params['userId'] as string },
+  const user = await prisma.user.findFirst({
+    where: { id: req.params['userId'] as string, ...NOT_CLOSED_ACCOUNT },
     select: { id: true, email: true },
   });
   if (!user) return res.status(404).json(PERSON_NOT_FOUND);
-  await auditPlatformAction('REVEAL_PERSON_EMAIL', req, { targetType: 'USER', targetId: user.id });
+  await recordPlatformReveal('REVEAL_PERSON_EMAIL', req, 'USER', user.id);
   res.setHeader('Cache-Control', 'no-store');
   return res.json({ email: user.email });
 }
@@ -69,15 +70,14 @@ export async function revealReportParties(req: Request, res: Response) {
     select: { id: true, reporter: party, target: party },
   });
   if (!report) return res.status(404).json({ error: 'NOT_FOUND', message: 'Şikayet bulunamadı.' });
-  await auditPlatformAction('REVEAL_REPORT_PARTIES', req, { targetType: 'USER_REPORT', targetId: report.id });
+  await recordPlatformReveal('REVEAL_REPORT_PARTIES', req, 'USER_REPORT', report.id);
   res.setHeader('Cache-Control', 'no-store');
   return res.json({ reporter: report.reporter, target: report.target });
 }
 
 async function setPersonActive(req: Request, res: Response, active: boolean) {
-  // eslint-disable-next-line no-restricted-syntax -- platform yöneticisi kurumlar üstüdür; yetki requirePlatformAdmin
-  const user = await prisma.user.findUnique({
-    where: { id: req.params['userId'] as string },
+  const user = await prisma.user.findFirst({
+    where: { id: req.params['userId'] as string, ...NOT_CLOSED_ACCOUNT },
     select: {
       id: true, tenantId: true, isActive: true, approvalStatus: true,
       memberships: { where: { role: 'ADMIN', isActive: true }, select: { tenantId: true } },
@@ -124,6 +124,14 @@ async function remindMentor(request: Extract<ReminderTarget, { kind: 'MENTOR' }>
   const delivered = request.startsAt
     ? await sendPendingMeetingReminderEmail({ ...recipient, scheduledAt: request.startsAt })
     : await sendMentorResponseReminderEmail({ ...recipient, conversationId: request.id });
+  // Günlük otomatik hatırlatma aynı e-postayı bir daha göndermesin.
+  if (delivered && !request.startsAt) {
+    await prisma.conversation.update({
+      where: { id: request.id },
+      data: reminderNo === 1 ? { mentorReminder1SentAt: new Date() } : { mentorReminder2SentAt: new Date() },
+      select: { id: true },
+    });
+  }
   await recordNudge({
     tenantId: request.tenantId, targetUserId: request.mentorUserId, byUserId: PLATFORM_ACTOR, kind: 'MENTOR_REPLY', delivered,
   });

@@ -12,7 +12,7 @@ const LATER = new Date('2026-12-05T00:00:00Z');
 const facts = (overrides: Partial<PersonFacts> = {}): PersonFacts => ({
   isActive: true, approvalStatus: 'APPROVED', role: 'MENTI', createdAt: JOINED, personalityDone: true,
   hasAvailability: false, meetingsHeld: 0, plannedMeetingAt: null, unconfirmedMeetingAt: null,
-  oldestWaitingAt: null, repliedConversationAt: null, ...overrides,
+  oldestWaitingAt: null, hasPendingMeeting: false, repliedConversationAt: null, ...overrides,
 });
 
 describe('computePersonStep', () => {
@@ -26,6 +26,7 @@ describe('computePersonStep', () => {
     ['menti talep göndermedi', {}, 'NO_REQUEST'],
     ['menti yanıt bekliyor', { oldestWaitingAt: LATER }, 'WAITING_REPLY'],
     ['bir mentör yanıtladıysa beklemede sayılmaz', { oldestWaitingAt: LATER, repliedConversationAt: LATER }, 'NO_MEETING_YET'],
+    ['yanıt aldı ama görüşme talebi bekliyor', { oldestWaitingAt: LATER, hasPendingMeeting: true, repliedConversationAt: LATER }, 'WAITING_REPLY'],
     ['görüşmesi planlı', { plannedMeetingAt: LATER, meetingsHeld: 1 }, 'MEETING_PLANNED'],
     ['görüşme teyitsiz', { unconfirmedMeetingAt: LATER }, 'MEETING_UNCONFIRMED'],
     ['görüştü', { meetingsHeld: 1, unconfirmedMeetingAt: LATER }, 'MET'],

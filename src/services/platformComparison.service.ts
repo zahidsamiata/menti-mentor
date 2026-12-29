@@ -46,9 +46,14 @@ export async function getTenantComparison(now: Date = new Date()) {
   const tenantIds = tenants.map((t) => t.id);
   const inTenants = { tenantId: { in: tenantIds } };
 
-  const [activities, mentiMemberships, openConversations, conversationMentis, meetingMentis, metMentis, pendingMeetings, checkIns] =
+  const [activities, mentorMemberships, mentiMemberships, openConversations, conversationMentis, meetingMentis, metMentis, pendingMeetings, checkIns] =
     await Promise.all([
       getTenantActivities(tenantIds),
+      prisma.tenantMembership.groupBy({
+        by: ['tenantId'],
+        where: { ...inTenants, role: 'MENTOR', isActive: true, user: { isActive: true, approvalStatus: { not: 'REJECTED' } } },
+        _count: { _all: true },
+      }),
       prisma.tenantMembership.findMany({
         where: { ...inTenants, role: 'MENTI', isActive: true, user: { isActive: true, approvalStatus: { not: 'REJECTED' } } },
         select: {
@@ -78,6 +83,7 @@ export async function getTenantComparison(now: Date = new Date()) {
   const requested = new Set([...conversationMentis, ...meetingMentis].map((r) => pairKey(r.tenantId, r.mentiUserId)));
   const met = new Set(metMentis.map((r) => pairKey(r.tenantId, r.mentiUserId)));
   const evaluated = new Set(checkIns.filter((c) => c.role === 'MENTI').map((c) => pairKey(c.tenantId, c.userId)));
+  const mentorsBy = new Map(mentorMemberships.map((m) => [m.tenantId, m._count._all]));
   const pendingBy = new Map(pendingMeetings.map((p) => [p.tenantId, p._count._all]));
 
   const funnel: MentiFunnel = { registered: 0, personalityDone: 0, requested: 0, met: 0, evaluated: 0 };
@@ -101,7 +107,7 @@ export async function getTenantComparison(now: Date = new Date()) {
       tenantId: t.id,
       name: t.displayName ?? t.name,
       createdAt: t.createdAt,
-      mentors: activity?.mentors ?? 0,
+      mentors: mentorsBy.get(t.id) ?? 0,
       mentis: mentisBy.get(t.id)?.total ?? 0,
       mentisMet: mentisBy.get(t.id)?.met ?? 0,
       meetingsHeld: activity?.meetingsHeld ?? 0,
