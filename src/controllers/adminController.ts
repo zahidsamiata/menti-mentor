@@ -79,6 +79,7 @@ export async function getKpiDashboard(req: RequestWithTenant, res: Response) {
       activeJobListings: stats.activeJobListings,
       // AJ-78: kayıt/kişilik testi tamamlama oranları (pay VE payda k-anonim) + tamamlanan görüşme.
       completion: stats.completion,
+      continuity: stats.continuity,
       mentiNeeds,
     },
   });
