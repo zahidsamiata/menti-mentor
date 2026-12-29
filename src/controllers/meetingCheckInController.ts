@@ -8,18 +8,23 @@ import { logger } from '../services/logger.js';
 import { applyPreparednessLock } from '../services/orientationLock.js';
 import { persistMentorQualityMultiplier } from '../services/scoring.js';
 import { validateRequest, sendValidationError } from '../middleware/validate.js';
-import { concernTagSchema, continuationViewSchema, continueIntentSchema, wantedMoreSchema } from '../services/statusFieldSchemas.js';
+import { concernTagSchema, continuationViewSchema, continueIntentSchema, stepResultSchema, wantedMoreSchema } from '../services/statusFieldSchemas.js';
 
 // ─── Katman 1: Zorunlu kısa değerlendirme ────────────────────────────────────
 
 const CheckInSchema = z.object({
   // Zorunlu
   overallRating:  z.number().int().min(1).max(5),
-  progressRating: z.number().int().min(1).max(5),
+  /** Artık sorulmuyor; açık kalmış eski ekranların gönderimi reddedilmesin diye kabul edilir. */
+  progressRating: z.number().int().min(1).max(5).optional(),
   continueIntent: continueIntentSchema,
 
   // Sadece mentor
   menteePreparedness: z.number().int().min(1).max(5).optional(),
+
+  // Sadece menti (mentörden gelirse yok sayılır)
+  nextStep:   z.string().trim().max(200).transform((v) => v || null).nullable().optional(),
+  stepResult: stepResultSchema.optional(),
 
   // Katman 2: opsiyonel derinleştirme
   wantedMore:       wantedMoreSchema.optional(),
@@ -64,6 +69,9 @@ export async function submitCheckIn(req: RequestWithTenant, res: Response) {
 
   const role = isMentor ? 'MENTOR' : 'MENTI';
 
+  const { nextStep, stepResult, ...common } = parsed.data;
+  const answers = isMentor ? common : { ...common, nextStep, stepResult };
+
   const checkIn = await prisma.meetingCheckIn.upsert({
     where: { meetingId_userId: { meetingId, userId } },
     create: {
@@ -71,9 +79,9 @@ export async function submitCheckIn(req: RequestWithTenant, res: Response) {
       tenantId: req.tenant.tenantId,
       userId,
       role,
-      ...parsed.data,
+      ...answers,
     },
-    update: parsed.data,
+    update: answers,
   });
 
   // Ödül/ceza sinyali: overallRating düşükse ceza, yüksekse ödül
@@ -148,18 +156,19 @@ export async function getCheckIns(req: RequestWithTenant, res: Response) {
 
   // KARAR-67 A: kurum yöneticisi puanları ve durum etiketlerini görür, SERBEST METNİ görmez
   // (openNote, nextTopicNote). Not yalnız yazanında kalır; yönetici kendi yazdığı kaydı tam görür.
+  // Mentinin adımı ve sonucu da yalnız mentide kalır; yönetici bunu yalnız toplu özetten izler.
   const items = isAdmin
-    ? checkIns.map((c) => (c.userId === userId ? c : stripFreeText(c)))
+    ? checkIns.map((c) => (c.userId === userId ? c : stripPrivateAnswers(c)))
     : checkIns;
 
   return res.json({ items, total: items.length });
 }
 
-/** KARAR-67 A: serbest metin alanlarını kayıttan çıkarır (yönetici görünümü). Saf. */
-export function stripFreeText<T extends { openNote: string | null; nextTopicNote: string | null }>(
-  record: T,
-): Omit<T, 'openNote' | 'nextTopicNote'> {
-  const { openNote: _openNote, nextTopicNote: _nextTopicNote, ...rest } = record;
+/** Yalnız yazanın görebileceği alanları kayıttan çıkarır (yönetici görünümü). Saf. */
+export function stripPrivateAnswers<T extends {
+  openNote: string | null; nextTopicNote: string | null; nextStep: string | null; stepResult: string | null;
+}>(record: T): Omit<T, 'openNote' | 'nextTopicNote' | 'nextStep' | 'stepResult'> {
+  const { openNote: _openNote, nextTopicNote: _nextTopicNote, nextStep: _nextStep, stepResult: _stepResult, ...rest } = record;
   return rest;
 }
 

@@ -205,6 +205,12 @@ enum CheckInContinueIntent {
   HAYIR
 }
 
+enum CheckInStepResult {
+  YAPTIM
+  BASLADIM
+  YAPAMADIM
+}
+
 enum CheckInWantedMore {
   YONLENDIRME
   KAYNAK
@@ -740,11 +746,15 @@ model MeetingCheckIn {
 
   // Katman 1 — Zorunlu (3-4 soru)
   overallRating  Int // 1-5 yıldız: "Bu görüşme ne kadar değerliydi?"
-  progressRating Int // 1-5: "Hedefe ne kadar yaklaştın?"
+  progressRating Int? // 1-5: "Hedefe ne kadar yaklaştın?" — artık sorulmuyor, eski kayıtlar için
   continueIntent CheckInContinueIntent
 
   // Sadece mentör doldurur
   menteePreparedness Int? // 1-5: "Menti hazırlıklı geldi mi?"
+
+  // Yalnız menti doldurur ve yalnız kendisi görür (mentöre ve yöneticiye kişi bazında dönmez)
+  nextStep   String?            @db.VarChar(200) // "Bu görüşmeden hangi adımla çıktın?"; null = net adım yok
+  stepResult CheckInStepResult? // önceki görüşmede yazdığı adımın sonucu
 
   // Katman 2 — Opsiyonel derin (isteğe bağlı)
   wantedMore       CheckInWantedMore?
