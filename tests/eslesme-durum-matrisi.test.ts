@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { UserRole } from '@prisma/client';
-import { rankMentisForMentor, rankMentorsForMenti, MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD } from '../src/services/matching.js';
+import { rankMentisForMentor, rankMentorsForMenti } from '../src/services/matching.js';
 import { cleanDb, disconnectDb, testPrisma } from './helpers/db.js';
 import { createTenant, createUser } from './helpers/factories.js';
 
@@ -126,8 +126,11 @@ describe('Baraj: 0-7 geçen mentör × randevuya açık mı', () => {
     }
 
     const page = await rankMentorsForMenti({ mentiId: menti.id, mentiTenantId: tenant.id });
-    const hidesFailing = passing >= MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD && bookable;
+    const hidesFailing = passing > 0 && bookable;
     expect(page.total).toBe(hidesFailing ? passing : passing + FAILING);
+    expect(page.poolTotal).toBe(passing + FAILING);
+    expect(page.minScore).toBe(50);
+    expect(page.thresholdOutcome).toBe(passing === 0 ? 'NONE_PASS' : bookable ? 'APPLIED' : 'NONE_BOOKABLE');
     expect(page.items.map((m) => m.totalScore)).toEqual(
       [...Array(passing).fill(80), ...Array(hidesFailing ? 0 : FAILING).fill(20)],
     );

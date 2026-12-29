@@ -156,11 +156,6 @@ function byScoreDescThenId<T extends { totalScore: number }>(idOf: (item: T) => 
 export const MATCH_CANDIDATE_PAGE_SIZE = 500;
 export const MAX_MATCH_CANDIDATES = 5000;
 
-// PILOT-D: menti yönünde kurum barajı (minMatchScoreThreshold, varsayılan 50) ancak en az bu
-// kadar mentör barajı geçiyorsa uygulanır. Küçük pilotta (3-4 mentör) baraj menti'ye 1-2 mentör
-// bırakıyordu; az mentör geçerse baraj altındakiler de skor sırasıyla (geçenlerin ARKASINDA) gösterilir.
-export const MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD = 5;
-
 async function collectCandidatePages<T extends { id: string }>(
   fetchPage: (afterId: string | undefined) => Promise<T[]>,
 ): Promise<T[]> {
@@ -175,6 +170,12 @@ async function collectCandidatePages<T extends { id: string }>(
   return all.slice(0, MAX_MATCH_CANDIDATES);
 }
 
+/**
+ * Mentörün aday sayfası. `total` = süzgeç ve sınırdan sonra listelenen TÜM mentiler (sayfadan bağımsız);
+ * `poolTotal` = süzgeç ve sınırdan önce mentörün havuzundaki onaylı mentiler (engelliler hariç).
+ */
+export type RankedMentiPage = { items: RankedMenti[]; fallbackLevel: 0 | 3; total: number; poolTotal: number };
+
 export async function rankMentisForMentor(args: {
   mentorId: string;
   mentorTenantId: string;
@@ -182,7 +183,8 @@ export async function rankMentisForMentor(args: {
   /** Çağıran tarafından açıkça verilmezse tenant'ın minMatchScoreThreshold değeri taban olur. */
   minMatchScore?: number;
   excludeDiscTypes?: Array<'D' | 'I' | 'S' | 'C'>;
-}): Promise<{ items: RankedMenti[]; fallbackLevel: 0 | 3 }> {
+  offset?: number;
+}): Promise<RankedMentiPage> {
   // Mentor profili, tenant yapılandırması ve mentor'un kişisel filtresi paralel çek
   const [mentor, tenantConfig, mentorFilter] = await Promise.all([
     // Mentor sorgusu: User.role (global) yerine TenantMembership.role (tenant-başına) kontrol eder.
@@ -214,7 +216,7 @@ export async function rankMentisForMentor(args: {
       select: { minCompatibilityScore: true, blockedDiscTypes: true, filterEnabled: true },
     }),
   ]);
-  if (!mentor) return { items: [], fallbackLevel: 0 };
+  if (!mentor) return { items: [], fallbackLevel: 0, total: 0, poolTotal: 0 };
 
   // Tenant'a kayıtlı skor ağırlığını sıralama başında BİR KEZ oku (N+1 yasak — döngü içinde çekilmez).
   // Okuma/hesap hata verirse eski varsayılan 0.6/0.4'e düş → sıralama asla patlamaz.
@@ -311,6 +313,8 @@ export async function rankMentisForMentor(args: {
       : items;
 
   const limit = args.limit ?? 50;
+  const offset = args.offset ?? 0;
+  const poolTotal = candidates.filter((c) => !blockedMentiIds.has(c.id)).length;
 
   // Gevşetme kademeleri: 0 tüm filtreler · 3 kurum barajı atlanır.
   // Kademe 1 (zaman/görüşme sıklığı filtresi gevşedi) PN-15 ile kaldırıldı: sıklık tercihi artık
@@ -321,18 +325,23 @@ export async function rankMentisForMentor(args: {
   // satırlar 1/2/3 anlamını korusun.
   const scored = scoreAndFilter(candidates, mentor, opts);
   const filtered0 = strictFilter(scored);
-  if (filtered0.length > 0) return { items: filtered0.slice(0, limit), fallbackLevel: 0 };
+  if (filtered0.length > 0) {
+    return { items: filtered0.slice(offset, offset + limit), fallbackLevel: 0, total: filtered0.length, poolTotal };
+  }
 
   // Level 3 acil çıkış kapısıdır: yalnızca kullanıcı/mentor kaynaklı eşik (explicitMinScore)
   // uygulanır. Tenant konfigürasyon barajı (tenantConfig.minMatchScoreThreshold) atlanır —
   // aksi hâlde yüksek eşikli tenant'larda ilk eşleşme hiç oluşmaz (aktivasyon deadlock).
+  const relaxed = looseFilter(scored);
   return {
-    items: looseFilter(scored).slice(0, limit).map((m) => ({
+    items: relaxed.slice(offset, offset + limit).map((m) => ({
       ...m,
       fallbackLevel: 3 as const,
       warnings: ['Uyum puanı kurumunun alt sınırının altında. Başlamadan önce beklentileri konuşmanız iyi olur.'],
     })),
     fallbackLevel: 3,
+    total: relaxed.length,
+    poolTotal,
   };
 }
 
@@ -483,6 +492,12 @@ export type MentorAbout = {
   websiteUrl: string | null;
 };
 
+/**
+ * ALL_PASS: herkes sınırı geçti · APPLIED: altındakiler gizlendi · NONE_PASS: geçen yok, hepsi gösterildi ·
+ * NONE_BOOKABLE: geçenlerin hiçbiri randevuya açık değil, hepsi gösterildi (KARAR-104 A).
+ */
+export type ThresholdOutcome = 'ALL_PASS' | 'APPLIED' | 'NONE_PASS' | 'NONE_BOOKABLE';
+
 // AJ-90: menti mentör havuzu sayfalaması. `total` = eşik sonrası TÜM uygun mentör sayısı
 // (sayfadan bağımsız); `offset` bu listede kaçıncı mentörden başlanacağı. Sıra
 // byScoreDescThenId ile kararlı (eşit skorda id artan) → ardışık sayfalar arasında tekrar/eksik
@@ -490,6 +505,11 @@ export type MentorAbout = {
 export type RankedMentorPage = {
   items: RankedMentor[];
   total: number;
+  /** Uyum sınırı ve sektör süzgecinden ÖNCE mentinin havuzundaki onaylı mentörler (engelliler hariç). */
+  poolTotal: number;
+  /** Kurumun uyum sınırı (yüzde) ve bu listeye nasıl uygulandığı — ekran sayı farkını bununla açıklar. */
+  minScore: number | null;
+  thresholdOutcome: ThresholdOutcome;
   limit: number;
   offset: number;
   // SEKTÖR filtresi (KARAR-103: yalnız sektör filtresi kapsamda). Uygulanan filtre (normalize
@@ -586,7 +606,7 @@ export async function rankMentorsForMenti(args: {
     },
     select: { id: true, tenantId: true, sectorTags: true, discType: true, discVector: true, bigFiveProfile: true },
   });
-  if (!menti) return { items: [], total: 0, limit, offset, sector, noMentorsInSector: false, availableSectors: [] };
+  if (!menti) return { items: [], total: 0, poolTotal: 0, minScore: null, thresholdOutcome: 'ALL_PASS', limit, offset, sector, noMentorsInSector: false, availableSectors: [] };
 
   // Eligible tenant listesi: kendi tenant'ı + her iki taraf da shared-pool ise diğerleri
   // (rankMentisForMentor ile AYNI cross-tenant güvenlik deseni).
@@ -685,16 +705,16 @@ export async function rankMentorsForMenti(args: {
   // Deadlock önleme: rankMentisForMentor'daki level-3 kaçışıyla SİMETRİK (bkz. :278-280) —
   // küçük/yeni kurumda eşiği geçen HİÇ mentör yoksa eşik atlanır; menti "hiç mentör yok"
   // durumuna (PS-10 boş-liste mesajı) yalnız GERÇEKTEN mentör yokken düşer, baraj yüzünden değil.
-  // PILOT-D: kaçış "hiç geçen yok" yerine "MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD'dan az geçen var"
-  // durumunda tetiklenir. `scored` skora göre sıralı olduğundan geçenler zaten önde kalır.
+  // Sınır yalnız uyum yüzdesidir; kaç mentörün geçtiğine bağlı bir alt sayı YOK (PO 2026-12-29).
   // KARAR-104 A: barajı geçen mentörlerin HİÇBİRİ randevuya açık değilse (görünürlük kapalı ya da
   // aktif müsaitlik bloğu yok) baraj altındakiler de gösterilir — menti "kimse yok" sanıp bırakmasın.
-  // Soluk kartlar yine soluk kalır; geçenler skor sırasıyla önde durur.
-  const thresholdApplies =
-    aboveThreshold.length >= MIN_VISIBLE_MENTORS_BEFORE_THRESHOLD &&
-    aboveThreshold.length < scored.length &&
-    (await anyBookableMentor(aboveThreshold.map((s) => s.mentor), eligibleTenantIds));
-  const withinThreshold = thresholdApplies ? aboveThreshold : scored;
+  // Soluk kartlar yine soluk kalır; `scored` skora göre sıralı olduğundan geçenler önde durur.
+  const thresholdOutcome: ThresholdOutcome =
+    aboveThreshold.length === scored.length ? 'ALL_PASS'
+    : aboveThreshold.length === 0 ? 'NONE_PASS'
+    : (await anyBookableMentor(aboveThreshold.map((s) => s.mentor), eligibleTenantIds)) ? 'APPLIED'
+    : 'NONE_BOOKABLE';
+  const withinThreshold = thresholdOutcome === 'APPLIED' ? aboveThreshold : scored;
 
   // SEKTÖR filtresi eşik/kaçış hesabından SONRA uygulanır: filtreli liste, filtresiz listenin
   // birebir alt kümesidir (aynı skor, aynı sıra, aynı baraj). Önce uygulansaydı deadlock kaçışı
@@ -777,10 +797,31 @@ export async function rankMentorsForMenti(args: {
   return {
     items,
     total: visible.length,
+    poolTotal: scored.length,
+    minScore: threshold ?? null,
+    thresholdOutcome,
     limit,
     offset,
     sector,
     noMentorsInSector: sector !== null && visible.length === 0,
     availableSectors: summarizeAvailableSectors(withinThreshold.map((s) => s.mentor.sectorTags)),
   };
+}
+
+/**
+ * Kurum yöneticisinin gördüğü havuz sayıları: eşleşme listelerine girebilen kendi üyeleri. Koşullar
+ * yukarıdaki aday sorgularıyla AYNI (aktif, onaylı, bu kurumda o rolde aktif üyelik) — onay bekleyen,
+ * askıdaki ve ana kurumu başka olan üye mentinin/mentörün listesinde de olmadığı için sayılmaz.
+ */
+export async function countOwnPool(tenantId: string): Promise<{ mentors: number; mentis: number }> {
+  const countRole = (role: 'MENTOR' | 'MENTI') => prisma.user.count({
+    where: {
+      tenantId,
+      isActive: true,
+      approvalStatus: 'APPROVED',
+      memberships: { some: { tenantId, role, isActive: true } },
+    },
+  });
+  const [mentors, mentis] = await Promise.all([countRole('MENTOR'), countRole('MENTI')]);
+  return { mentors, mentis };
 }
