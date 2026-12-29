@@ -26,6 +26,10 @@ export const SECTOR_CATALOG: readonly CatalogSector[] = [
   { label: 'Tasarım & UX',     industryCode: 'TEK.URN' },
   { label: 'İnsan Kaynakları', industryCode: 'INS.IK' },
   { label: 'Akademi',          industryCode: 'EGT.AKD' },
+  { label: 'Sivil Toplum',     industryCode: 'STK' },
+  { label: 'Kamu',             industryCode: 'STK' },
+  { label: 'Medya & İletişim', industryCode: 'YRT' },
+  { label: 'Kültür & Sanat',   industryCode: 'YRT' },
   { label: 'Diğer',            industryCode: null },
 ];
 
