@@ -1619,3 +1619,14 @@ model PlatformFeedback {
   @@index([createdAt])
   @@index([userId, createdAt])
 }
+
+// ─── Bütün kurumlara açılan sektörler (PO 2026-12-29) ────────────────────────
+// Bir kurumun kendi listesine eklediği alanı platform yöneticisi bütün kurumların listesine açar.
+// Kurumun kaydından (PendingTag) bağımsızdır: ekleyen kurum ya da üye silinse de alan açık kalır.
+// Kişisel veri içermez; TENANT_SCOPED DEĞİL (src/db.ts) — her kurum okur, yalnız platform yöneticisi yazar.
+model SharedSector {
+  id        String   @id @default(cuid())
+  key       String   @unique // sectorTagKey(value) — yazım farkı ikinci kayıt açmasın
+  value     String // saklama yazımı (canonicalSectorTag)
+  createdAt DateTime @default(now())
+}

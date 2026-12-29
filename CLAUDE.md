@@ -55,7 +55,7 @@ Every request must carry `X-Tenant-Id`. The `tenant.ts` middleware validates it 
 
 ### Data Model (Prisma)
 
-**44 models** (see `schema.prisma`; `grep -c '^model ' backend/prisma/schema.prisma`). Frequently referenced: `Tenant`, `User`, `TenantMembership`, `VisibilityOptIn`, `MatchRequest`, `Match`, `Meeting`, `Feedback`, `Question`, `UserResponse`, `Conversation`/`Message`, `Club`, `JobListing`.
+**45 models** (see `schema.prisma`; `grep -c '^model ' backend/prisma/schema.prisma`). Frequently referenced: `Tenant`, `User`, `TenantMembership`, `VisibilityOptIn`, `MatchRequest`, `Match`, `Meeting`, `Feedback`, `Question`, `UserResponse`, `Conversation`/`Message`, `Club`, `JobListing`.
 
 - All tenant-scoped tables carry a `tenantId` foreign key.
 - `UserRole`: `ADMIN | MENTOR | MENTI`

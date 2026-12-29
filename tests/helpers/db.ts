@@ -27,7 +27,7 @@ export async function cleanDb(): Promise<void> {
   // AJ-122: önceki testin arka plan sorgusuyla ters sıralı kilitlenmede (40P01) yeniden dene.
   await withDeadlockRetry(
     () => testPrisma.$executeRaw`
-      TRUNCATE TABLE "User", "Tenant", "SystemLog" CASCADE
+      TRUNCATE TABLE "User", "Tenant", "SystemLog", "SharedSector" CASCADE
     `,
   );
 }
