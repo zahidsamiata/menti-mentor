@@ -28,6 +28,8 @@ import {
   nudgeUser,
 } from '../controllers/adminController.js';
 import {
+  addTag,
+  removeTag,
   listPendingTags,
   approveTag,
   mergeTag,
@@ -79,6 +81,8 @@ router.get('/users/:id/coaching-suggestions', getCoachingSuggestions as unknown 
 
 // ─── Taxonomy (Etiket Yönetimi) ───────────────────────────────────────────────
 router.get('/tags/pending', listPendingTags as unknown as RequestHandler);
+router.post('/tags', addTag as unknown as RequestHandler);
+router.post('/tags/:id/remove', removeTag as unknown as RequestHandler);
 router.post('/tags/:id/approve', approveTag as unknown as RequestHandler);
 router.post('/tags/:id/merge', mergeTag as unknown as RequestHandler);
 router.post('/tags/:id/reject', rejectTag as unknown as RequestHandler);
