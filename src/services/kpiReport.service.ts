@@ -10,6 +10,7 @@
  * kişi bazlı puan bu servisten hiçbir zaman dönmez.
  */
 
+import { computePairContinuity, type PairContinuity } from './pairContinuity.service.js';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { CONFIRMED_HELD_WHERE } from './meetingConfirmation.js';
@@ -93,6 +94,8 @@ export interface KpiStats {
   };
   activeJobListings: number;
   completion: KpiCompletion;
+  /** İlk görüşmeden sonra devam eden çiftler (davranıştan; soru sorulmaz). */
+  continuity: PairContinuity;
 }
 
 export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
@@ -111,6 +114,7 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     completedMeetings,
     checkInTotal,
     checkInPositive,
+    continuity,
   ] = await Promise.all([
     // AJ-01: kurum-içi sayım TenantMembership.role üzerinden (CLAUDE.md "Veri Modeli") —
     // User.role değil. Bir kullanıcı bu kurumda farklı, başka kurumda farklı rolde olabilir.
@@ -174,6 +178,7 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     prisma.meetingCheckIn.count({
       where: { tenantId, overallRating: { gte: CHECKIN_METRICS_CONFIG.positiveRatingMin } },
     }),
+    computePairContinuity(tenantId),
   ]);
 
   // V-05 k-anonimlik: eşiğin altındaki yanıta dayanan ortalama gösterilmez (küçük kurumda
@@ -208,6 +213,7 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
       completedMeetings,
       minGroupSize: K_ANONYMITY_THRESHOLD,
     },
+    continuity,
   };
 }
 
@@ -314,6 +320,15 @@ export function buildKpiReportRows(stats: KpiStats, meta: KpiReportMeta): CsvCel
   addRate('Kaydını tamamlayan üye (%)', stats.completion.registration, REGISTRATION_DEFINITION);
   addRate('Kişilik testi tamamlama (%)', stats.completion.personality, PERSONALITY_DEFINITION);
   add('Tamamlama', 'Tamamlanan görüşme', stats.completion.completedMeetings);
+  const { continuity } = stats;
+  add(
+    'Devamlılık',
+    'İlk görüşmeden sonra devam eden çiftler (%)',
+    continuity.percent ?? '',
+    continuity.percent === null
+      ? `İlk görüşmesinin üzerinden ${continuity.minDaysSinceFirstMeeting} gün geçen çift henüz yok.`
+      : `${continuity.continuedPairs}/${continuity.eligiblePairs} çift. İlk görüşmesinin üzerinden en az ${continuity.minDaysSinceFirstMeeting} gün geçenlerden yeniden görüşen ya da onaylı görüşmesi olanlar.`,
+  );
   return rows;
 }
 
