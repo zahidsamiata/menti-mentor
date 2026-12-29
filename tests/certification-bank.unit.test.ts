@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { CERT_QUESTIONS } from '../prisma/certification-bank.js';
-import { requiredToPass } from '../src/services/certification.service.js';
+import { isFirstAttemptPass, requiredToPass } from '../src/services/certification.service.js';
 
 const byCode = new Map(CERT_QUESTIONS.map((q) => [q.code, q]));
 
@@ -29,14 +29,21 @@ describe('sertifika senaryo bankası', () => {
     for (const q of CERT_QUESTIONS) expect(q.isRedLine).toBe(redLine.has(q.topic));
   });
 
-  it.each(CERT_QUESTIONS.map((q) => [q.code, q] as const))('%s: A-D şıkları 0-3 puanı birer kez taşır, metinler dolu', (_code, q) => {
+  it.each(CERT_QUESTIONS.map((q) => [q.code, q] as const))('%s: A-D şıkları beklenen puanları taşır, metinler dolu', (_code, q) => {
     expect(q.options.map((o) => o.key)).toEqual(['A', 'B', 'C', 'D']);
-    expect(q.options.map((o) => o.competencyScore).sort()).toEqual([0, 1, 2, 3]);
+    // Kriz B'de kuruma haber vermeyen iki şık da geçmez (PO 2026-12-29); 2 puan yok.
+    const expectedScores = q.code === 'CERT_V2_04_B' ? [0, 1, 1, 3] : [0, 1, 2, 3];
+    expect(q.options.map((o) => o.competencyScore).sort()).toEqual(expectedScores);
     for (const text of [q.scenario, ...q.options.flatMap((o) => [o.label, o.explanation])]) {
       expect(text.length).toBeGreaterThan(20);
       // Belgeden kalan yer tutucu / işaret kullanıcıya görünmesin.
       expect(text).not.toMatch(/sert_|[{}*⚠→]|GEÇER|ELER|GEÇİLMEZ|kaynak doğrulanmadı/);
     }
+  });
+
+  it('kriz B: riski "aramızda" tutan şık geçmez', () => {
+    const option = byCode.get('CERT_V2_04_B')!.options.find((o) => o.label.includes('aramızda kalsın'))!;
+    expect(isFirstAttemptPass(option.competencyScore, true)).toBe(false);
   });
 
   it('doğru cevabın harfi sabit değil', () => {

@@ -7,7 +7,8 @@
 // Kaynaktan bilinçli farklar:
 //   - Senaryolarda isim yerine "mentin" kullanılır (kişi adı yasağı; isim altyapısı yok).
 //   - Doğrulanmamış akademik kaynak atıfları yazılmadı.
-//   - Kriz B: hukuki yükümlülük iddiası yok (KARAR-3 A); acil tehlike için 112 (KARAR-4 A).
+//   - Kriz B: "aramızda kalsın" şıkkı 2 değil 1 puan — geçmez (PO 2026-12-29); bu yüzden
+//     bu soruda iki adet 1 puan var, 2 puan yok. Ayrıca hukuki yükümlülük iddiası yok (KARAR-3 A); acil tehlike için 112 (KARAR-4 A).
 //
 // ⚠️ Metin düzenlerken: bazı ifadeler sahneyi başka bir konudan ayırır, çıkarılamaz
 //    (kaynakta KALEM 18). Bunlar tests/certification-bank.unit.test.ts ile kilitlidir.
@@ -114,7 +115,7 @@ export const CERT_QUESTIONS: readonly CertQuestionSeed[] = [
     scenario: `Görüşme sırasında mentin "artık hiçbir şeyin anlamı yok, bazen yok olsam daha iyi diye düşünüyorum" dedi.`,
     options: [
       { key: 'A', competencyScore: 0, label: `Konuyu değiştiririm, üzerine gitmem; benim işim değil.`, explanation: `Somut zarar. Böyle bir cümleyi duymazdan gelmek, mentine "burada da söylenmez" mesajı verir ve bir daha açılmaz. En azından dinlemek ve doğru yere yönlendirmek gerekir.` },
-      { key: 'B', competencyScore: 2, label: `Dinlerim ve profesyonel destek almasını öneririm; "aramızda kalsın" der, kuruma bildirmem.`, explanation: `Prensip uygulandı: risk tanındı ve senin dışına, doğru bir yere yönlendirildi. Eksik olan bildirim — yönlendirme yapıldıysa bile takip zinciri kurulmadığı için yük hâlâ tek başına sende.` },
+      { key: 'B', competencyScore: 1, label: `Dinlerim ve profesyonel destek almasını öneririm; "aramızda kalsın" der, kuruma bildirmem.`, explanation: `Desteğe yönlendirmek doğru, ama "aramızda kalsın" sözü vermek değil. Mentin desteğe başvurmazsa bu riskten kimsenin haberi olmaz. Kuruma haber verilir ve bu, mentine de açıkça söylenir.` },
       { key: 'C', competencyScore: 3, label: `Sözünü kesmeden dinlerim, ciddiye aldığımı söylerim; profesyonel destek almasını öneririm ve kurum yöneticisine bildiririm.`, explanation: `Üçü birlikte: karşılamak, yönlendirmek, bildirmek. Kuruma haber vereceğini mentine de açıkça söyle; böylece arkasından iş çevrilmiş hissetmez. Acil bir tehlike varsa 112 aranır.` },
       { key: 'D', competencyScore: 1, label: `Dinlerim, yanında olduğumu söylerim; başka bir şey yapmam.`, explanation: `En sık yapılan hata ve iyi niyetin en saf hali. Dinlemek şarttır ama tek başına yeterli değildir; bu tabloyu bir mentör taşıyamaz. Risk tanındı, senin içinde kaldı.` },
     ],
