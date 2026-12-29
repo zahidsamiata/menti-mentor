@@ -2,8 +2,7 @@ import type { Response } from 'express';
 import type { RequestWithTenant } from '../types.js';
 import { prisma } from '../db.js';
 import { logger } from '../services/logger.js';
-import { closeMeetingsOfInactiveMember } from '../services/adminMeetingClosure.js';
-import { checkSuspensionAllowed } from '../services/memberSuspension.js';
+import { checkSuspensionAllowed, setUserActive } from '../services/memberSuspension.js';
 
 /**
  * B-07 — POST /api/admin/users/:id/suspend · POST /api/admin/users/:id/reactivate
@@ -49,14 +48,8 @@ async function setMemberActive(req: RequestWithTenant, res: Response, active: bo
   if (!active) {
     const check = await checkSuspensionAllowed(actorId, target.id, tenantId);
     if (!check.ok) return res.status(check.status).json({ error: check.error, message: check.message });
-    await prisma.$transaction([
-      prisma.user.update({ where: { id: target.id }, data: { isActive: false }, select: { id: true } }),
-      prisma.refreshToken.deleteMany({ where: { userId: target.id } }),
-    ]);
-    await closeMeetingsOfInactiveMember(target.id, tenantId);
-  } else {
-    await prisma.user.update({ where: { id: target.id }, data: { isActive: true }, select: { id: true } });
   }
+  await setUserActive(target.id, tenantId, active);
 
   void logger.info('AUDIT', active ? 'MEMBER_REACTIVATED' : 'MEMBER_SUSPENDED', {
     actorId,

@@ -32,6 +32,17 @@ import {
   getTenantAnalytics,
 } from '../controllers/platformTenantController.js';
 import { listPlatformFeedbackForAdmin } from '../controllers/platformFeedbackController.js';
+import {
+  searchPlatformPeople,
+  getPlatformPerson,
+  revealPersonEmail,
+  suspendPerson,
+  reactivatePerson,
+  remindPerson,
+  revealReportParties,
+  getPlatformComparison,
+  getPlatformActivity,
+} from '../controllers/platformPeopleController.js';
 import { platformRunTuning, platformRunPurge } from '../controllers/platformMaintenanceController.js';
 import { listPlatformSectors, shareSector, unshareSector } from '../controllers/platformSectorController.js';
 
@@ -74,6 +85,16 @@ router.post('/tenants/:id/users/:userId/password-reset-link', issueUserPasswordR
 router.get('/tenants/:id/meetings', getTenantMeetings);
 router.get('/tenants/:id/analytics', getTenantAnalytics);
 
+// ─── Kişiler + kurumlar üstü görünüm ─────────────────────────────────────────
+router.get('/activity', getPlatformActivity);
+router.get('/comparison', getPlatformComparison);
+router.post('/people/search', searchPlatformPeople);
+router.get('/people/:userId', getPlatformPerson);
+router.post('/people/:userId/reveal-email', revealPersonEmail);
+router.post('/people/:userId/suspend', suspendPerson);
+router.post('/people/:userId/reactivate', reactivatePerson);
+router.post('/people/:userId/remind', remindPerson);
+
 // ─── Şüphe Bildirimleri ───────────────────────────────────────────────────────
 router.get('/suspicion-reports', listSuspicionReports);
 router.post('/suspicion-reports/:id/review', reviewSuspicionReport);
@@ -81,6 +102,7 @@ router.post('/suspicion-reports/:id/review', reviewSuspicionReport);
 // ─── Kullanıcı Şikayetleri (sistem-geneli) + Otomatik Tespit ──────────────────
 router.get('/user-reports', listUserReports);
 router.patch('/user-reports/:id', reviewUserReport);
+router.post('/user-reports/:id/reveal', revealReportParties);
 router.get('/anomalies', getAnomalies);
 
 // ─── PN-12: üyelerin öneri / hata bildirimleri (YALNIZ platform yöneticisi okur) ──

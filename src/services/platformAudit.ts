@@ -1,4 +1,5 @@
 import type { Request } from 'express';
+import { prisma } from '../db.js';
 import { logger } from './logger.js';
 
 /**
@@ -15,7 +16,7 @@ import { logger } from './logger.js';
  * NON-FATAL: `logger` DB yazım hatasını kendi içinde yutar; denetim kaydı ana akışı bozmaz.
  */
 
-const PLATFORM_ACTOR = 'platform-admin';
+export const PLATFORM_ACTOR = 'platform-admin';
 
 export async function auditPlatformAction(
   action: string,
@@ -32,5 +33,19 @@ export async function auditPlatformAction(
     action,
     ip: req.ip ?? 'unknown',
     ...extra,
+  });
+}
+
+/**
+ * Maskeli bir kişisel bilgiyi AÇMADAN ÖNCE yazılan iz. Diğer kayıtlardan farkı: yazılamazsa hata
+ * fırlatır, bilgi açılmaz ("her açış kayda geçer" sözü kayıt hatasında da tutulsun).
+ */
+export async function recordPlatformReveal(action: string, req: Request, targetType: string, targetId: string): Promise<void> {
+  await prisma.systemLog.create({
+    data: {
+      level: 'INFO', category: 'AUDIT', message: action,
+      meta: { actorId: PLATFORM_ACTOR, action, ip: req.ip ?? 'unknown', targetType, targetId },
+    },
+    select: { id: true },
   });
 }

@@ -77,7 +77,8 @@ import {
 const JsonNull = Prisma.JsonNull;
 
 const ANON_NAME = '[Silinmiş Kullanıcı]';
-const ANON_EMAIL_PREFIX = 'deleted_';
+export const ANON_EMAIL_PREFIX = 'deleted_';
+export const ANON_EMAIL_SUFFIX = '@anon.invalid';
 // Bağlı serbest-metin yer tutucuları (NOT NULL kolonlar için — null yerine placeholder, migration gerekmez):
 const ANON_MESSAGE_CONTENT = '[silindi]';       // Message.content (NOT NULL)
 const ANON_AGREEMENT_GOAL = '[kaldırıldı]';     // MentorshipAgreement.mentiGoal (NOT NULL)
@@ -131,7 +132,7 @@ export async function anonymizeUser(userId: string, tenantId: string): Promise<A
   // (transaction avatarUrl'i null'lar; dosya silme dış kaynak → transaction'a giremez).
   const previousAvatarUrl = user.avatarUrl;
 
-  const anonymizedEmail = `${ANON_EMAIL_PREFIX}${userId}@anon.invalid`;
+  const anonymizedEmail = `${ANON_EMAIL_PREFIX}${userId}${ANON_EMAIL_SUFFIX}`;
 
   // TT-03: kapanışta iptal edilen ileri tarihli görüşmeler — commit SONRASI karşı tarafa e-posta için.
   let cancelledMeetings: CancelledByClosure[] = [];
