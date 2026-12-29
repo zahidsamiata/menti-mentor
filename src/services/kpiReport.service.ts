@@ -10,7 +10,6 @@
  * kişi bazlı puan bu servisten hiçbir zaman dönmez.
  */
 
-import { getRawRecommendationStats, RECOMMENDATION_CONFIG } from './recommendationScore.service.js';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { CONFIRMED_HELD_WHERE } from './meetingConfirmation.js';
@@ -103,8 +102,7 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     activeMatches,
     pendingOptIns,
     totalFeedbackLogs,
-    legacyNpsByPhase,
-    recommendation,
+    avgNpsByPhase,
     rematchUsers,
     activeJobListings,
     participants,
@@ -143,16 +141,13 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
     // Toplam geri bildirim
     prisma.feedbackLog.count({ where: { tenantId } }),
 
-    // Eski dönem kayıtları (Analytical). 3. ay puanı buradan DEĞİL, görüşme değerlendirmesinden gelir (PN-10).
+    // Faz bazında ortalama NPS (Analytical)
     prisma.feedbackLog.groupBy({
       by: ['phase'],
-      where: { tenantId, npsScore: { not: null }, phase: { not: RECOMMENDATION_CONFIG.phase } },
+      where: { tenantId, npsScore: { not: null } },
       _avg: { npsScore: true },
       _count: { id: true },
     }),
-
-    // PN-10: 3. ay tavsiye puanı — görüşme değerlendirmesindeki tek soru.
-    getRawRecommendationStats(tenantId),
 
     // Rematch öncelikli kullanıcı sayısı
     prisma.user.count({ where: { tenantId, rematchPriority: true, isActive: true } }),
@@ -183,16 +178,12 @@ export async function computeKpiStats(tenantId: string): Promise<KpiStats> {
 
   // V-05 k-anonimlik: eşiğin altındaki yanıta dayanan ortalama gösterilmez (küçük kurumda
   // tek kişinin puanı ortalamadan okunmasın); örnek sayısı da eşik altında 0'a indirgenir.
-  const rawNpsByPhase = [
-    ...legacyNpsByPhase.map((p) => ({ phase: p.phase, average: p._avg.npsScore, sampleSize: p._count.id })),
-    ...(recommendation.sampleSize > 0 ? [{ phase: RECOMMENDATION_CONFIG.phase, ...recommendation }] : []),
-  ];
-  const npsByPhase: KpiNpsPhase[] = rawNpsByPhase
+  const npsByPhase: KpiNpsPhase[] = avgNpsByPhase
     .map((p) => {
-      const sample = applyKAnonymity(p.sampleSize);
+      const sample = applyKAnonymity(p._count.id);
       return {
         phase: p.phase,
-        avgNps: !sample.suppressed && p.average !== null ? Math.round(p.average) : null,
+        avgNps: !sample.suppressed && p._avg.npsScore !== null ? Math.round(p._avg.npsScore) : null,
         sampleSize: sample.count,
         suppressed: sample.suppressed,
       };

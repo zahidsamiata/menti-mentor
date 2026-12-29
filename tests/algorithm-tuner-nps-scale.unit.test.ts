@@ -14,7 +14,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // logger ve e-posta modülü taklit edilir. Saf fonksiyon testleri bu taklitlerden etkilenmez.
 const mocks = vi.hoisted(() => ({
   feedbackLogFindMany: vi.fn(),
-  checkInAggregate: vi.fn(),
   tenantFindUnique: vi.fn(),
   tenantUpdate: vi.fn(),
   userFindMany: vi.fn(),
@@ -23,7 +22,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../src/db.js', () => ({
   prisma: {
     feedbackLog: { findMany: mocks.feedbackLogFindMany },
-    meetingCheckIn: { aggregate: mocks.checkInAggregate },
     tenant: { findUnique: mocks.tenantFindUnique, update: mocks.tenantUpdate },
     user: { findMany: mocks.userFindMany },
     // AJ-105: yönetici alıcıları üyelik tablosundan (findTenantAdminUsers) — satır { user } şeklinde.
@@ -178,16 +176,11 @@ describe('AJ-69 gerekçe metni 1. ay ortalamasını taşımaz', () => {
   });
 });
 
-/** 1. ay eski FeedbackLog'dan, 3. ay görüşme değerlendirmesinden (PN-10) okunur. */
+/** phase → puan listesi; feedbackLog.findMany taklidi `where.phase`'e göre döner. */
 function givenScores(byPhase: Record<number, number[]>) {
   mocks.feedbackLogFindMany.mockImplementation(async ({ where }: { where: { phase: number } }) =>
     (byPhase[where.phase] ?? []).map((npsScore) => ({ npsScore })),
   );
-  const phase3 = byPhase[3] ?? [];
-  mocks.checkInAggregate.mockResolvedValue({
-    _avg: { npsScore: phase3.length ? phase3.reduce((a, b) => a + b, 0) / phase3.length : null },
-    _count: { npsScore: phase3.length },
-  });
 }
 
 describe('AJ-69 tuneScoringWeights: dışarı çıkan sonuç, kayıt ve e-posta maskeli', () => {

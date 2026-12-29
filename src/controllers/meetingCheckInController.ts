@@ -8,7 +8,6 @@ import { logger } from '../services/logger.js';
 import { applyPreparednessLock } from '../services/orientationLock.js';
 import { persistMentorQualityMultiplier } from '../services/scoring.js';
 import { validateRequest, sendValidationError } from '../middleware/validate.js';
-import { shouldAskRecommendation } from '../services/recommendationScore.service.js';
 import { concernTagSchema, continuationViewSchema, continueIntentSchema, wantedMoreSchema } from '../services/statusFieldSchemas.js';
 
 // ─── Katman 1: Zorunlu kısa değerlendirme ────────────────────────────────────
@@ -28,9 +27,6 @@ const CheckInSchema = z.object({
   concernTag:       concernTagSchema.optional(),
   continuationView: continuationViewSchema.optional(),
   openNote:         z.string().max(1000).optional(),
-
-  // PN-10: yalnız 3. ay değerlendirmesinde sorulur (recommendationScore.service)
-  npsScore:         z.number().int().min(0).max(10).optional(),
 });
 
 // POST /api/meetings/:meetingId/check-in
@@ -44,7 +40,7 @@ export async function submitCheckIn(req: RequestWithTenant, res: Response) {
   const meeting = await prisma.meeting.findFirst({
     where: { id: meetingId, tenantId: req.tenant.tenantId },
     select: {
-      id: true, status: true, startsAt: true,
+      id: true, status: true,
       mentorUserId: true, mentiUserId: true,
       mentor: { select: { discType: true } },
       menti:  { select: { discType: true } },
@@ -68,12 +64,6 @@ export async function submitCheckIn(req: RequestWithTenant, res: Response) {
 
   const role = isMentor ? 'MENTOR' : 'MENTI';
 
-  // PN-10: soru bu kişiye bu görüşmede sorulmuyorsa puan yok sayılır; değerlendirmenin kendisi
-  // reddedilmez (iki sekmede açık form ikinci gönderimde bütün cevaplarını kaybetmesin).
-  const { npsScore, ...answers } = parsed.data;
-  const acceptsNps = npsScore !== undefined && (await shouldAskRecommendation(req.tenant.tenantId, userId, meeting));
-  const data = { ...answers, ...(acceptsNps && { npsScore }) };
-
   const checkIn = await prisma.meetingCheckIn.upsert({
     where: { meetingId_userId: { meetingId, userId } },
     create: {
@@ -81,9 +71,9 @@ export async function submitCheckIn(req: RequestWithTenant, res: Response) {
       tenantId: req.tenant.tenantId,
       userId,
       role,
-      ...data,
+      ...parsed.data,
     },
-    update: data,
+    update: parsed.data,
   });
 
   // Ödül/ceza sinyali: overallRating düşükse ceza, yüksekse ödül
@@ -137,7 +127,7 @@ export async function getCheckIns(req: RequestWithTenant, res: Response) {
   const meetingId = req.params['meetingId'] as string;
   const meeting = await prisma.meeting.findFirst({
     where:  { id: meetingId, tenantId: req.tenant.tenantId },
-    select: { id: true, status: true, startsAt: true, mentorUserId: true, mentiUserId: true },
+    select: { mentorUserId: true, mentiUserId: true },
   });
   if (!meeting) return res.status(404).json({ error: 'NOT_FOUND' });
 
@@ -158,22 +148,18 @@ export async function getCheckIns(req: RequestWithTenant, res: Response) {
 
   // KARAR-67 A: kurum yöneticisi puanları ve durum etiketlerini görür, SERBEST METNİ görmez
   // (openNote, nextTopicNote). Not yalnız yazanında kalır; yönetici kendi yazdığı kaydı tam görür.
-  // PN-10: tavsiye puanı da kişi kişi görünmez — yönetici yalnız k-anonim ortalamayı görür (KPI).
   const items = isAdmin
-    ? checkIns.map((c) => (c.userId === userId ? c : stripPrivateAnswers(c)))
+    ? checkIns.map((c) => (c.userId === userId ? c : stripFreeText(c)))
     : checkIns;
 
-  // PN-10: değerlendirme formu tavsiye sorusunu gösterip göstermeyeceğini buradan öğrenir.
-  const askRecommendation = isParty && (await shouldAskRecommendation(req.tenant.tenantId, userId, meeting));
-
-  return res.json({ items, total: items.length, askRecommendation });
+  return res.json({ items, total: items.length });
 }
 
-/** KARAR-67 A + PN-10: serbest metni ve tavsiye puanını kayıttan çıkarır (yönetici görünümü). Saf. */
-export function stripPrivateAnswers<T extends { openNote: string | null; nextTopicNote: string | null; npsScore: number | null }>(
+/** KARAR-67 A: serbest metin alanlarını kayıttan çıkarır (yönetici görünümü). Saf. */
+export function stripFreeText<T extends { openNote: string | null; nextTopicNote: string | null }>(
   record: T,
-): Omit<T, 'openNote' | 'nextTopicNote' | 'npsScore'> {
-  const { openNote: _openNote, nextTopicNote: _nextTopicNote, npsScore: _npsScore, ...rest } = record;
+): Omit<T, 'openNote' | 'nextTopicNote'> {
+  const { openNote: _openNote, nextTopicNote: _nextTopicNote, ...rest } = record;
   return rest;
 }
 

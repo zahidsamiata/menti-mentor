@@ -168,9 +168,9 @@ discScore = confidence × vectorScore + (1-confidence) × matrixScore
 
 ### Ağırlık Ayarlama (NPS Feedback Loop)
 
-Sistem her ayın sonunda `algorithmTuner.ts` üzerinden tenant bazında NPS verilerini analiz eder. 3. ay puanı, 3. ay görüşme değerlendirmesindeki tek tavsiye sorusundan gelir (`MeetingCheckIn.npsScore`):
-- 3. ay NPS ≥ 7 (0-10 ortalama) → ağırlıklar korunur
-- 3. ay NPS < 5 → DISC ağırlığı +5% (maksimum %60)
+Sistem her ayın sonunda `algorithmTuner.ts` üzerinden tenant bazında NPS verilerini analiz eder:
+- 3. ay NPS ≥ 70 → ağırlıklar korunur
+- 3. ay NPS < 50 → DISC ağırlığı +5% (maksimum %60)
 - 1. ay yüksek → 3. ay düşük → DISC ağırlığı +5%
 
 ---
@@ -351,10 +351,10 @@ GET  /api/feedback-logs     — Tenant bazında listele
 {
   "mentorId": "...",
   "mentiId": "...",
-  "phase": 3,
+  "phase": 1,
   "starRating": 5,
-  "npsScore": 8,
-  "goalAchieved": "EVET"
+  "npsScore": 85,
+  "goalAchieved": "Evet"
 }
 ```
 

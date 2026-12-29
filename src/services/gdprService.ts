@@ -26,7 +26,7 @@
  * Analitik Alanları (silinmez — anonimleştirme sonrası korunur):
  *   - sectorTags, role, tenantId (tenant-seviyesi istatistik)
  *   - UserProfile.skillTags, goalTags, industryCode, yearsExp (mesleki, non-PII)
- *   - FeedbackLog.npsScore, FeedbackLog.starRating, MeetingCheckIn.npsScore (anonim)
+ *   - FeedbackLog.npsScore, FeedbackLog.starRating (anonim)
  *   - createdAt (zaman analizi)
  */
 

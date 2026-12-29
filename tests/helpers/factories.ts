@@ -165,21 +165,3 @@ export async function createMenti(tenantId: string, overrides: Partial<UserSeed>
     ...overrides,
   });
 }
-
-/** 3. ay tavsiye puanı (PN-10): menti, tamamlanmış görüşmesinin değerlendirmesinde puan vermiş. */
-export async function createRecommendation(tenantId: string, mentorId: string, npsScore: number) {
-  const menti = await createMenti(tenantId);
-  const startsAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
-  const meeting = await testPrisma.meeting.create({
-    data: {
-      tenantId, mentorUserId: mentorId, mentiUserId: menti.id, status: 'COMPLETED', format: 'ONLINE',
-      startsAt, endsAt: new Date(startsAt.getTime() + 60 * 60 * 1000),
-    },
-  });
-  return testPrisma.meetingCheckIn.create({
-    data: {
-      meetingId: meeting.id, tenantId, userId: menti.id, role: 'MENTI',
-      overallRating: 4, progressRating: 4, continueIntent: 'EVET', npsScore,
-    },
-  });
-}

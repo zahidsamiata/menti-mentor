@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { agent, loginAs, tenantHeaders, type TestAgent } from './helpers/request.js';
 import { cleanDb, testPrisma } from './helpers/db.js';
-import { createTenant, createMentor, createMenti, createAdminUser, createRecommendation } from './helpers/factories.js';
+import { createTenant, createMentor, createMenti, createAdminUser } from './helpers/factories.js';
 import { SUPPRESSED_CELL_TEXT } from '../src/services/kpiReport.service.js';
 import type { Tenant } from '@prisma/client';
 
@@ -47,9 +47,9 @@ describe('F-18: KPI raporu CSV dışa aktarımı', () => {
   });
 
   it('panelle aynı sayılar: 3+ yanıtlı dönem görünür', async () => {
-    await createRecommendation(tenant.id, mentor.id, 9);
-    await createRecommendation(tenant.id, mentor.id, 6);
-    await createRecommendation(tenant.id, mentor.id, 3);
+    await addFeedback(tenant.id, mentor.id, 3, 9);
+    await addFeedback(tenant.id, mentor.id, 3, 6);
+    await addFeedback(tenant.id, mentor.id, 3, 3);
     const panel = await http.get('/api/admin/kpi').set(tenantHeaders(tenant.id, adminToken)).expect(200);
     const res = await http.get(EXPORT_URL).set(tenantHeaders(tenant.id, adminToken)).buffer(true).expect(200);
     expect(res.text).toContain('Geri bildirim;3. ay NPS ortalaması (0-10);6;');

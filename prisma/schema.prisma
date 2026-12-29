@@ -753,10 +753,6 @@ model MeetingCheckIn {
   continuationView CheckInContinuationView?
   openNote         String?                  @db.VarChar(1000) // serbest metin
 
-  // PN-10: 3. ay değerlendirmesinde kişi başına bir kez sorulan tavsiye puanı (0-10). Yalnız toplu
-  // ve k-anonim gösterilir; yöneticinin tek görüşme görünümüne girmez.
-  npsScore Int?
-
   submittedAt DateTime @default(now())
 
   meeting Meeting @relation(fields: [meetingId], references: [id])

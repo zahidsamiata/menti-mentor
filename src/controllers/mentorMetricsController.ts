@@ -147,9 +147,9 @@ export async function getMentorDashboardMetrics(req: RequestWithTenant, res: Res
         by: ['mentiUserId'],
         where: { tenantId, mentorUserId: mentorId, status: { in: ACTIVE_MENTI_STATUSES } },
       }),
-      // PN-10: tavsiye puanı 3. ay değerlendirmesinden; yalnız bu mentörün mentilerinin cevabı.
-      prisma.meetingCheckIn.aggregate({
-        where: { tenantId, role: 'MENTI', npsScore: { not: null }, meeting: { tenantId, mentorUserId: mentorId } },
+      // npsScore yalnızca FeedbackLog'ta tutulur (Faz-3 geri bildirimi); Feedback modelinde yoktur.
+      prisma.feedbackLog.aggregate({
+        where: { tenantId, mentorId, npsScore: { not: null } },
         _avg: { npsScore: true },
         _count: { npsScore: true },
       }),
